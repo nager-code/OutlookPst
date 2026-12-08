@@ -219,6 +219,9 @@ public static class RtfEncapsulation
         _ => 0, // 1 (default), 2 (symbol) and unknown sets: the document's code page
     };
 
+    /// <summary>How deep groups are remembered. Outlook and Word write a dozen levels; no reader takes thousands.</summary>
+    private const int MaxGroupDepth = 1024;
+
     /// <summary>The state RTF keeps per group: entering a group copies it, leaving the group restores it.</summary>
     private struct GroupState
     {
@@ -254,6 +257,7 @@ public static class RtfEncapsulation
         private readonly List<byte> _pending;
         private readonly Dictionary<int, int> _fontCodePages;
         private readonly Stack<GroupState> _groups;
+        private int _groupsBeyond;
         private GroupState _state;
         private int _pendingCodePage;
         private int _defaultFont;
@@ -286,13 +290,17 @@ public static class RtfEncapsulation
                 {
                     case (byte)'{':
                         position++;
-                        _groups.Push(_state);
+                        // Groups below MaxGroupDepth are counted, not remembered: they keep the state of the
+                        // deepest group remembered, and text made of nothing but braces takes no memory for them.
+                        if (_groups.Count < MaxGroupDepth) _groups.Push(_state);
+                        else _groupsBeyond++;
                         _state.IgnorableDestination = false;
                         _skipCharacters = 0;
                         break;
                     case (byte)'}':
                         position++;
-                        if (_groups.Count > 0) _state = _groups.Pop();
+                        if (_groupsBeyond > 0) _groupsBeyond--;
+                        else if (_groups.Count > 0) _state = _groups.Pop();
                         _skipCharacters = 0;
                         break;
                     case (byte)'\\':

@@ -159,6 +159,27 @@ public sealed class RtfTests
         """;
 
     [Fact]
+    public void Text_made_of_braces_takes_no_memory_for_each_of_them()
+    {
+        // 8 MB of opening braces: remembering the state of every group took many times the size of the RTF.
+        const int braces = 8 << 20;
+        var head = @"{\rtf1\ansi\fromtext before "u8;
+        var rtf = new byte[head.Length + braces + " after"u8.Length + braces + 1];
+        head.CopyTo(rtf);
+        rtf.AsSpan(head.Length, braces).Fill((byte)'{');
+        " after"u8.CopyTo(rtf.AsSpan(head.Length + braces));
+        rtf.AsSpan(head.Length + braces + 6).Fill((byte)'}');
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        Assert.True(RtfEncapsulation.TryExtractText(rtf, out var text));
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal("before  after", text);
+        // The text is collected in a buffer the size of the RTF; the groups must add nothing to that.
+        Assert.True(allocated < rtf.Length * 2L, $"{allocated:N0} bytes were allocated.");
+    }
+
+    [Fact]
     public void Extracts_the_html_of_the_example_of_the_specification()
     {
         // The line ends of the RTF source are no text; \par gives them. Where the RTF drops a space of the HTML (after
