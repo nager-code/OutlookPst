@@ -106,6 +106,23 @@ public sealed class PimMapperTests : IDisposable
     }
 
     [Fact]
+    public void A_birthday_before_1601_is_left_out()
+    {
+        var path = _dir.File("birthday.pst");
+        using (var session = Pst.Create(path))
+        {
+            session.SetSpecialFolder("Contacts", SpecialFolder.Contacts);
+            session.AddVcard("Contacts", "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Bob\r\nN:;Bob;;;\r\nBDAY:09800229\r\nANNIVERSARY:0001-01-01\r\nEND:VCARD\r\n"u8.ToArray());
+            Assert.Empty(session.Complete().Failures);
+        }
+        Assert.Single(XstSnapshot.Read(path).In("Contacts"));
+
+        var contact = VcardMapper.ToContactItem("BEGIN:VCARD\r\nVERSION:3.0\r\nN:;Bob;;;\r\nBDAY:0980-02-28\r\nANNIVERSARY:1601-01-01\r\nEND:VCARD\r\n");
+        Assert.Null(contact.Birthday);
+        Assert.Equal(new DateTime(1601, 1, 1, 0, 0, 0, DateTimeKind.Utc), contact.Anniversary);
+    }
+
+    [Fact]
     public void Only_a_quoted_printable_value_goes_on_after_an_equals_sign()
     {
         var contact = VcardMapper.ToContactItem("BEGIN:VCARD\r\nVERSION:3.0\r\nN:Doe;John\r\nNOTE:x=\r\nTITLE:=C3=BC\r\nEND:VCARD\r\n");
