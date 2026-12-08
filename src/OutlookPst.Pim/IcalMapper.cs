@@ -445,9 +445,10 @@ public static class IcalMapper
 
     private static void AddCategories(List<string> target, Component e)
     {
+        var seen = new HashSet<string>(target); // a set, so a long list is not searched again for each entry
         foreach (var line in e.Lines.Where(l => l.Name == "CATEGORIES"))
             foreach (var category in line.ListValues(','))
-                if (category.Length > 0 && !target.Contains(category)) target.Add(category);
+                if (category.Length > 0 && seen.Add(category)) target.Add(category);
     }
 
     private static string Decode(byte[] bytes)

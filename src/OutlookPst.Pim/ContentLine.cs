@@ -70,14 +70,21 @@ internal sealed class ContentLine
             int dot = name.IndexOf('.');
             if (dot >= 0) name = name.Substring(dot + 1);
             var parameters = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            Dictionary<string, StringBuilder>? repeated = null;
             for (int i = 1; i < pieces.Length; i++)
             {
                 int eq = pieces[i].IndexOf('=');
                 string key = eq > 0 ? pieces[i].Substring(0, eq).Trim() : "TYPE"; // "TEL;WORK:" is the old way to write TYPE=WORK
                 string val = eq > 0 ? pieces[i].Substring(eq + 1).Trim() : pieces[i].Trim();
-                // A parameter given twice ("TYPE=WORK;TYPE=VOICE") is the same as one with a list.
-                parameters[key] = parameters.TryGetValue(key, out var earlier) ? earlier + "," + val : val;
+                if (!parameters.TryGetValue(key, out var earlier)) { parameters[key] = val; continue; }
+                // A parameter given twice ("TYPE=WORK;TYPE=VOICE") is the same as one with a list. The
+                // list is put together once at the end, not copied again for each further value.
+                repeated ??= new Dictionary<string, StringBuilder>(StringComparer.OrdinalIgnoreCase);
+                if (!repeated.TryGetValue(key, out var list)) repeated[key] = list = new StringBuilder(earlier);
+                list.Append(',').Append(val);
             }
+            if (repeated != null)
+                foreach (var pair in repeated) parameters[pair.Key] = pair.Value.ToString();
             yield return new ContentLine(name, value, parameters);
         }
     }

@@ -339,6 +339,23 @@ public sealed class EmlMapperTests
         return Encoding.ASCII.GetBytes(text.ToString());
     }
 
+    [Fact]
+    public void Keywords_become_categories_once_each_however_many_there_are()
+    {
+        // 100,000 keywords took half a minute, because each was looked for among all before it.
+        var text = new StringBuilder("From: a@example.com\r\nSubject: s\r\nKeywords: Red, Finance, red");
+        for (int i = 0; i < 100_000; i++)
+            text.Append(i % 500 == 0 ? "\r\nKeywords: " : ", ").Append('k').Append(i);
+        text.Append("\r\n\r\nbody\r\n");
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+
+        var mail = EmlMapper.ToMessageItem(Encoding.ASCII.GetBytes(text.ToString()));
+
+        Assert.Equal(100_002, mail.Categories.Count);
+        Assert.Equal(["Red", "Finance", "k0"], mail.Categories.Take(3));
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(10), $"took {watch.Elapsed}");
+    }
+
     private static byte[] Mime(string text) => Encoding.ASCII.GetBytes(text.ReplaceLineEndings("\r\n"));
 
     /// <summary>A small TNEF stream (winmail.dat) with a body and one file.</summary>

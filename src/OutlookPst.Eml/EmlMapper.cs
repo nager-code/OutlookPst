@@ -297,9 +297,10 @@ public static class EmlMapper
         };
 
         // The Keywords header (RFC 5322 3.6.5) is where mail systems put the categories.
+        var keywords = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var header in mime.Headers.Where(h => h.Id == HeaderId.Keywords))
             foreach (var keyword in (header.Value ?? string.Empty).Split(','))
-                if (keyword.Trim().Length > 0 && !msg.Categories.Contains(keyword.Trim(), StringComparer.OrdinalIgnoreCase))
+                if (keyword.Trim().Length > 0 && keywords.Add(keyword.Trim()))
                     msg.Categories.Add(keyword.Trim());
 
         // "X-Unsent: 1" is how a draft saved as an .eml file says that it has not been sent.

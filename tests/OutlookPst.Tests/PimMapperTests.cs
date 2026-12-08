@@ -40,6 +40,42 @@ public sealed class PimMapperTests : IDisposable
     }
 
     [Fact]
+    public void A_parameter_given_several_times_is_one_list()
+    {
+        var contact = VcardMapper.ToContactItem(Card("TEL;TYPE=VOICE;TYPE=PREF;TYPE=CELL:+49 170 1234567", "TEL;HOME;VOICE:+49 30 1234567"));
+
+        Assert.Equal("+49 170 1234567", contact.MobilePhone);
+        Assert.Equal("+49 30 1234567", contact.HomePhone);
+    }
+
+    [Fact]
+    public void Lists_of_any_length_are_read_once()
+    {
+        // Each of these took time growing with the square of its length: 200,000 entries took minutes.
+        const int count = 200_000;
+        var names = Enumerable.Range(0, count).Select(i => "k" + i).ToList();
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+
+        var contact = VcardMapper.ToContactItem(Card("CATEGORIES:" + string.Join(",", names) + ",k0,k1"));
+        Assert.Equal(names, contact.Categories);
+
+        var appointment = IcalMapper.ToAppointmentItem(
+            "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:u\r\nDTSTART:20240101T100000Z\r\nCATEGORIES:" + string.Join(",", names) + ",k0\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n");
+        Assert.Equal(names, appointment.Categories);
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        string phone = "TEL;WORK" + string.Concat(Enumerable.Repeat(";a", count)) + ":+49 30 1234567";
+        contact = VcardMapper.ToContactItem(Card(phone));
+        Assert.Equal("+49 30 1234567", contact.BusinessPhone);
+        Assert.True(GC.GetAllocatedBytesForCurrentThread() - before < phone.Length * 200L, "the parameters were copied again and again");
+
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(20), $"took {watch.Elapsed}");
+    }
+
+    private static string Card(params string[] lines) =>
+        "BEGIN:VCARD\r\nVERSION:3.0\r\nN:Doe;John\r\n" + string.Join("\r\n", lines) + "\r\nEND:VCARD\r\n";
+
+    [Fact]
     public void A_weekly_event_keeps_its_recurrence_and_time_zone()
     {
         var appointment = IcalMapper.ToAppointmentItem("""

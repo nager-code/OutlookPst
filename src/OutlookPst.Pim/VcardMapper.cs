@@ -27,6 +27,7 @@ public static class VcardMapper
         var c = new ContactItem();
         string? formatted = null;
         var emails = new List<string>();
+        var categories = new HashSet<string>(); // a set, so a long list is not searched again for each entry
 
         foreach (var line in ContentLine.Parse(vcard))
         {
@@ -60,7 +61,7 @@ public static class VcardMapper
                 case "PHOTO": c.Photo ??= ParsePhoto(line); break;
                 case "CATEGORIES":
                     foreach (var category in line.ListValues(','))
-                        if (category.Length > 0 && !c.Categories.Contains(category)) c.Categories.Add(category);
+                        if (category.Length > 0 && categories.Add(category)) c.Categories.Add(category);
                     break;
                 case "X-MANAGER": c.Manager ??= NullIfEmpty(line.Value); break;
                 case "X-ASSISTANT": c.Assistant ??= NullIfEmpty(line.Value); break;
