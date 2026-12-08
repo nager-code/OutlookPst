@@ -4,4 +4,7 @@
     <Project Path="src/OutlookPst.Eml/OutlookPst.Eml.csproj" />
     <Project Path="src/OutlookPst.Pim/OutlookPst.Pim.csproj" />
   </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/OutlookPst.Tests/OutlookPst.Tests.csproj" />
+  </Folder>
 </Solution>

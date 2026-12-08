@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="xunit.v3" />
+    <PackageReference Include="xunit.runner.visualstudio" />
+    <!-- An independent PST reader, to check the written files against a second implementation. -->
+    <PackageReference Include="XstReader.Api" />
+    <!-- XstReader.Api asks for 6.0.1, which has a known vulnerability (GHSA-555c-2p6r-68mm). -->
+    <PackageReference Include="System.Security.Cryptography.Pkcs" />
+  </ItemGroup>
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\OutlookPst\OutlookPst.csproj" />
+    <ProjectReference Include="..\..\src\OutlookPst.Eml\OutlookPst.Eml.csproj" />
+    <ProjectReference Include="..\..\src\OutlookPst.Pim\OutlookPst.Pim.csproj" />
+  </ItemGroup>
+</Project>

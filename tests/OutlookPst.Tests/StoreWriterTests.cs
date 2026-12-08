@@ -1,0 +1,129 @@
+using System.Text;
+using OutlookPst.Messaging;
+using OutlookPst.Tests.Support;
+
+namespace OutlookPst.Tests;
+
+/// <summary>A store composed in memory and written in one call, read back with an independent reader.</summary>
+public sealed class StoreWriterTests : IDisposable
+{
+    private static readonly DateTime March = new(2026, 3, 14, 9, 15, 0, DateTimeKind.Utc);
+    private readonly TempDirectory _dir = new();
+
+    public void Dispose() => _dir.Dispose();
+
+    [Fact]
+    public void Folders_and_items_of_every_kind_are_in_the_file()
+    {
+        var path = _dir.File("store.pst");
+        Pst.Write(path, top =>
+        {
+            var inbox = top.AddFolder("Inbox");
+            inbox.SpecialFolder = SpecialFolder.Inbox;
+            inbox.AddMessage(Mail("Welcome", read: true));
+            inbox.AddFolder("Projects").AddMessage(Mail("Plan 2027", read: false));
+            top.AddFolder("Archive");
+
+            var contacts = top.AddFolder("Contacts");
+            contacts.ContainerClass = "IPF.Contact";
+            contacts.AddContact(new ContactItem { DisplayName = "Erica Mustermann", GivenName = "Erica", Surname = "Mustermann", Email = "erica@example.com" });
+
+            var calendar = top.AddFolder("Calendar");
+            calendar.ContainerClass = "IPF.Appointment";
+            calendar.AddAppointment(new AppointmentItem { Subject = "Review", StartUtc = March, EndUtc = March.AddHours(1) });
+
+            var tasks = top.AddFolder("Tasks");
+            tasks.ContainerClass = "IPF.Task";
+            tasks.AddTask(new TaskItem { Subject = "Send the offer", DueUtc = March.AddDays(2) });
+
+            var notes = top.AddFolder("Notes");
+            notes.ContainerClass = "IPF.StickyNote";
+            notes.AddNote(new NoteItem { Subject = "Call back", Body = "Call back on Monday" });
+        });
+
+        var store = XstSnapshot.Read(path);
+        Assert.Equal(["Welcome"], store.SubjectsIn("Inbox"));
+        Assert.Equal(["Plan 2027"], store.SubjectsIn("Inbox/Projects"));
+        Assert.Empty(store.In("Archive"));
+        Assert.Single(store.In("Contacts"));
+        Assert.Equal(["Review"], store.SubjectsIn("Calendar"));
+        Assert.Equal(["Send the offer"], store.SubjectsIn("Tasks"));
+        Assert.Equal(["Call back"], store.SubjectsIn("Notes"));
+    }
+
+    [Fact]
+    public void A_mail_keeps_sender_recipients_read_state_text_and_attachments()
+    {
+        var path = _dir.File("mail.pst");
+        var pdf = Enumerable.Range(0, 100_000).Select(i => (byte)(i * 7)).ToArray();
+        Pst.Write(path, top =>
+        {
+            var mail = Mail("Invoice März", read: false);
+            mail.Body = "Dear Erica, the invoice for March is attached. Grüße";
+            mail.Recipients.Add(new RecipientItem { DisplayName = "Erica", EmailAddress = "erica@example.com", RecipientType = PropertyTags.RecipTypeTo });
+            mail.Recipients.Add(new RecipientItem { DisplayName = "Bob", EmailAddress = "bob@example.com", RecipientType = PropertyTags.RecipTypeCc });
+            mail.DisplayTo = "Erica";
+            mail.DisplayCc = "Bob";
+            mail.Attachments.Add(new AttachmentItem { FileName = "invoice.pdf", Content = pdf, MimeType = "application/pdf" });
+            top.AddFolder("Inbox").AddMessage(mail);
+        });
+
+        var mailRead = Assert.Single(XstSnapshot.Read(path).In("Inbox"));
+        Assert.Equal("Invoice März", mailRead.Subject);
+        Assert.Equal("Alice", mailRead.From);
+        Assert.Equal("Erica", mailRead.To);
+        Assert.Equal("Bob", mailRead.Cc);
+        Assert.False(mailRead.IsRead);
+        Assert.Contains("Grüße", mailRead.Body, StringComparison.Ordinal);
+        var attachment = Assert.Single(mailRead.Attachments);
+        Assert.Equal("invoice.pdf", attachment.FileName);
+        Assert.Equal(pdf, attachment.Content);
+    }
+
+    [Fact]
+    public void An_attached_mail_is_stored_as_a_message_of_its_own()
+    {
+        var path = _dir.File("embedded.pst");
+        Pst.Write(path, top =>
+        {
+            var forwarded = Mail("Original question", read: true);
+            forwarded.Body = "What is the plan?";
+            var mail = Mail("Fwd: Original question", read: true);
+            mail.Attachments.Add(new AttachmentItem { FileName = "Original question", EmbeddedMessage = forwarded });
+            top.AddFolder("Inbox").AddMessage(mail);
+        });
+
+        var attachment = Assert.Single(Assert.Single(XstSnapshot.Read(path).In("Inbox")).Attachments);
+        Assert.NotNull(attachment.Embedded);
+        Assert.Equal("Original question", attachment.Embedded.Subject);
+        Assert.Contains("What is the plan?", attachment.Embedded.Body, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_file_starts_with_the_header_of_a_unicode_pst()
+    {
+        var path = _dir.File("header.pst");
+        Pst.Write(path, top => top.AddFolder("Inbox"));
+
+        var header = File.ReadAllBytes(path).AsSpan(0, 16);
+        Assert.Equal("!BDN"u8.ToArray(), header[..4].ToArray());
+        Assert.Equal("SM"u8.ToArray(), header[8..10].ToArray());
+        // wVer 23: a Unicode PST (MS-PST 2.2.2.6).
+        Assert.Equal(23, BitConverter.ToUInt16(header[10..12]));
+    }
+
+    internal static MessageItem Mail(string subject, bool read) => new()
+    {
+        Subject = subject,
+        Body = subject,
+        SenderName = "Alice",
+        SenderEmail = "alice@example.com",
+        Flags = read ? PropertyTags.MsgFlagRead : 0,
+        DeliveryTimeUtc = March,
+        SubmitTimeUtc = March,
+        CreationTimeUtc = March,
+        LastModificationTimeUtc = March,
+    };
+
+    internal static byte[] Utf8(string text) => Encoding.UTF8.GetBytes(text);
+}

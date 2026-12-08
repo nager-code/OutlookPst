@@ -1,0 +1,103 @@
+using OutlookPst.Messaging;
+using OutlookPst.Tests.Support;
+
+namespace OutlookPst.Tests;
+
+/// <summary>The streaming export: items pushed one by one, written as they arrive.</summary>
+public sealed class ExportSessionTests : IDisposable
+{
+    private readonly TempDirectory _dir = new();
+
+    public void Dispose() => _dir.Dispose();
+
+    [Fact]
+    public void Items_pushed_from_several_threads_all_arrive()
+    {
+        var path = _dir.File("session.pst");
+        using (var session = Pst.Create(path, "Session", queueCapacity: 8))
+        {
+            session.SetSpecialFolder("Inbox", SpecialFolder.Inbox);
+            Parallel.For(0, 200, i => session.AddMessage(i % 2 == 0 ? "Inbox" : FolderPath.FromNames("Inbox", "Sub/Folder"),
+                StoreWriterTests.Mail($"Mail {i:D3}", read: true), "IPF.Note"));
+            var result = session.Complete();
+            Assert.Empty(result.Failures);
+            Assert.Equal(path, Assert.Single(result.Parts).Name);
+        }
+
+        var store = XstSnapshot.Read(path);
+        Assert.Equal(100, store.In("Inbox").Count);
+        Assert.Equal(100, store.In("Inbox/Sub/Folder").Count);
+    }
+
+    [Fact]
+    public void A_split_export_continues_in_further_files_that_each_open_on_their_own()
+    {
+        var path = _dir.File("split.pst");
+        var payload = new byte[300_000];
+        Random.Shared.NextBytes(payload);
+        PstExportResult result;
+        using (var session = Pst.CreateSplit(path, maxBytesPerFile: 1_000_000))
+        {
+            for (var i = 0; i < 12; i++)
+            {
+                var mail = StoreWriterTests.Mail($"Mail {i:D2}", read: true);
+                mail.Attachments.Add(new AttachmentItem { FileName = $"data-{i}.bin", Content = payload });
+                session.AddMessage("Inbox", mail, "IPF.Note");
+            }
+            result = session.Complete();
+        }
+
+        Assert.True(result.Parts.Count > 1, $"Expected several parts, got {result.Parts.Count}");
+        // Every part holds mails: a part is only started for an item that goes into it.
+        Assert.All(result.Parts, p => Assert.NotEmpty(XstSnapshot.Read(p.Name).In("Inbox")));
+        var subjects = result.Parts.SelectMany(p => XstSnapshot.Read(p.Name).In("Inbox").Select(m => m.Subject)).Order().ToList();
+        Assert.Equal(Enumerable.Range(0, 12).Select(i => $"Mail {i:D2}"), subjects);
+    }
+
+    [Fact]
+    public void An_item_that_cannot_be_written_is_reported_and_the_others_are_kept()
+    {
+        var path = _dir.File("failures.pst");
+        PstExportResult result;
+        using (var session = Pst.Create(path))
+        {
+            session.AddMessage("Inbox", StoreWriterTests.Mail("Good", read: true), "IPF.Note");
+            var broken = StoreWriterTests.Mail("Broken", read: true);
+            broken.Attachments.Add(AttachmentItem.FromStream("gone.bin", () => throw new IOException("The source is gone."), 10));
+            session.AddMessage("Inbox", broken, "IPF.Note");
+            session.AddMessage("Inbox", StoreWriterTests.Mail("Also good", read: true), "IPF.Note");
+            result = session.Complete();
+        }
+
+        var failure = Assert.Single(result.Failures);
+        Assert.Equal("Broken", failure.Subject);
+        Assert.Equal(["Also good", "Good"], XstSnapshot.Read(path).SubjectsIn("Inbox"));
+    }
+
+    [Fact]
+    public void A_checkpoint_seals_a_part_that_opens_on_its_own()
+    {
+        var path = _dir.File("resumable.pst");
+        using var session = PstExportSession.CreateResumable(path);
+        session.AddMessage("Inbox", StoreWriterTests.Mail("Before the checkpoint", read: true), "IPF.Note");
+
+        var sealedPart = session.Checkpoint();
+
+        Assert.NotNull(sealedPart);
+        Assert.Equal(["Before the checkpoint"], XstSnapshot.Read(sealedPart.Name).SubjectsIn("Inbox"));
+        Assert.Null(session.Checkpoint());
+        session.AddMessage("Inbox", StoreWriterTests.Mail("After the checkpoint", read: true), "IPF.Note");
+        var result = session.Complete();
+        Assert.Equal(2, result.Parts.Count);
+        Assert.Equal(["After the checkpoint"], XstSnapshot.Read(result.Parts[1].Name).SubjectsIn("Inbox"));
+    }
+
+    [Fact]
+    public void Nothing_can_be_added_after_completing()
+    {
+        using var session = Pst.Create(_dir.File("completed.pst"));
+        session.Complete();
+
+        Assert.Throws<InvalidOperationException>(() => session.AddMessage("Inbox", StoreWriterTests.Mail("Late", read: true)));
+    }
+}
