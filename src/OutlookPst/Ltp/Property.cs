@@ -61,7 +61,8 @@ public sealed class Property
     /// <paramref name="open"/>. <paramref name="length"/> must equal the exact number of bytes the
     /// stream will yield. The value is streamed to disk in blocks (never fully buffered) and stored in
     /// the node's subnode tree. <paramref name="open"/> is invoked exactly once; the returned stream
-    /// is read sequentially and disposed by the writer.
+    /// is read sequentially and disposed by the writer. With a length of 0 there is nothing to read,
+    /// and <paramref name="open"/> is not invoked.
     /// </summary>
     public static Property BinaryStream(ushort propId, Func<Stream> open, long length) =>
         new Property(propId, PropertyType.Binary, open, length);

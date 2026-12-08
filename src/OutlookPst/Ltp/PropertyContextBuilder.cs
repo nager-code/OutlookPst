@@ -62,9 +62,11 @@ public sealed class PropertyContextBuilder
                 valueHnidByProp[p.PropId] = kept.Value;
                 continue;
             }
-            if (p.StreamSource != null)
+            if (p.StreamSource != null && p.ValueLength > 0)
             {
                 // Streamed value: always spilled to a subnode and read on demand (never buffered whole).
+                // One without content is stored like any other empty value, without a block: Outlook
+                // writes no block of no bytes, and a file should not hold what Outlook never writes.
                 var subNid = new Nid(NidType.Ltp, (uint)_nextSubnodeIndex++);
                 subnodes.Add(new LtpSubnode(subNid, p.StreamSource, p.ValueLength));
                 valueHnidByProp[p.PropId] = subNid.Value;

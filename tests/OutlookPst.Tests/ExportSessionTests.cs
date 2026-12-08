@@ -75,6 +75,30 @@ public sealed class ExportSessionTests : IDisposable
     }
 
     [Fact]
+    public void A_streamed_attachment_without_content_takes_no_block()
+    {
+        var path = _dir.File("empty-attachment.pst");
+        using (var session = Pst.Create(path))
+        {
+            var mail = StoreWriterTests.Mail("Empty file", read: true);
+            mail.Attachments.Add(AttachmentItem.FromStream("empty.txt", () => new MemoryStream(), 0));
+            mail.Attachments.Add(AttachmentItem.FromStream("one.txt", () => new MemoryStream([42]), 1));
+            session.AddMessage("Inbox", mail, "IPF.Note");
+            Assert.Empty(session.Complete().Failures);
+        }
+
+        using var pst = PstFile.Open(path);
+        Assert.DoesNotContain(pst.Nodes.EnumerateBlocks(), b => b.Size == 0);
+        var inbox = pst.Store.IpmSubtree!.GetFolders().Single(f => f.Name == "Inbox");
+        var attachments = inbox.EnumerateMessages().Single().Open().GetAttachments();
+        Assert.Equal(["empty.txt", "one.txt"], attachments.Select(a => a.FileName));
+        Assert.Empty(attachments[0].GetContent());
+        Assert.Equal([42], attachments[1].GetContent());
+        Assert.Equal(OutlookPst.Inspection.PstReportVerdict.Consistent, pst.CreateReport().Verdict);
+        Assert.Equal(2, XstSnapshot.Read(path).In("Inbox").Single().Attachments.Count);
+    }
+
+    [Fact]
     public void An_item_nested_deeper_than_the_writer_goes_is_reported_and_the_others_are_kept()
     {
         var path = _dir.File("nested.pst");
