@@ -6,7 +6,9 @@ one implementation instead of a reader from one project and a writer from anothe
 
 > **Status:** early development. Writing new PST files, reading PST and OST files of every format and copying a PST
 > with messages and folders left out and added work and are tested, also against real mailboxes. MailViewer reads
-> and writes its PST files with OutlookPst. Changing files in place is next, see the [roadmap](docs/roadmap.md).
+> and writes its PST files with OutlookPst and removes duplicates by copying, so calendars, contacts, tasks and notes
+> stay; MailExporter adds new mails to its PST by copying it instead of writing it anew. Changing files in place is
+> next, see the [roadmap](docs/roadmap.md).
 
 ## Packages
 
@@ -114,6 +116,10 @@ using (var source = PstFile.Open("mailbox.pst"))
 }
 File.Replace("mailbox.new.pst", "mailbox.pst", "mailbox.bak.pst");
 ```
+
+`PstCopyOptions` also takes a `Progress` reporter (nodes copied of all nodes), a `CancellationToken` and a
+`DamagedMessage` callback: with it set, a message that cannot be read is left out as if it had been named in
+`LeaveOut` and reported, instead of failing the copy.
 
 Only Unicode PST files (Outlook 2003 and later) can be copied; ANSI files and OST files are refused with a
 `NotSupportedException` before anything is written.
