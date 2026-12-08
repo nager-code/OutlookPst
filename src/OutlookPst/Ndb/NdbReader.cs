@@ -460,7 +460,7 @@ public sealed class NdbReader
         return new PageInfo(count, entrySize, level);
     }
 
-    private NodeEntry ParseNodeEntry(ReadOnlySpan<byte> e)
+    internal NodeEntry ParseNodeEntry(ReadOnlySpan<byte> e)
     {
         // NBTENTRY: nid, bidData, bidSub, nidParent. The Unicode form widens the NID to 8 bytes and pads the end.
         int w = Layout.BidSize;
@@ -471,7 +471,7 @@ public sealed class NdbReader
             new Nid(BinaryPrimitives.ReadUInt32LittleEndian(e.Slice(3 * w))));
     }
 
-    private BlockEntry ParseBlockEntry(ReadOnlySpan<byte> e)
+    internal BlockEntry ParseBlockEntry(ReadOnlySpan<byte> e)
     {
         // BBTENTRY: BREF, cb, cRef. With 4 KB pages the stored size is followed by the size of the data inflated.
         var bref = Layout.ReadBref(e);

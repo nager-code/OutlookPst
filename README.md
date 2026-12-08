@@ -14,7 +14,7 @@ one implementation instead of a reader from one project and a writer from anothe
 
 | Package | Purpose | Dependencies |
 |---|---|---|
-| `OutlookPst` | The PST format: node database, heaps, tables, property contexts, the message store | none |
+| `OutlookPst` | The PST format: node database, heaps, tables, property contexts, the message store; reports on files | none |
 | `OutlookPst.Eml` | Turns MIME mails (`.eml`) into PST messages | MimeKit.Core |
 | `OutlookPst.Pim` | Turns vCard contacts and iCalendar events and to-dos into PST items | none |
 
@@ -93,6 +93,42 @@ properties the API does not name.
 A damaged file is reported as `PstFormatException`, a value larger than `PstReadOptions.MaxValueLength` (256 MB by
 default) as `PstValueTooLargeException`; both are `IOException`s. Checksums are verified unless
 `PstReadOptions.VerifyChecksums` is turned off, which lets more of a damaged file be read.
+
+## Reporting on a PST or OST
+
+`PstReport` says what a file is and whether it is in order: what its header says, what it is made of, what it
+holds, and what in it does not agree. It only reads the file, and reports a damaged file as far as it can be read.
+
+```csharp
+using OutlookPst.Inspection;
+
+var report = PstReport.Create("mailbox.pst", new PstReportOptions { ComputeHash = true });
+
+Console.WriteLine(report.Verdict);                     // Consistent, Anomalies or Damaged
+Console.WriteLine(report.Content?.MessageCount);       // values: header, storage, content, each folder
+foreach (var finding in report.Findings)               // the gravest first
+    Console.WriteLine($"{finding.Severity} {finding.Code}: {finding.Message}\n  {finding.Meaning}");
+
+Console.WriteLine(report);                             // the whole report as text
+File.WriteAllText("report.json", report.ToJson());     // or as JSON
+```
+
+The values include the format, version and block encoding, the counters of the header (how many blocks the file
+has ever had, how often it was changed), nodes and blocks by kind, the space in use and free, how much of the free
+space still holds earlier data, the store's name, key and whether it has a password, folders with their counts and
+sizes, messages by class, and the earliest and latest times.
+
+The report checks the file against itself: every checksum and signature of the header, the pages and the blocks,
+the order of the two B-trees, every reference from a node or a list to a block, the allocation maps against the
+space the pages and blocks take (Unicode PST), and what the store, the folders and the messages say of each other.
+Each finding names what it can come from. Among them are a block changed without its checksum, a block or page
+that lies at another place than it was written for, a header older than the rest of the file, bytes after the end
+of the file, space that is set aside and belongs to nothing, a message or folder that is in the file and that no
+folder lists, and times that contradict each other.
+
+A PST has checksums against accidents, not signatures against intent. A report without findings says that the file
+agrees with itself, not that nobody changed it: a change made with Outlook, or with any tool that writes the format
+correctly, leaves nothing to find. To prove that a file is unchanged, compare its hash with one taken earlier.
 
 ## Changing a PST
 

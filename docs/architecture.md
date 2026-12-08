@@ -134,6 +134,28 @@ original node by node, byte for byte; leave out and add messages and folders and
 that counts, tables, roles, search lists and named properties agree as scanpst checks them; and read every copy
 with XstReader.
 
+## Reporting on a file
+
+`Inspection.PstReport` reads a file from the header down to the messages and says what it found; `PstInspector`
+does the reading. It uses the reader's layers with their checks turned off and makes the checks itself, so that a
+part that fails one is noted and the parts after it are still looked at:
+
+* the header: both checksums, the end of the file against its length, the counters against the IDs in use;
+* the two B-trees, walked page by page: type, ID, signature and checksum of every page, the levels, the order of
+  the keys;
+* every block: place, size, ID, signature and checksum, and for the blocks that list blocks every reference; the
+  references are counted and compared with the count each block keeps;
+* the allocation maps of a Unicode PST against a map of the space the pages and blocks take, and the free space
+  for data it still holds;
+* the store, every folder with its three tables, and every message: what each says of the others.
+
+It keeps about 32 bytes for each block and each node of the file and one bit for every 64 bytes, so a file of
+50 GB takes a few hundred megabytes; with `CheckBlocks` it reads the whole file once. The findings carry a code
+that stays the same, and `PstFinding.Meaning` says what a finding of that kind comes from. The severities are set
+by what real files show: the Enron mailboxes and the Outlook files of java-libpst give no errors and no warnings,
+and the tests change files the ways the report is to find (a byte in a block, bytes after the end, a counter set
+back, a message moved in the node B-tree with the checksum put right) and damage them at random.
+
 ## Changing a file in place
 
 `PstExportSession.Update` (and `StoreWriter.BeginUpdate` below it) changes a Unicode PST where it lies. It does what

@@ -129,6 +129,13 @@ public sealed class PstFile : IDisposable
         ? new PstStore(this, PropertyContext.Read(node))
         : throw new PstFormatException("The file is damaged: it has no message store.");
 
+    /// <summary>
+    /// Makes a report on the file: what its header says, what it is made of, what it holds and what is out of order
+    /// in it. See <see cref="Inspection.PstReport"/> for what the report can and cannot say; to report all of a damaged
+    /// file, use <see cref="Inspection.PstReport.Create(string,Inspection.PstReportOptions)"/>.
+    /// </summary>
+    public Inspection.PstReport CreateReport(Inspection.PstReportOptions? options = null) => Inspection.PstReport.Create(this, options);
+
     /// <summary>Closes the file.</summary>
     public void Dispose() => _source.Dispose();
 }
