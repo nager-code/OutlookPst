@@ -481,3 +481,6 @@ $RECYCLE.BIN/
 # Vim temporary swap files
 *.swp
 
+
+# Real PST files the tests download (see tests/OutlookPst.Tests)
+.testdata/
