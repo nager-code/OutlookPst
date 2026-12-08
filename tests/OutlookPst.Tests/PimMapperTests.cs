@@ -40,6 +40,105 @@ public sealed class PimMapperTests : IDisposable
     }
 
     [Fact]
+    public void A_vcard_2_1_with_quoted_printable_values_is_read()
+    {
+        // What Android and many phones write: UTF-8, every value with a special character encoded.
+        var contact = VcardMapper.ToContactItem(Encoding.ASCII.GetBytes(
+            "BEGIN:VCARD\r\nVERSION:2.1\r\n" +
+            "N;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:M=C3=BCller;J=C3=BCrgen;;;\r\n" +
+            "FN;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:J=C3=BCrgen M=C3=BCller\r\n" +
+            "ORG;ENCODING=QUOTED-PRINTABLE:Gr=C3=B6=C3=9Fe GmbH\r\n" +
+            "ADR;WORK;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:;;Hauptstra=C3=9Fe 1=0D=0AHinterhaus;M=C3=BCnchen;;80331;Deutschland\r\n" +
+            "NOTE;CHARSET=UTF-8;QUOTED-PRINTABLE:A note that is long enough to be broken: a=3Db, 100=\r\n" +
+            " =E2=82=AC and a lone = sign=\r\n" +
+            ".\r\n" +
+            "TEL;CELL:+49 170 1234567\r\n" +
+            "END:VCARD\r\n"));
+
+        Assert.Equal("Müller", contact.Surname);
+        Assert.Equal("Jürgen", contact.GivenName);
+        Assert.Equal("Jürgen Müller", contact.DisplayName);
+        Assert.Equal("Größe GmbH", contact.Company);
+        Assert.Equal("Hauptstraße 1\r\nHinterhaus", contact.BusinessAddress!.Street);
+        Assert.Equal("München", contact.BusinessAddress.City);
+        Assert.Equal("A note that is long enough to be broken: a=b, 100 € and a lone = sign.", contact.Notes);
+        Assert.Equal("+49 170 1234567", contact.MobilePhone);
+    }
+
+    [Fact]
+    public void A_vcard_written_in_a_windows_codepage_is_read_in_it()
+    {
+        // What Outlook writes: the codepage of the system, named on a line only when it is not the western one.
+        var western = CodePagesEncodingProvider.Instance.GetEncoding(1252)!;
+        var contact = VcardMapper.ToContactItem(western.GetBytes(
+            "BEGIN:VCARD\r\nVERSION:2.1\r\n" +
+            "N;LANGUAGE=de:Müller;Jürgen\r\nFN:Jürgen Müller\r\nORG:Größe GmbH\r\nNOTE:100 €\r\n" +
+            "ADR;WORK;PREF;ENCODING=QUOTED-PRINTABLE:;;Hauptstra=DFe 1;K=F6ln;;50667;Deutschland\r\n" +
+            "END:VCARD\r\n"));
+
+        Assert.Equal("Müller", contact.Surname);
+        Assert.Equal("Jürgen Müller", contact.DisplayName);
+        Assert.Equal("Größe GmbH", contact.Company);
+        Assert.Equal("100 €", contact.Notes);
+        Assert.Equal("Hauptstraße 1", contact.BusinessAddress!.Street);
+        Assert.Equal("Köln", contact.BusinessAddress.City);
+
+        var central = CodePagesEncodingProvider.Instance.GetEncoding(1250)!;
+        contact = VcardMapper.ToContactItem(central.GetBytes(
+            "BEGIN:VCARD\r\nVERSION:2.1\r\n" +
+            "N;LANGUAGE=cs;CHARSET=windows-1250:Dvořák;Jiří\r\n" +
+            "FN;CHARSET=windows-1250;ENCODING=QUOTED-PRINTABLE:Ji=F8=ED Dvo=F8=E1k\r\n" +
+            "ORG;CHARSET=no-such-charset:Škoda\r\n" +
+            "END:VCARD\r\n"));
+
+        Assert.Equal("Dvořák", contact.Surname);
+        Assert.Equal("Jiří", contact.GivenName);
+        Assert.Equal("Jiří Dvořák", contact.DisplayName);
+        Assert.Equal("Škoda", contact.Company); // Š is the same byte in both codepages
+
+        // a charset that is known but no longer read is like one that is not known
+        contact = VcardMapper.ToContactItem("BEGIN:VCARD\r\nVERSION:2.1\r\nN;CHARSET=UTF-7;ENCODING=QUOTED-PRINTABLE:M=C3=BCller\r\nEND:VCARD\r\n");
+        Assert.Equal("Müller", contact.Surname);
+
+        // UTF-16 with its mark, as an editor on Windows saves "Unicode"
+        contact = VcardMapper.ToContactItem(Encoding.Unicode.GetPreamble().Concat(Encoding.Unicode.GetBytes("BEGIN:VCARD\r\nVERSION:3.0\r\nN:Dvořák;Jiří\r\nEND:VCARD\r\n")).ToArray());
+        Assert.Equal("Dvořák", contact.Surname);
+    }
+
+    [Fact]
+    public void Only_a_quoted_printable_value_goes_on_after_an_equals_sign()
+    {
+        var contact = VcardMapper.ToContactItem("BEGIN:VCARD\r\nVERSION:3.0\r\nN:Doe;John\r\nNOTE:x=\r\nTITLE:=C3=BC\r\nEND:VCARD\r\n");
+
+        Assert.Equal("x=", contact.Notes);
+        Assert.Equal("=C3=BC", contact.JobTitle);
+    }
+
+    [Fact]
+    public void A_calendar_file_in_the_old_format_or_a_windows_codepage_is_read()
+    {
+        // vCalendar 1.0, which Outlook writes as .vcs, encodes like vCard 2.1
+        var old = IcalMapper.ToAppointmentItem(Encoding.ASCII.GetBytes(
+            "BEGIN:VCALENDAR\r\nVERSION:1.0\r\nBEGIN:VEVENT\r\nDTSTART:20240101T090000Z\r\nDTEND:20240101T100000Z\r\n" +
+            "SUMMARY;ENCODING=QUOTED-PRINTABLE:Gr=C3=BC=C3=9Fe\r\n" +
+            "DESCRIPTION;ENCODING=QUOTED-PRINTABLE:Erste Zeile=0D=0A=\r\nZweite Zeile\r\n" +
+            "END:VEVENT\r\nEND:VCALENDAR\r\n"));
+        Assert.Equal("Grüße", old.Subject);
+        Assert.Equal("Erste Zeile\r\nZweite Zeile", old.Body);
+        Assert.Equal(new DateTime(2024, 1, 1, 10, 0, 0, DateTimeKind.Utc), old.EndUtc);
+
+        var western = CodePagesEncodingProvider.Instance.GetEncoding(1252)!;
+        var path = _dir.File("codepage.pst");
+        using (var session = Pst.Create(path))
+        {
+            session.SetSpecialFolder("Calendar", SpecialFolder.Calendar);
+            session.AddIcal("Calendar", western.GetBytes(Event("DTSTART:20240101T090000Z").Replace("Lunch", "Größe – 100 €")));
+            Assert.Empty(session.Complete().Failures);
+        }
+        Assert.Equal(["Größe – 100 €"], XstSnapshot.Read(path).SubjectsIn("Calendar"));
+    }
+
+    [Fact]
     public void A_parameter_given_several_times_is_one_list()
     {
         var contact = VcardMapper.ToContactItem(Card("TEL;TYPE=VOICE;TYPE=PREF;TYPE=CELL:+49 170 1234567", "TEL;HOME;VOICE:+49 30 1234567"));

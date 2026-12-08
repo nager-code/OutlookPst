@@ -59,7 +59,7 @@ public static class IcalMapper
     }
 
     /// <summary>Parses the first VEVENT in an .ics byte buffer.</summary>
-    public static AppointmentItem ToAppointmentItem(byte[] ics) => ToAppointmentItem(Decode(ics));
+    public static AppointmentItem ToAppointmentItem(byte[] ics) => Parse(ics).Appointment ?? new AppointmentItem();
 
     /// <summary>
     /// Parses the first VEVENT in .ics text. The result is an empty appointment when the text holds no
@@ -68,7 +68,7 @@ public static class IcalMapper
     public static AppointmentItem ToAppointmentItem(string ics) => Parse(ics).Appointment ?? new AppointmentItem();
 
     /// <summary>Parses the first VTODO in an .ics byte buffer.</summary>
-    public static TaskItem ToTaskItem(byte[] ics) => ToTaskItem(Decode(ics));
+    public static TaskItem ToTaskItem(byte[] ics) => Parse(ics).Task ?? new TaskItem();
 
     /// <summary>Parses the first VTODO in .ics text.</summary>
     public static TaskItem ToTaskItem(string ics) => Parse(ics).Task ?? new TaskItem();
@@ -77,7 +77,7 @@ public static class IcalMapper
     public static bool IsTask(string ics) => ics.IndexOf("BEGIN:VTODO", StringComparison.OrdinalIgnoreCase) >= 0;
 
     /// <summary>Parses an .ics byte buffer.</summary>
-    public static IcalContent Parse(byte[] ics) => Parse(Decode(ics));
+    public static IcalContent Parse(byte[] ics) => Parse(ContentLine.Parse(ics));
 
     /// <summary>
     /// Parses .ics text: its method, its first event (with the changed occurrences that follow it in
@@ -85,7 +85,13 @@ public static class IcalMapper
     /// </summary>
     public static IcalContent Parse(string ics)
     {
-        var root = ReadComponents(ics);
+        if (ics == null) throw new ArgumentNullException(nameof(ics));
+        return Parse(ContentLine.Parse(ics));
+    }
+
+    private static IcalContent Parse(IEnumerable<ContentLine> lines)
+    {
+        var root = ReadComponents(lines);
         var calendar = root.Children.FirstOrDefault(c => c.Name == "VCALENDAR") ?? root;
         var content = new IcalContent { Method = calendar.Value("METHOD")?.Trim().ToUpperInvariant() };
 
@@ -113,12 +119,12 @@ public static class IcalMapper
         return content;
     }
 
-    private static Component ReadComponents(string ics)
+    private static Component ReadComponents(IEnumerable<ContentLine> lines)
     {
         var root = new Component();
         var stack = new Stack<Component>();
         stack.Push(root);
-        foreach (var line in ContentLine.Parse(ics))
+        foreach (var line in lines)
         {
             if (line.Name == "BEGIN")
             {
@@ -512,13 +518,5 @@ public static class IcalMapper
         foreach (var line in e.Lines.Where(l => l.Name == "CATEGORIES"))
             foreach (var category in line.ListValues(','))
                 if (category.Length > 0 && seen.Add(category)) target.Add(category);
-    }
-
-    private static string Decode(byte[] bytes)
-    {
-        if (bytes == null) throw new ArgumentNullException(nameof(bytes));
-        if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF)
-            return Encoding.UTF8.GetString(bytes, 3, bytes.Length - 3);
-        return Encoding.UTF8.GetString(bytes);
     }
 }

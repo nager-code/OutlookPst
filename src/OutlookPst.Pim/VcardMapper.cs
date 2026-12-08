@@ -12,24 +12,35 @@ namespace OutlookPst.Pim;
 /// birthday, anniversary, web page, instant messaging address, picture, notes and categories. Only
 /// the first card of a file is read.
 /// </summary>
+/// <remarks>
+/// A card in version 2.1 is read with what that version allows: values in quoted-printable, a
+/// CHARSET on a line, and a file in a Windows codepage instead of UTF-8, which is how Outlook writes
+/// its cards. Bytes that are not UTF-8 and name no charset are read as Windows-1252.
+/// </remarks>
 public static class VcardMapper
 {
     /// <summary>Parses a vCard byte buffer into a <see cref="ContactItem"/>.</summary>
     public static ContactItem ToContactItem(byte[] vcard)
     {
         if (vcard == null) throw new ArgumentNullException(nameof(vcard));
-        return ToContactItem(DecodeText(vcard));
+        return ToContact(ContentLine.Parse(vcard));
     }
 
     /// <summary>Parses vCard text into a <see cref="ContactItem"/>.</summary>
     public static ContactItem ToContactItem(string vcard)
+    {
+        if (vcard == null) throw new ArgumentNullException(nameof(vcard));
+        return ToContact(ContentLine.Parse(vcard));
+    }
+
+    private static ContactItem ToContact(IEnumerable<ContentLine> lines)
     {
         var c = new ContactItem();
         string? formatted = null;
         var emails = new List<string>();
         var categories = new HashSet<string>(); // a set, so a long list is not searched again for each entry
 
-        foreach (var line in ContentLine.Parse(vcard))
+        foreach (var line in lines)
         {
             switch (line.Name)
             {
@@ -166,12 +177,4 @@ public static class VcardMapper
     private static string? NullIfEmpty(string value) => value.Trim().Length > 0 ? value.Trim() : null;
 
     private static string? Get(IReadOnlyList<string> list, int i) => i < list.Count && list[i].Length > 0 ? list[i] : null;
-
-    private static string DecodeText(byte[] bytes)
-    {
-        // vCard/iCal are UTF-8 by default; tolerate a UTF-8 BOM.
-        if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF)
-            return Encoding.UTF8.GetString(bytes, 3, bytes.Length - 3);
-        return Encoding.UTF8.GetString(bytes);
-    }
 }
