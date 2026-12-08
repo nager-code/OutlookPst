@@ -9,8 +9,9 @@ using OutlookPst.Ndb;
 namespace OutlookPst;
 
 /// <summary>
-/// A PST or OST file opened for reading. It gives the nodes of the file (<see cref="Nodes"/>), their property and
-/// table contexts, and the names of the named properties. Nothing is changed in the file.
+/// A PST or OST file opened for reading. It gives the message store with its folders and messages
+/// (<see cref="Store"/>), and below them the nodes of the file (<see cref="Nodes"/>), their property and table
+/// contexts, and the names of the named properties. Nothing is changed in the file.
 /// </summary>
 /// <remarks>
 /// <para>The file is read on demand: opening it reads the header only, and every look-up reads the pages and blocks
@@ -24,9 +25,9 @@ namespace OutlookPst;
 /// <example>
 /// <code>
 /// using var pst = PstFile.Open("archive.pst");
-/// var store = pst.ReadPropertyContext(Nid.MessageStore);
-/// if (store.TryGetValue(0x3001, out var name))  // PidTagDisplayName
-///     Console.WriteLine(name.GetString());
+/// var inbox = pst.Store.GetSpecialFolder(SpecialFolder.Inbox);
+/// foreach (var summary in inbox?.EnumerateMessages() ?? [])
+///     Console.WriteLine($"{summary.Subject}: {summary.Open().GetBodyText()}");
 /// </code>
 /// </example>
 public sealed class PstFile : IDisposable

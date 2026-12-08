@@ -54,6 +54,33 @@ structure. `PstFile.Open` reads the header and nothing else; every look-up reads
   follows the documentation of libpff, as [MS-PST] does not describe them.
 * `Messaging.NamedPropertyMap` resolves named properties through the name-to-ID map of the file, in both directions.
 
+On these layers, the `Messaging` namespace gives what an application works with:
+
+* `PstStore` (from `PstFile.Store`) is the message store: its name, the root folder, the top of the folders a user
+  sees (`IpmSubtree`) and the folders it names for a role (`GetSpecialFolder`: Sent Items, Deleted Items and the
+  Outbox from the store, the Inbox from the receive folder table, the others from the root folder or the Inbox, as
+  in [MS-OXOSFLD]). Entry IDs of the file are turned into node IDs with `TryGetNid`.
+* `PstFolder` reads its subfolders from its hierarchy table and lists its messages from its contents table as
+  `PstMessageSummary`: subject, sender, dates, size, flags, all from the row, without reading the message.
+  `Open` reads the message itself.
+* `PstMessage` reads its property context and, from its subnodes, the recipient table (`PstRecipient`) and the
+  attachment table (`PstAttachment`, in the order the attachments were added, which is the order of their node
+  IDs). An attachment's content is read as a stream or in one piece; an attached message is a `PstMessage` read
+  from the attachment's subnodes. An address gives, besides the address it was sent to, the SMTP address an
+  Exchange mailbox keeps next to its X.500 address (`SmtpAddress`).
+* The bodies: `GetBodyText` (PidTagBody), `GetBodyHtml` (PidTagHtml, decoded with the message's code page) and
+  `GetBodyRtf` (PidTagRtfCompressed). `Rtf.CompressedRtf` decompresses LZFu and takes the uncompressed form
+  (MELA); `Rtf.RtfEncapsulation` takes back the HTML or the text an RTF body encapsulates ([MS-OXRTFEX]), which is
+  what a message has that keeps its body only as RTF.
+* `PstReadOptions.AnsiEncoding` decodes the 8-bit strings of ANSI files and of messages that do not name their
+  code page; Windows-1252 by default.
+
+Everything is read when it is asked for, and a folder or message whose data is damaged throws when it is read,
+without keeping the others from being read: an application can list a folder and mark the one message that fails.
+The tests compare what this API reads with what XstReader reads, for files OutlookPst wrote and for real mailboxes
+(the Enron corpus and an OST): folders, messages, recipients, bodies in the format each message keeps, and
+attachments with their bytes.
+
 The file is untrusted input. Before the reader uses a size, offset, count or ID from the file, it checks it against
 the file and the limits of the format: B-trees may be at most 32 levels deep and each level must be one below its
 parent; a B-tree is enumerated with a record of the pages it has read, so a page reached twice is reported, as is a
@@ -101,3 +128,5 @@ warning as an error. `tests/OutlookPst.AotSmoke` is published with Native AOT in
 warning of every assembly as an error, and has to run without error on Linux and Windows.
 
 [MS-PST]: https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-pst/
+[MS-OXOSFLD]: https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxosfld/
+[MS-OXRTFEX]: https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxrtfex/

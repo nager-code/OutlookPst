@@ -73,7 +73,7 @@ internal static class ApiSnapshot
         var attachments = new List<AttachmentSnapshot>();
         if (message.HasAttachments)
         {
-            foreach (var attachment in message.GetAttachments().OrderBy(a => a.Nid.Value))
+            foreach (var attachment in message.GetAttachments())
             {
                 if (attachment.IsMessage)
                 {

@@ -4,9 +4,9 @@ A .NET library for Outlook data files (PST, [MS-PST]) that runs without Outlook 
 It is meant to read, write and change PST files, so that applications such as MailViewer and MailExporter share
 one implementation instead of a reader from one project and a writer from another.
 
-> **Status:** early development. Writing new PST files works and is tested. Reading works at the level of nodes,
-> property contexts and tables, for PST and OST files of every format; a reading API for folders and messages,
-> lossless copying and changing existing files are being built, see the [roadmap](docs/roadmap.md).
+> **Status:** early development. Writing new PST files and reading PST and OST files of every format work and are
+> tested, also against real mailboxes; MailViewer reads and writes its PST files with OutlookPst. Lossless copying
+> and changing existing files are being built, see the [roadmap](docs/roadmap.md).
 
 ## Packages
 
@@ -56,22 +56,37 @@ can be read as streams. A `PstFile` may be read from any number of threads at on
 
 ```csharp
 using OutlookPst;
-using OutlookPst.Foundation;
 using OutlookPst.Messaging;
 
 using var pst = PstFile.Open("mailbox.pst");
-var store = pst.ReadPropertyContext(Nid.MessageStore);
-Console.WriteLine(store.Get(0x3001).GetString());   // PidTagDisplayName
+var inbox = pst.Store.GetSpecialFolder(SpecialFolder.Inbox)!;
 
-// The folders below the root: the rows of its hierarchy table, one per folder.
-foreach (var row in pst.ReadTableContext(new Nid(NidType.HierarchyTable, Nid.RootFolder.Index)).Rows)
-    Console.WriteLine(pst.ReadPropertyContext(new Nid(row.RowId)).Get(0x3001).GetString());
+// A folder lists its messages from its contents table: subject, sender, dates, flags, without opening them.
+foreach (var summary in inbox.EnumerateMessages())
+{
+    Console.WriteLine($"{summary.ReceivedTime:u}  {summary.SenderName}  {summary.Subject}");
 
-// Named properties: the categories of a message are the string property "Keywords".
-pst.NamedProperties.TryGetId(PropertyName.FromName(PropertySets.PublicStrings, "Keywords"), out ushort keywords);
+    var message = summary.Open();
+    foreach (var recipient in message.GetRecipients())
+        Console.WriteLine($"  {recipient.Type}: {recipient.DisplayName} <{recipient.SmtpAddress ?? recipient.EmailAddress}>");
+    var html = message.GetBodyHtml();   // also the HTML an RTF body holds; GetBodyText, GetBodyRtf likewise
+    foreach (var attachment in message.GetAttachments())
+    {
+        if (attachment.IsMessage) Console.WriteLine($"  attached mail: {attachment.OpenMessage().Subject}");
+        else using (var content = attachment.OpenRead()) { /* attachment.FileName, content.Length … */ }
+    }
+}
+
+// The folder tree as Outlook shows it, from the top of the mailbox (an OST may not name one: use the root).
+var top = pst.Store.IpmSubtree ?? pst.Store.RootFolder;
+foreach (var folder in top.GetFolders())
+    Console.WriteLine($"{folder.Name} ({folder.ContentCount}, {folder.SpecialFolder})");
 ```
 
-This is the layer of [MS-PST] below folders and messages; a reading API for those follows (step 2 of the roadmap).
+Below folders and messages, the layers of [MS-PST] are public too: `pst.Nodes` finds nodes and blocks,
+`ReadPropertyContext` and `ReadTableContext` read the LTP structures of any node, and `pst.NamedProperties` maps
+named properties to their IDs in the file. Every folder, message and attachment gives its `PropertyContext` for the
+properties the API does not name.
 
 A damaged file is reported as `PstFormatException`, a value larger than `PstReadOptions.MaxValueLength` (256 MB by
 default) as `PstValueTooLargeException`; both are `IOException`s. Checksums are verified unless

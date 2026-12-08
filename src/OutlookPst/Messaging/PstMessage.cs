@@ -230,8 +230,9 @@ public sealed class PstMessage
         ValueReader.Once(ref _recipients, this, static message => message.ReadRecipients());
 
     /// <summary>
-    /// The attachments, from the attachment table, in its order. Read once, when first asked for; the properties of
-    /// each attachment are read when it is first asked for one.
+    /// The attachments, from the attachment table, in the order they were added to the message (the order of their
+    /// node IDs, which a store hands out counting up; the rows of the table need not be in that order). Read once,
+    /// when first asked for; the properties of each attachment are read when it is first asked for one.
     /// </summary>
     /// <exception cref="PstFormatException">The attachment table is damaged.</exception>
     public IReadOnlyList<PstAttachment> GetAttachments() =>
@@ -291,6 +292,7 @@ public sealed class PstMessage
         if (!Node.TryGetSubnode(AttachmentTable, out var node)) return result;
         foreach (var row in TableContext.Read(node).Rows)
             result.Add(new PstAttachment(this, new Nid(row.RowId)));
+        result.Sort(static (a, b) => a.Nid.Index.CompareTo(b.Nid.Index));
         return result;
     }
 
