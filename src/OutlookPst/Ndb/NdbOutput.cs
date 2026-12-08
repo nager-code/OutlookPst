@@ -18,7 +18,10 @@ public abstract class NdbOutput
     /// <summary>Adds a node, or gives a node the file has new data, subnodes or parent.</summary>
     public abstract void AddNode(Nid nid, Bid bidData, Bid bidSub, Nid nidParent);
 
-    /// <summary>Records the current state, to return to if what is written next has to be undone.</summary>
+    /// <summary>
+    /// Records the current state, to return to if what is written next has to be undone. Only the mark made last
+    /// is sure to be good: an output may let go of the marks before it.
+    /// </summary>
     public abstract NdbMark CreateMark();
 
     /// <summary>Undoes everything written since <paramref name="mark"/>.</summary>

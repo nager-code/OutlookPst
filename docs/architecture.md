@@ -166,7 +166,8 @@ a copy does, with the same code in `StoreWriter`: the folders that change get ne
 difference is below it: the store writes to an `NdbUpdater` instead of an `NdbWriter`, and a node that does not
 change is kept (`NodeKeeper`) instead of copied (`NodeCopier`). Both implement `INodeCarrier`; `NdbOutput` is what
 `NdbWriter` and `NdbUpdater` have in common. Nodes of the file that the store neither keeps nor writes are deleted,
-so leaving out works as in a copy.
+so leaving out works as in a copy. Of a node that stays as it is, which in a large file is nearly every node, the
+updater notes one bit; what it notes to undo a step is kept back to the last mark only (`NdbOutput.CreateMark`).
 
 `PstChangeOptions` holds what can change, for a copy (`PstCopyOptions`) and in place (`PstUpdateOptions`) alike:
 messages and folders left out, messages and folders moved, folders renamed, messages marked as read or unread, and

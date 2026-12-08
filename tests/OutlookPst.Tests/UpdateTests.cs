@@ -418,6 +418,76 @@ public sealed class UpdateTests : IDisposable
         Assert.Empty(NewProblems(original, pst));
     }
 
+    // ----- what a change notes of the nodes that stay -----
+
+    [Fact]
+    public void A_node_that_stays_as_it_is_takes_next_to_nothing_to_note()
+    {
+        var path = _dir.File("noted.pst");
+        File.Copy(Mixed(), path);
+        using var file = PstExportSession.InPlaceFile.Open(path, handle => new UpdateTarget(handle, ownsHandle: false));
+        var updater = file.Updater;
+        var folder = new Nid(NidType.NormalFolder, 0x400);
+
+        // The messages of a large file, which a change of something else keeps as they are.
+        const int count = 100_000;
+        updater.KeepNode(Message(0), folder); // what is set up once
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 1; i < count; i++) updater.KeepNode(Message(i), folder);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.True(allocated < count * 4L, $"Keeping {count} nodes took {allocated} bytes.");
+
+        // With a mark made, what is noted is noted since that mark only.
+        updater.CreateMark();
+        before = GC.GetAllocatedBytesForCurrentThread();
+        for (int round = 0; round < 50; round++)
+        {
+            updater.CreateMark();
+            for (int i = 0; i < 2000; i++) updater.KeepNode(Message(count + round * 2000 + i), folder);
+        }
+        allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.True(allocated < 400_000, $"Keeping 100000 nodes between 50 marks took {allocated} bytes.");
+        updater.Abort();
+
+        NodeEntry Message(int i) => new(new Nid(NidType.NormalMessage, (uint)(0x10000 + i)), new Bid((ulong)(i + 1) * 4), default, folder);
+    }
+
+    [Fact]
+    public void Going_back_to_a_mark_takes_back_that_a_node_was_kept_and_only_the_last_mark_can_be_gone_back_to()
+    {
+        var path = _dir.File("marks.pst");
+        File.Copy(Mixed(), path);
+        Nid left;
+        int messages;
+        using (var file = PstExportSession.InPlaceFile.Open(path, handle => new UpdateTarget(handle, ownsHandle: false)))
+        {
+            var updater = file.Updater;
+            var nodes = file.File.Nodes.EnumerateNodes().ToList();
+            var message = nodes.First(n => n.Nid.Type == NidType.NormalMessage);
+            left = message.Nid;
+            messages = nodes.Count(n => n.Nid.Type == NidType.NormalMessage);
+            foreach (var node in nodes)
+                if (node.Nid != left) updater.KeepNode(node, node.ParentNid);
+
+            var first = updater.CreateMark();
+            var second = updater.CreateMark();
+            Assert.Throws<InvalidOperationException>(() => updater.RollbackTo(first));
+
+            // Kept and taken back: the node is one the change did not touch, and goes with those.
+            updater.KeepNode(message, message.ParentNid);
+            updater.RollbackTo(second);
+            updater.RollbackTo(second); // nothing happened since
+            updater.DeleteUntouched(nodes);
+            updater.Commit();
+        }
+
+        using var pst = PstFile.Open(path);
+        Assert.False(pst.Nodes.TryFindNode(left, out _));
+        Assert.Equal(messages - 1, pst.Nodes.EnumerateNodes().Count(n => n.Nid.Type == NidType.NormalMessage));
+        using var original = PstFile.Open(Mixed());
+        Assert.Equal(NdbConsistency.Problems(original), NdbConsistency.Problems(pst));
+    }
+
     // ----- growth, and the B-trees growing and shrinking -----
 
     [Fact]
