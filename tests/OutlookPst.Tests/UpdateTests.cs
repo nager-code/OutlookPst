@@ -476,7 +476,7 @@ public sealed class UpdateTests : IDisposable
 
     // ----- Outlook files -----
 
-    public static TheoryData<string> RealFiles => ["south", "harris", "pereira", "dist-list"];
+    public static TheoryData<string> RealFiles => ["south", "harris", "pereira", "dist-list", .. TestFiles.SmallNames.Where(n => !n.StartsWith("ansi"))];
 
     [Theory]
     [MemberData(nameof(RealFiles))]
@@ -956,7 +956,7 @@ public sealed class UpdateTests : IDisposable
         "harris" => TestFiles.EnronHarris(),
         "pereira" => TestFiles.EnronPereira(),
         "dist-list" => TestFiles.DistributionList(),
-        _ => throw new ArgumentOutOfRangeException(nameof(name)),
+        _ => TestFiles.Small(name),
     };
 
     private string Mixed()

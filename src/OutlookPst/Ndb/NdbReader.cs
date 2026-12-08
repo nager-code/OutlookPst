@@ -190,9 +190,16 @@ public sealed class NdbReader
                 throw new PstFormatException($"The file is damaged: the lists under {top.Bid} name less data than it", top.Offset);
         }
 
+        // A block has one place in the data of a node. A list that names one block again and again would make
+        // 4 GB of data out of a file of a few kilobytes; no file Outlook wrote does it.
         long sum = 0;
+        var seen = new HashSet<ulong>(leaves.Count);
         foreach (var leaf in leaves)
+        {
+            if (!seen.Add(leaf.Bid.Value & ~Bid.ReservedMask))
+                throw new PstFormatException($"The file is damaged: the data under {top.Bid} names block {leaf.Bid} more than once", top.Offset);
             sum += leaf.Size;
+        }
         if (sum != total)
             throw new PstFormatException($"The file is damaged: the data blocks under {top.Bid} hold {sum} bytes, not {total}", top.Offset);
         return new NodeData(this, leaves.ToArray(), total);

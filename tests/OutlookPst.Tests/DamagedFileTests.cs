@@ -74,6 +74,33 @@ public sealed class DamagedFileTests : IDisposable
     }
 
     [Fact]
+    public void A_list_that_names_one_block_again_and_again_is_reported()
+    {
+        // The way a file of a few kilobytes claims an attachment of 4 GB: every entry of a list of data blocks
+        // names the same block, and the total is what that adds up to.
+        var path = _dir.File("mixed.pst");
+        SampleStores.WriteMixed(path);
+        var bytes = File.ReadAllBytes(path);
+        var options = new PstReadOptions { VerifyChecksums = false };
+        BlockEntry list;
+        using (var pst = PstFile.Open(new MemoryStream(bytes), options: options))
+        {
+            list = pst.Nodes.EnumerateBlocks().First(b => b.Bid.IsInternal && pst.Nodes.ReadBlock(b) is [0x01, 0x01, ..]);
+            Assert.Equal(100_000, pst.Nodes.ReadData(list.Bid).Length);
+        }
+
+        var block = bytes.AsSpan((int)list.Offset, list.StoredSize);
+        int count = System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(block.Slice(2));
+        Assert.True(count > 2);
+        for (int i = 1; i < count; i++) block.Slice(8, 8).CopyTo(block.Slice(8 + i * 8));
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(block.Slice(4), (uint)(count * 8176));
+
+        using var damaged = PstFile.Open(new MemoryStream(bytes), options: options);
+        var ex = Assert.Throws<PstFormatException>(() => damaged.Nodes.ReadData(list.Bid));
+        Assert.Contains("more than once", ex.Message);
+    }
+
+    [Fact]
     public void A_damaged_header_is_found_by_its_checksum()
     {
         var path = _dir.File("mixed.pst");

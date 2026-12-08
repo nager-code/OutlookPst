@@ -16,13 +16,17 @@ public static class PimExtensions
         folder.AddContact(VcardMapper.ToContactItem(vcard));
 
     /// <summary>Parses an iCalendar VEVENT/VTODO and adds the appointment or task to this folder.</summary>
+    /// <exception cref="FormatException">The data holds no task and no event with a start that can be read.</exception>
     public static MessageItem AddIcal(this FolderItem folder, byte[] ics)
     {
-        string text = System.Text.Encoding.UTF8.GetString(ics);
-        return IcalMapper.IsTask(text)
-            ? folder.AddTask(IcalMapper.ToTaskItem(text))
-            : folder.AddAppointment(IcalMapper.ToAppointmentItem(text));
+        var content = IcalMapper.Parse(ics);
+        return content.Task != null ? folder.AddTask(content.Task) : folder.AddAppointment(Appointment(content));
     }
+
+    // An event without a start cannot be stored as an appointment, and making up a start would put it
+    // on a day it was never on; so the caller is told, as for a mail that cannot be read.
+    private static AppointmentItem Appointment(IcalContent content) =>
+        content.Appointment ?? throw new FormatException("The iCalendar data holds no task and no event with a start that can be read.");
 
     /// <summary>Parses a vCard and queues the contact into the export session. Thread-safe.</summary>
     public static void AddVcard(this PstExportSession session, string folderPath, byte[] vcard)
@@ -32,12 +36,13 @@ public static class PimExtensions
     }
 
     /// <summary>Parses an iCalendar item and queues it into the export session. Thread-safe.</summary>
+    /// <exception cref="FormatException">The data holds no task and no event with a start that can be read.</exception>
     public static void AddIcal(this PstExportSession session, string folderPath, byte[] ics)
     {
         if (session == null) throw new ArgumentNullException(nameof(session));
-        string text = System.Text.Encoding.UTF8.GetString(ics);
-        if (IcalMapper.IsTask(text)) session.AddTask(folderPath, IcalMapper.ToTaskItem(text));
-        else session.AddAppointment(folderPath, IcalMapper.ToAppointmentItem(text));
+        var content = IcalMapper.Parse(ics);
+        if (content.Task != null) session.AddTask(folderPath, content.Task);
+        else session.AddAppointment(folderPath, Appointment(content));
     }
 
     /// <summary>Awaitable counterpart to <see cref="AddVcard(PstExportSession,string,byte[])"/>.</summary>
@@ -49,14 +54,15 @@ public static class PimExtensions
     }
 
     /// <summary>Awaitable counterpart to <see cref="AddIcal(PstExportSession,string,byte[])"/>.</summary>
+    /// <exception cref="FormatException">The data holds no task and no event with a start that can be read.</exception>
     public static Task AddIcalAsync(this PstExportSession session, string folderPath, byte[] ics,
         CancellationToken cancellationToken = default)
     {
         if (session == null) throw new ArgumentNullException(nameof(session));
-        string text = System.Text.Encoding.UTF8.GetString(ics);
-        return IcalMapper.IsTask(text)
-            ? session.AddTaskAsync(folderPath, IcalMapper.ToTaskItem(text), cancellationToken)
-            : session.AddAppointmentAsync(folderPath, IcalMapper.ToAppointmentItem(text), cancellationToken);
+        var content = IcalMapper.Parse(ics);
+        return content.Task != null
+            ? session.AddTaskAsync(folderPath, content.Task, cancellationToken)
+            : session.AddAppointmentAsync(folderPath, Appointment(content), cancellationToken);
     }
 
     /// <summary>Reads a .vcf file and adds the contact to this folder.</summary>
@@ -64,6 +70,7 @@ public static class PimExtensions
         folder.AddVcard(File.ReadAllBytes(path));
 
     /// <summary>Reads an .ics file and adds the item to this folder.</summary>
+    /// <exception cref="FormatException">The file holds no task and no event with a start that can be read.</exception>
     public static MessageItem AddIcalFile(this FolderItem folder, string path) =>
         folder.AddIcal(File.ReadAllBytes(path));
 }

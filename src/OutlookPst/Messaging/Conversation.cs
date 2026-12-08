@@ -20,15 +20,27 @@ public static class Conversation
     /// </summary>
     public static string StripSubjectPrefixes(string subject)
     {
-        string rest = (subject ?? string.Empty).TrimStart();
+        string text = subject ?? string.Empty;
+        int start = SkipWhiteSpace(text, 0);
         while (true)
         {
-            int colon = rest.IndexOf(':');
-            if (colon < 1 || colon > 3) return rest;
-            for (int i = 0; i < colon; i++)
-                if (!char.IsLetter(rest[i])) return rest;
-            rest = rest.Substring(colon + 1).TrimStart();
+            // A prefix is one to three letters and a colon, so only the next four characters matter;
+            // looking no further keeps a subject of many prefixes from being read again for each.
+            int colon = -1;
+            for (int i = start; i < text.Length && i <= start + 3; i++)
+            {
+                if (text[i] == ':') { colon = i; break; }
+                if (!char.IsLetter(text[i])) break;
+            }
+            if (colon <= start) return start == 0 ? text : text.Substring(start);
+            start = SkipWhiteSpace(text, colon + 1);
         }
+    }
+
+    private static int SkipWhiteSpace(string text, int index)
+    {
+        while (index < text.Length && char.IsWhiteSpace(text[index])) index++;
+        return index;
     }
 
     /// <summary>

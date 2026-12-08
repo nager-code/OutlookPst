@@ -185,6 +185,224 @@ public sealed class EmlMapperTests
         }
     }
 
+    [Fact]
+    public void A_file_sent_without_a_disposition_is_an_attachment()
+    {
+        // As scanners and some web mailers send: a name on the content type, and no Content-Disposition.
+        var item = EmlMapper.ToMessageItem(Mime("""
+            From: a@example.com
+            Subject: Scan
+            MIME-Version: 1.0
+            Content-Type: multipart/mixed; boundary="b"
+
+            --b
+            Content-Type: text/plain
+
+            See the scan.
+            --b
+            Content-Type: application/pdf; name="scan.pdf"
+            Content-Transfer-Encoding: base64
+
+            JVBERi0xLjQK
+            --b--
+            """));
+
+        Assert.Equal("See the scan.", item.Body.Trim());
+        var scan = Assert.Single(item.Attachments);
+        Assert.Equal("scan.pdf", scan.FileName);
+        Assert.False(scan.IsInline);
+        Assert.Equal("%PDF-1.4\n"u8.ToArray(), scan.Content);
+    }
+
+    [Fact]
+    public void A_picture_marked_inline_that_no_body_refers_to_is_listed_and_one_the_body_shows_is_not()
+    {
+        // The first as phones send a photo; the second as a signature logo is sent.
+        var item = EmlMapper.ToMessageItem(Mime("""
+            From: a@example.com
+            Subject: Photo
+            MIME-Version: 1.0
+            Content-Type: multipart/mixed; boundary="b"
+
+            --b
+            Content-Type: text/html
+
+            <p>See the photo. <img src="cid:logo@example.com"></p>
+            --b
+            Content-Type: image/jpeg; name="photo.jpg"
+            Content-Disposition: inline; filename="photo.jpg"
+            Content-Transfer-Encoding: base64
+
+            /9j/4AAQSkZJRg==
+            --b
+            Content-Type: image/png
+            Content-ID: <logo@example.com>
+            Content-Transfer-Encoding: base64
+
+            iVBORw0KGgo=
+            --b--
+            """));
+
+        Assert.Equal(2, item.Attachments.Count);
+        Assert.Equal("photo.jpg", item.Attachments[0].FileName);
+        Assert.False(item.Attachments[0].IsInline);
+        Assert.Equal("logo@example.com", item.Attachments[1].ContentId);
+        Assert.True(item.Attachments[1].IsInline);
+    }
+
+    [Fact]
+    public void A_mail_that_is_nothing_but_a_file_keeps_it_and_so_does_a_PGP_mail()
+    {
+        var onlyFile = EmlMapper.ToMessageItem(Mime("""
+            From: a@example.com
+            Subject: Only a file
+            MIME-Version: 1.0
+            Content-Type: application/pdf; name="scan.pdf"
+            Content-Transfer-Encoding: base64
+
+            JVBERi0xLjQK
+            """));
+        Assert.Equal("scan.pdf", Assert.Single(onlyFile.Attachments).FileName);
+
+        var encrypted = EmlMapper.ToMessageItem(Mime("""
+            From: a@example.com
+            Subject: Encrypted
+            MIME-Version: 1.0
+            Content-Type: multipart/encrypted; protocol="application/pgp-encrypted"; boundary="b"
+
+            --b
+            Content-Type: application/pgp-encrypted
+
+            Version: 1
+            --b
+            Content-Type: application/octet-stream; name="encrypted.asc"
+            Content-Disposition: inline; filename="encrypted.asc"
+
+            -----BEGIN PGP MESSAGE-----
+
+            hQEMA
+            -----END PGP MESSAGE-----
+            --b--
+            """));
+        var message = Assert.Single(encrypted.Attachments, a => a.FileName == "encrypted.asc");
+        Assert.Contains("BEGIN PGP MESSAGE", Encoding.ASCII.GetString(message.Content!));
+    }
+
+    [Fact]
+    public void Text_with_the_name_of_a_file_is_an_attachment_unless_it_is_the_body()
+    {
+        var item = EmlMapper.ToMessageItem(Mime("""
+            From: a@example.com
+            Subject: Notes
+            MIME-Version: 1.0
+            Content-Type: multipart/mixed; boundary="b"
+
+            --b
+            Content-Type: text/plain
+
+            The notes are attached.
+            --b
+            Content-Type: text/plain; name="notes.txt"
+
+            Line one of the notes.
+            --b--
+            """));
+        Assert.Equal("The notes are attached.", item.Body.Trim());
+        var notes = Assert.Single(item.Attachments);
+        Assert.Equal("notes.txt", notes.FileName);
+        Assert.Contains("Line one of the notes.", Encoding.ASCII.GetString(notes.Content!));
+
+        // The only text of a mail is its body, whatever name it carries: it is not stored twice.
+        var named = EmlMapper.ToMessageItem(Mime("""
+            From: a@example.com
+            Subject: Named body
+            MIME-Version: 1.0
+            Content-Type: text/plain; name="body.txt"
+
+            Just the body.
+            """));
+        Assert.Equal("Just the body.", named.Body.Trim());
+        Assert.Empty(named.Attachments);
+    }
+
+    [Fact]
+    public void Text_after_the_body_is_kept_as_a_file()
+    {
+        // A mailing list adds its footer as a second text; a phone puts text before and after a photo.
+        var item = EmlMapper.ToMessageItem(Mime("""
+            From: a@example.com
+            Subject: From the list
+            MIME-Version: 1.0
+            Content-Type: multipart/mixed; boundary="b"
+
+            --b
+            Content-Type: multipart/alternative; boundary="alt"
+
+            --alt
+            Content-Type: text/plain
+
+            The message itself.
+            --alt
+            Content-Type: text/html
+
+            <p>The message itself.</p>
+            --alt
+            Content-Type: text/enriched
+
+            <bold>The message itself.</bold>
+            --alt--
+            --b
+            Content-Type: image/png
+            Content-Transfer-Encoding: base64
+
+            iVBORw0KGgo=
+            --b
+            Content-Type: text/plain; charset=iso-8859-1
+            Content-Transfer-Encoding: quoted-printable
+
+            Sent from the list. To unsubscribe, write to the list. Gr=FC=DFe
+            --b
+            Content-Type: text/html
+
+            <p>A second text in HTML.</p>
+            --b
+            Content-Type: text/plain
+
+
+            --b--
+            """));
+
+        Assert.Equal("The message itself.", item.Body.Trim());
+        Assert.Equal("<p>The message itself.</p>", item.BodyHtml!.Trim());
+        Assert.Equal(["attachment", "text.txt", "text.htm"], item.Attachments.Select(a => a.FileName));
+        Assert.Equal("text/plain", item.Attachments[1].MimeType);
+        Assert.Contains("To unsubscribe, write to the list. Grüße", Encoding.Latin1.GetString(item.Attachments[1].Content!));
+        Assert.Contains("A second text in HTML.", Encoding.ASCII.GetString(item.Attachments[2].Content!));
+        Assert.All(item.Attachments, a => Assert.False(a.IsInline));
+    }
+
+    [Fact]
+    public void The_calendar_of_an_invitation_is_a_file_only_when_the_mail_did_not_become_a_meeting()
+    {
+        string Invitation(string start) =>
+            "From: a@example.com\r\nTo: b@example.com\r\nSubject: Invite\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"b\"\r\n\r\n" +
+            "--b\r\nContent-Type: text/plain\r\n\r\nPlease come.\r\n" +
+            "--b\r\nContent-Type: text/calendar; method=REQUEST\r\n\r\n" +
+            "BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:x@example.com\r\nSUMMARY:S\r\n" + start + "\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n" +
+            "--b--\r\n";
+
+        var meeting = EmlMapper.ToMessageItem(Encoding.ASCII.GetBytes(Invitation("DTSTART:20240101T090000Z")));
+        Assert.Equal("IPM.Schedule.Meeting.Request", meeting.MessageClass);
+        Assert.Empty(meeting.Attachments);
+
+        // A calendar no appointment can be made of leaves a mail, and the mail keeps the calendar.
+        var mail = EmlMapper.ToMessageItem(Encoding.ASCII.GetBytes(Invitation("DTSTART:15000101T090000Z")));
+        Assert.Equal("IPM.Note", mail.MessageClass);
+        var calendar = Assert.Single(mail.Attachments);
+        Assert.Equal("calendar.ics", calendar.FileName);
+        Assert.Contains("DTSTART:15000101T090000Z", Encoding.ASCII.GetString(calendar.Content!));
+    }
+
     /// <summary>A mail that has a mail attached, that has a mail attached, and so on.</summary>
     private static byte[] Nested(int levels)
     {
@@ -197,6 +415,23 @@ public sealed class EmlMapperTests
         }
 
         return Encoding.ASCII.GetBytes(text.ToString());
+    }
+
+    [Fact]
+    public void Keywords_become_categories_once_each_however_many_there_are()
+    {
+        // 100,000 keywords took half a minute, because each was looked for among all before it.
+        var text = new StringBuilder("From: a@example.com\r\nSubject: s\r\nKeywords: Red, Finance, red");
+        for (int i = 0; i < 100_000; i++)
+            text.Append(i % 500 == 0 ? "\r\nKeywords: " : ", ").Append('k').Append(i);
+        text.Append("\r\n\r\nbody\r\n");
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+
+        var mail = EmlMapper.ToMessageItem(Encoding.ASCII.GetBytes(text.ToString()));
+
+        Assert.Equal(100_002, mail.Categories.Count);
+        Assert.Equal(["Red", "Finance", "k0"], mail.Categories.Take(3));
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(10), $"took {watch.Elapsed}");
     }
 
     private static byte[] Mime(string text) => Encoding.ASCII.GetBytes(text.ReplaceLineEndings("\r\n"));

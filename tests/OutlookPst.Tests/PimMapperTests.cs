@@ -40,6 +40,158 @@ public sealed class PimMapperTests : IDisposable
     }
 
     [Fact]
+    public void A_vcard_2_1_with_quoted_printable_values_is_read()
+    {
+        // What Android and many phones write: UTF-8, every value with a special character encoded.
+        var contact = VcardMapper.ToContactItem(Encoding.ASCII.GetBytes(
+            "BEGIN:VCARD\r\nVERSION:2.1\r\n" +
+            "N;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:M=C3=BCller;J=C3=BCrgen;;;\r\n" +
+            "FN;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:J=C3=BCrgen M=C3=BCller\r\n" +
+            "ORG;ENCODING=QUOTED-PRINTABLE:Gr=C3=B6=C3=9Fe GmbH\r\n" +
+            "ADR;WORK;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:;;Hauptstra=C3=9Fe 1=0D=0AHinterhaus;M=C3=BCnchen;;80331;Deutschland\r\n" +
+            "NOTE;CHARSET=UTF-8;QUOTED-PRINTABLE:A note that is long enough to be broken: a=3Db, 100=\r\n" +
+            " =E2=82=AC and a lone = sign=\r\n" +
+            ".\r\n" +
+            "TEL;CELL:+49 170 1234567\r\n" +
+            "END:VCARD\r\n"));
+
+        Assert.Equal("Müller", contact.Surname);
+        Assert.Equal("Jürgen", contact.GivenName);
+        Assert.Equal("Jürgen Müller", contact.DisplayName);
+        Assert.Equal("Größe GmbH", contact.Company);
+        Assert.Equal("Hauptstraße 1\r\nHinterhaus", contact.BusinessAddress!.Street);
+        Assert.Equal("München", contact.BusinessAddress.City);
+        Assert.Equal("A note that is long enough to be broken: a=b, 100 € and a lone = sign.", contact.Notes);
+        Assert.Equal("+49 170 1234567", contact.MobilePhone);
+    }
+
+    [Fact]
+    public void A_vcard_written_in_a_windows_codepage_is_read_in_it()
+    {
+        // What Outlook writes: the codepage of the system, named on a line only when it is not the western one.
+        var western = CodePagesEncodingProvider.Instance.GetEncoding(1252)!;
+        var contact = VcardMapper.ToContactItem(western.GetBytes(
+            "BEGIN:VCARD\r\nVERSION:2.1\r\n" +
+            "N;LANGUAGE=de:Müller;Jürgen\r\nFN:Jürgen Müller\r\nORG:Größe GmbH\r\nNOTE:100 €\r\n" +
+            "ADR;WORK;PREF;ENCODING=QUOTED-PRINTABLE:;;Hauptstra=DFe 1;K=F6ln;;50667;Deutschland\r\n" +
+            "END:VCARD\r\n"));
+
+        Assert.Equal("Müller", contact.Surname);
+        Assert.Equal("Jürgen Müller", contact.DisplayName);
+        Assert.Equal("Größe GmbH", contact.Company);
+        Assert.Equal("100 €", contact.Notes);
+        Assert.Equal("Hauptstraße 1", contact.BusinessAddress!.Street);
+        Assert.Equal("Köln", contact.BusinessAddress.City);
+
+        var central = CodePagesEncodingProvider.Instance.GetEncoding(1250)!;
+        contact = VcardMapper.ToContactItem(central.GetBytes(
+            "BEGIN:VCARD\r\nVERSION:2.1\r\n" +
+            "N;LANGUAGE=cs;CHARSET=windows-1250:Dvořák;Jiří\r\n" +
+            "FN;CHARSET=windows-1250;ENCODING=QUOTED-PRINTABLE:Ji=F8=ED Dvo=F8=E1k\r\n" +
+            "ORG;CHARSET=no-such-charset:Škoda\r\n" +
+            "END:VCARD\r\n"));
+
+        Assert.Equal("Dvořák", contact.Surname);
+        Assert.Equal("Jiří", contact.GivenName);
+        Assert.Equal("Jiří Dvořák", contact.DisplayName);
+        Assert.Equal("Škoda", contact.Company); // Š is the same byte in both codepages
+
+        // a charset that is known but no longer read is like one that is not known
+        contact = VcardMapper.ToContactItem("BEGIN:VCARD\r\nVERSION:2.1\r\nN;CHARSET=UTF-7;ENCODING=QUOTED-PRINTABLE:M=C3=BCller\r\nEND:VCARD\r\n");
+        Assert.Equal("Müller", contact.Surname);
+
+        // UTF-16 with its mark, as an editor on Windows saves "Unicode"
+        contact = VcardMapper.ToContactItem(Encoding.Unicode.GetPreamble().Concat(Encoding.Unicode.GetBytes("BEGIN:VCARD\r\nVERSION:3.0\r\nN:Dvořák;Jiří\r\nEND:VCARD\r\n")).ToArray());
+        Assert.Equal("Dvořák", contact.Surname);
+    }
+
+    [Fact]
+    public void A_birthday_before_1601_is_left_out()
+    {
+        var path = _dir.File("birthday.pst");
+        using (var session = Pst.Create(path))
+        {
+            session.SetSpecialFolder("Contacts", SpecialFolder.Contacts);
+            session.AddVcard("Contacts", "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Bob\r\nN:;Bob;;;\r\nBDAY:09800229\r\nANNIVERSARY:0001-01-01\r\nEND:VCARD\r\n"u8.ToArray());
+            Assert.Empty(session.Complete().Failures);
+        }
+        Assert.Single(XstSnapshot.Read(path).In("Contacts"));
+
+        var contact = VcardMapper.ToContactItem("BEGIN:VCARD\r\nVERSION:3.0\r\nN:;Bob;;;\r\nBDAY:0980-02-28\r\nANNIVERSARY:1601-01-01\r\nEND:VCARD\r\n");
+        Assert.Null(contact.Birthday);
+        Assert.Equal(new DateTime(1601, 1, 1, 0, 0, 0, DateTimeKind.Utc), contact.Anniversary);
+    }
+
+    [Fact]
+    public void Only_a_quoted_printable_value_goes_on_after_an_equals_sign()
+    {
+        var contact = VcardMapper.ToContactItem("BEGIN:VCARD\r\nVERSION:3.0\r\nN:Doe;John\r\nNOTE:x=\r\nTITLE:=C3=BC\r\nEND:VCARD\r\n");
+
+        Assert.Equal("x=", contact.Notes);
+        Assert.Equal("=C3=BC", contact.JobTitle);
+    }
+
+    [Fact]
+    public void A_calendar_file_in_the_old_format_or_a_windows_codepage_is_read()
+    {
+        // vCalendar 1.0, which Outlook writes as .vcs, encodes like vCard 2.1
+        var old = IcalMapper.ToAppointmentItem(Encoding.ASCII.GetBytes(
+            "BEGIN:VCALENDAR\r\nVERSION:1.0\r\nBEGIN:VEVENT\r\nDTSTART:20240101T090000Z\r\nDTEND:20240101T100000Z\r\n" +
+            "SUMMARY;ENCODING=QUOTED-PRINTABLE:Gr=C3=BC=C3=9Fe\r\n" +
+            "DESCRIPTION;ENCODING=QUOTED-PRINTABLE:Erste Zeile=0D=0A=\r\nZweite Zeile\r\n" +
+            "END:VEVENT\r\nEND:VCALENDAR\r\n"));
+        Assert.Equal("Grüße", old.Subject);
+        Assert.Equal("Erste Zeile\r\nZweite Zeile", old.Body);
+        Assert.Equal(new DateTime(2024, 1, 1, 10, 0, 0, DateTimeKind.Utc), old.EndUtc);
+
+        var western = CodePagesEncodingProvider.Instance.GetEncoding(1252)!;
+        var path = _dir.File("codepage.pst");
+        using (var session = Pst.Create(path))
+        {
+            session.SetSpecialFolder("Calendar", SpecialFolder.Calendar);
+            session.AddIcal("Calendar", western.GetBytes(Event("DTSTART:20240101T090000Z").Replace("Lunch", "Größe – 100 €")));
+            Assert.Empty(session.Complete().Failures);
+        }
+        Assert.Equal(["Größe – 100 €"], XstSnapshot.Read(path).SubjectsIn("Calendar"));
+    }
+
+    [Fact]
+    public void A_parameter_given_several_times_is_one_list()
+    {
+        var contact = VcardMapper.ToContactItem(Card("TEL;TYPE=VOICE;TYPE=PREF;TYPE=CELL:+49 170 1234567", "TEL;HOME;VOICE:+49 30 1234567"));
+
+        Assert.Equal("+49 170 1234567", contact.MobilePhone);
+        Assert.Equal("+49 30 1234567", contact.HomePhone);
+    }
+
+    [Fact]
+    public void Lists_of_any_length_are_read_once()
+    {
+        // Each of these took time growing with the square of its length: 200,000 entries took minutes.
+        const int count = 200_000;
+        var names = Enumerable.Range(0, count).Select(i => "k" + i).ToList();
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+
+        var contact = VcardMapper.ToContactItem(Card("CATEGORIES:" + string.Join(",", names) + ",k0,k1"));
+        Assert.Equal(names, contact.Categories);
+
+        var appointment = IcalMapper.ToAppointmentItem(
+            "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:u\r\nDTSTART:20240101T100000Z\r\nCATEGORIES:" + string.Join(",", names) + ",k0\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n");
+        Assert.Equal(names, appointment.Categories);
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        string phone = "TEL;WORK" + string.Concat(Enumerable.Repeat(";a", count)) + ":+49 30 1234567";
+        contact = VcardMapper.ToContactItem(Card(phone));
+        Assert.Equal("+49 30 1234567", contact.BusinessPhone);
+        Assert.True(GC.GetAllocatedBytesForCurrentThread() - before < phone.Length * 200L, "the parameters were copied again and again");
+
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(20), $"took {watch.Elapsed}");
+    }
+
+    private static string Card(params string[] lines) =>
+        "BEGIN:VCARD\r\nVERSION:3.0\r\nN:Doe;John\r\n" + string.Join("\r\n", lines) + "\r\nEND:VCARD\r\n";
+
+    [Fact]
     public void A_weekly_event_keeps_its_recurrence_and_time_zone()
     {
         var appointment = IcalMapper.ToAppointmentItem("""
@@ -62,6 +214,128 @@ public sealed class PimMapperTests : IDisposable
         Assert.NotNull(appointment.Recurrence);
         Assert.Equal(RecurrenceFrequency.Weekly, appointment.Recurrence.Frequency);
     }
+
+    [Theory]
+    [InlineData("DTSTART;TZID=Europe/Berlin:99990101T090000")]
+    [InlineData("DTSTART;VALUE=DATE:99991231")]
+    [InlineData("DTSTART:20240101T090000Z\r\nDTEND:00010101T000000Z")]
+    [InlineData("DTSTART:20240101T090000Z\r\nDURATION:P9999999D")]
+    [InlineData("DTSTART:20240101T090000Z\r\nDURATION:P99999999D")]
+    [InlineData("DTSTART:20240101T090000Z\r\nDURATION:P2147483647W")]
+    [InlineData("DTSTART:20240101T090000Z\r\nDURATION:PT2147483647H")]
+    [InlineData("DTSTART:20240101T090000Z\r\nDURATION:-P999999D")]
+    [InlineData("DTSTART;TZID=Antarctica/Troll:20240331T010000")]
+    [InlineData("DTSTART;TZID=Pacific/Apia:20111230T120000")]
+    [InlineData("DTSTART;TZID=Europe:20240101T090000")]
+    [InlineData("DTSTART;TZID=Europe/Berlin:20240101T090000\r\nRRULE:FREQ=DAILY;COUNT=3\r\nEXDATE:99991231T235959Z")]
+    [InlineData("DTSTART;TZID=America/New_York:20240101T090000\r\nRRULE:FREQ=DAILY;COUNT=3\r\nEXDATE:00010101T000000Z")]
+    [InlineData("DTSTART:20240101T090000Z\r\nRRULE:FREQ=DAILY;UNTIL=00010101T000000Z")]
+    [InlineData("DTSTART:20240101T090000Z\r\nBEGIN:VALARM\r\nTRIGGER:-P99999999D\r\nEND:VALARM")]
+    [InlineData("DTSTART:20240101T090000Z\r\nBEGIN:VALARM\r\nTRIGGER:-P999999D\r\nEND:VALARM")]
+    public void An_event_with_a_time_no_calendar_can_hold_is_still_imported(string lines)
+    {
+        var path = _dir.File("extreme.pst");
+        using (var session = Pst.Create(path))
+        {
+            session.SetSpecialFolder("Calendar", SpecialFolder.Calendar);
+            session.AddIcal("Calendar", Encoding.ASCII.GetBytes(Event(lines)));
+            Assert.Empty(session.Complete().Failures);
+        }
+
+        Assert.Equal(["Lunch"], XstSnapshot.Read(path).SubjectsIn("Calendar"));
+    }
+
+    [Theory]
+    [InlineData("DTSTART;TZID=America/New_York:00010101T000000\r\nRRULE:FREQ=DAILY;COUNT=2")]
+    [InlineData("DTSTART:00010101T000000Z\r\nRRULE:FREQ=DAILY;COUNT=2")]
+    [InlineData("DTSTART:15000101T000000Z")]
+    [InlineData("DTSTART:tomorrow")]
+    [InlineData("LOCATION:no start at all")]
+    public void An_event_without_a_start_that_can_be_read_is_no_event(string lines)
+    {
+        string ics = Event(lines);
+        Assert.Null(IcalMapper.Parse(ics).Appointment);
+
+        // Storing it would mean making up the day it is on, so the caller is told instead.
+        var path = _dir.File("no-start.pst");
+        using (var session = Pst.Create(path))
+        {
+            session.SetSpecialFolder("Calendar", SpecialFolder.Calendar);
+            Assert.Throws<FormatException>(() => session.AddIcal("Calendar", Encoding.ASCII.GetBytes(ics)));
+            Assert.Throws<FormatException>(() => session.AddIcal("Calendar", "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n"u8.ToArray()));
+            session.AddIcal("Calendar", Encoding.ASCII.GetBytes(Event("DTSTART:20240101T090000Z")));
+            Assert.Empty(session.Complete().Failures);
+        }
+
+        Assert.Equal(["Lunch"], XstSnapshot.Read(path).SubjectsIn("Calendar"));
+    }
+
+    [Theory]
+    [InlineData("DUE:00010101T000000Z")]
+    [InlineData("DUE:99991231T090000Z\r\nBEGIN:VALARM\r\nTRIGGER:P1D\r\nEND:VALARM")]
+    [InlineData("DUE:20240101T090000Z\r\nBEGIN:VALARM\r\nTRIGGER:-P999999D\r\nEND:VALARM")]
+    [InlineData("DUE:20240101T090000Z\r\nDTSTART:00010101T000000Z\r\nCOMPLETED:15001231T000000Z\r\nBEGIN:VALARM\r\nTRIGGER;VALUE=DATE-TIME:00010101T000000Z\r\nEND:VALARM")]
+    public void A_task_with_a_time_no_calendar_can_hold_is_still_imported(string lines)
+    {
+        var path = _dir.File("extreme-task.pst");
+        using (var session = Pst.Create(path))
+        {
+            session.SetSpecialFolder("Tasks", SpecialFolder.Tasks);
+            session.AddIcal("Tasks", Encoding.ASCII.GetBytes("BEGIN:VCALENDAR\r\nBEGIN:VTODO\r\nSUMMARY:Report\r\n" + lines + "\r\nEND:VTODO\r\nEND:VCALENDAR\r\n"));
+            Assert.Empty(session.Complete().Failures);
+        }
+
+        Assert.Equal(["Report"], XstSnapshot.Read(path).SubjectsIn("Tasks"));
+    }
+
+    [Fact]
+    public void Times_outside_the_calendar_are_left_out_or_become_its_last_day()
+    {
+        var last = new DateTime(4500, 12, 31, 23, 59, 59, DateTimeKind.Utc);
+        var start = new DateTime(2024, 1, 1, 9, 0, 0, DateTimeKind.Utc);
+
+        // later than Outlook's last day: that day
+        Assert.Equal(last, IcalMapper.ToAppointmentItem(Event("DTSTART;TZID=Europe/Berlin:99990101T090000")).StartUtc);
+        Assert.Equal(last, IcalMapper.ToAppointmentItem(Event("DTSTART:20240101T090000Z\r\nDTEND:99991231T235959Z")).EndUtc);
+
+        // an end before 1601, or a length no calendar has, is no end: the event ends when it starts
+        Assert.Equal(start, IcalMapper.ToAppointmentItem(Event("DTSTART:20240101T090000Z\r\nDTEND:00010101T000000Z")).EndUtc);
+        Assert.Equal(start, IcalMapper.ToAppointmentItem(Event("DTSTART:20240101T090000Z\r\nDURATION:P2147483647W")).EndUtc);
+        Assert.Equal(start.AddDays(36500), IcalMapper.ToAppointmentItem(Event("DTSTART:20240101T090000Z\r\nDURATION:P36500D")).EndUtc);
+
+        // an excluded day before 1601 excludes nothing
+        var series = IcalMapper.ToAppointmentItem(Event("DTSTART:20240101T090000Z\r\nRRULE:FREQ=DAILY;COUNT=3\r\nEXDATE:00010101T000000Z,20240102T090000Z"));
+        Assert.Equal([start.AddDays(1)], series.Recurrence!.DeletedOccurrencesUtc);
+
+        // a reminder that would ring before 1601 is no reminder
+        Assert.Null(IcalMapper.ToAppointmentItem(Event("DTSTART:20240101T090000Z\r\nBEGIN:VALARM\r\nTRIGGER:-P999999D\r\nEND:VALARM")).ReminderMinutesBeforeStart);
+        Assert.Equal(15, IcalMapper.ToAppointmentItem(Event("DTSTART:20240101T090000Z\r\nBEGIN:VALARM\r\nTRIGGER:-PT15M\r\nEND:VALARM")).ReminderMinutesBeforeStart);
+
+        var task = IcalMapper.ToTaskItem("BEGIN:VCALENDAR\r\nBEGIN:VTODO\r\nSUMMARY:Report\r\nDUE:00010101T000000Z\r\nDTSTART:20240101T090000Z\r\nCOMPLETED:garbage\r\nEND:VTODO\r\nEND:VCALENDAR\r\n");
+        Assert.Null(task.DueUtc);
+        Assert.Null(task.CompletedUtc);
+        Assert.Equal(start, task.StartUtc);
+    }
+
+    [Fact]
+    public void A_time_the_clocks_skip_is_read_with_the_offset_before_the_gap()
+    {
+        // 02:30 does not exist in Berlin on the night the clocks go from 02:00 to 03:00: it is 03:30.
+        var berlin = IcalMapper.ToAppointmentItem(Event("DTSTART;TZID=Europe/Berlin:20240331T023000"));
+        Assert.Equal(new DateTime(2024, 3, 31, 1, 30, 0, DateTimeKind.Utc), berlin.StartUtc);
+
+        // A name that is no zone is read as UTC; where zones are files, "Europe" is their directory.
+        var directory = IcalMapper.ToAppointmentItem(Event("DTSTART;TZID=Europe:20240101T090000"));
+        Assert.Equal(new DateTime(2024, 1, 1, 9, 0, 0, DateTimeKind.Utc), directory.StartUtc);
+
+        // Troll station moves its clocks by two hours, from 01:00 to 03:00. Not every system has its rules.
+        Assert.SkipUnless(TimeZoneInfo.TryFindSystemTimeZoneById("Antarctica/Troll", out var troll) && troll.IsInvalidTime(new DateTime(2024, 3, 31, 2, 0, 0)) && troll.IsInvalidTime(new DateTime(2024, 3, 31, 1, 0, 0)), "this system does not know the two-hour gap");
+        var station = IcalMapper.ToAppointmentItem(Event("DTSTART;TZID=Antarctica/Troll:20240331T020000"));
+        Assert.Equal(new DateTime(2024, 3, 31, 2, 0, 0, DateTimeKind.Utc), station.StartUtc);
+    }
+
+    private static string Event(string lines) =>
+        "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:x@example.com\r\nSUMMARY:Lunch\r\n" + lines + "\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
 
     [Fact]
     public void Contacts_and_events_from_files_land_in_their_folders()

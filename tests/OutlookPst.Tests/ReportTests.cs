@@ -288,7 +288,7 @@ public sealed class ReportTests : IDisposable
         Assert.True(damaged > 200, $"Only {damaged} of the damaged files were reported as damaged.");
     }
 
-    public static TheoryData<string> OutlookFiles => ["south", "harris", "pereira", "dist-list", "ost"];
+    public static TheoryData<string> OutlookFiles => ["south", "harris", "pereira", "dist-list", "ost", .. TestFiles.SmallNames];
 
     [Theory]
     [MemberData(nameof(OutlookFiles))]
@@ -300,7 +300,8 @@ public sealed class ReportTests : IDisposable
             "harris" => TestFiles.EnronHarris(),
             "pereira" => TestFiles.EnronPereira(),
             "dist-list" => TestFiles.DistributionList(),
-            _ => TestFiles.Ost2013(),
+            "ost" => TestFiles.Ost2013(),
+            _ => TestFiles.Small(name),
         });
 
         var report = PstReport.Create(path);

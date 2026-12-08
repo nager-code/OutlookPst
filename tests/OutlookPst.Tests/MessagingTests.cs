@@ -109,6 +109,36 @@ public sealed class MessagingTests : IDisposable
         Assert.Empty(inbox.EnumerateAssociatedMessages());
     }
 
+    [Theory]
+    [InlineData("Figures", "Figures")]
+    [InlineData("  Figures ", "Figures ")]
+    [InlineData("RE: Figures", "Figures")]
+    [InlineData(" AW:WG:  Fwd: Figures", "Figures")]
+    [InlineData("RE:", "")]
+    [InlineData("Note: read this", "Note: read this")]
+    [InlineData("R2: Figures", "R2: Figures")]
+    [InlineData(": Figures", ": Figures")]
+    [InlineData("RE : Figures", "RE : Figures")]
+    [InlineData(null, "")]
+    public void The_topic_of_a_conversation_is_the_subject_without_its_prefixes(string? subject, string topic)
+    {
+        Assert.Equal(topic, Conversation.StripSubjectPrefixes(subject!));
+    }
+
+    [Fact]
+    public void A_subject_of_nothing_but_prefixes_is_read_once()
+    {
+        // Each prefix removed used to copy the rest of the subject: 200,000 of them copied 80 GB.
+        string subject = string.Concat(Enumerable.Repeat("RE: ", 200_000)) + "Figures";
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        string topic = Conversation.StripSubjectPrefixes(subject);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal("Figures", topic);
+        Assert.True(allocated < 64 * 1024, $"allocated {allocated} bytes");
+    }
+
     [Fact]
     public void A_mail_reads_back_with_what_it_was_written_with()
     {

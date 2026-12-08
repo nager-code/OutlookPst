@@ -54,8 +54,41 @@ internal sealed class ContentLine
         return false;
     }
 
+    private static readonly Encoding StrictUtf8 = new UTF8Encoding(false, true);
+    private static readonly Encoding Windows1252 = CodePagesEncodingProvider.Instance.GetEncoding(1252) ?? Encoding.Latin1;
+
+    /// <summary>
+    /// Parses the bytes of a file into unfolded content lines. The formats ask for UTF-8, and that is
+    /// what a file is read as when it is UTF-8. A file that is not was written in the codepage of
+    /// its writer, as Outlook writes its vCards: each line is then read in the codepage its CHARSET
+    /// parameter names, and in Windows-1252 when it names none.
+    /// </summary>
+    public static IEnumerable<ContentLine> Parse(byte[] bytes)
+    {
+        if (bytes == null) throw new ArgumentNullException(nameof(bytes));
+        if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF)
+            return Parse(Encoding.UTF8.GetString(bytes, 3, bytes.Length - 3), false);
+        if (bytes.Length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE)
+            return Parse(Encoding.Unicode.GetString(bytes, 2, bytes.Length - 2), false);
+        if (bytes.Length >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF)
+            return Parse(Encoding.BigEndianUnicode.GetString(bytes, 2, bytes.Length - 2), false);
+        try
+        {
+            return Parse(StrictUtf8.GetString(bytes), false);
+        }
+        catch (DecoderFallbackException)
+        {
+            // One character for each byte, so a line can be turned back into its bytes once its
+            // CHARSET is known.
+            return Parse(Encoding.Latin1.GetString(bytes), true);
+        }
+    }
+
     /// <summary>Parses text into unfolded content lines.</summary>
-    public static IEnumerable<ContentLine> Parse(string text)
+    public static IEnumerable<ContentLine> Parse(string text) => Parse(text, false);
+
+    // bytesAsCharacters: each character of the text stands for the byte of the file with its value.
+    private static IEnumerable<ContentLine> Parse(string text, bool bytesAsCharacters)
     {
         foreach (var raw in Unfold(text))
         {
@@ -70,36 +103,154 @@ internal sealed class ContentLine
             int dot = name.IndexOf('.');
             if (dot >= 0) name = name.Substring(dot + 1);
             var parameters = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            Dictionary<string, StringBuilder>? repeated = null;
             for (int i = 1; i < pieces.Length; i++)
             {
                 int eq = pieces[i].IndexOf('=');
                 string key = eq > 0 ? pieces[i].Substring(0, eq).Trim() : "TYPE"; // "TEL;WORK:" is the old way to write TYPE=WORK
                 string val = eq > 0 ? pieces[i].Substring(eq + 1).Trim() : pieces[i].Trim();
-                // A parameter given twice ("TYPE=WORK;TYPE=VOICE") is the same as one with a list.
-                parameters[key] = parameters.TryGetValue(key, out var earlier) ? earlier + "," + val : val;
+                if (!parameters.TryGetValue(key, out var earlier)) { parameters[key] = val; continue; }
+                // A parameter given twice ("TYPE=WORK;TYPE=VOICE") is the same as one with a list. The
+                // list is put together once at the end, not copied again for each further value.
+                repeated ??= new Dictionary<string, StringBuilder>(StringComparer.OrdinalIgnoreCase);
+                if (!repeated.TryGetValue(key, out var list)) repeated[key] = list = new StringBuilder(earlier);
+                list.Append(',').Append(val);
             }
+            if (repeated != null)
+                foreach (var pair in repeated) parameters[pair.Key] = pair.Value.ToString();
+
+            Encoding? charset = parameters.TryGetValue("CHARSET", out var charsetName) ? FindEncoding(charsetName) : null;
+            if (bytesAsCharacters && !IsAscii(head))
+                foreach (var key in new List<string>(parameters.Keys))
+                    parameters[key] = FromBytes(parameters[key], charset);
+            if (IsQuotedPrintable(parameters)) value = DecodeQuotedPrintable(value, charset, bytesAsCharacters);
+            else if (bytesAsCharacters) value = FromBytes(value, charset);
             yield return new ContentLine(name, value, parameters);
         }
     }
 
-    // Lines folded per RFC: a CRLF followed by a space or tab continues the previous line.
+    // Lines folded per RFC: a CRLF followed by a space or tab continues the previous line. A value in
+    // quoted-printable (vCard 2.1, vCalendar 1.0) is continued the way that encoding does it instead:
+    // a line that ends in "=" goes on in the next line, whatever that starts with.
     private static IEnumerable<string> Unfold(string text)
     {
         var sb = new StringBuilder();
+        bool quotedPrintable = false;
         foreach (var line in text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n'))
         {
-            if (line.Length > 0 && (line[0] == ' ' || line[0] == '\t'))
+            if (quotedPrintable && sb.Length > 0 && sb[sb.Length - 1] == '=')
             {
-                sb.Append(line.Substring(1));
+                sb.Length--;
+                sb.Append(line);
+            }
+            else if (line.Length > 0 && (line[0] == ' ' || line[0] == '\t'))
+            {
+                sb.Append(line, 1, line.Length - 1);
             }
             else
             {
                 if (sb.Length > 0) yield return sb.ToString();
                 sb.Clear();
                 sb.Append(line);
+                // Decided once, where the line starts: its parameters are in front of its value.
+                int colon = IndexOfValueColon(line);
+                quotedPrintable = colon > 0 && line.AsSpan(0, colon).Contains("QUOTED-PRINTABLE".AsSpan(), StringComparison.OrdinalIgnoreCase);
             }
         }
         if (sb.Length > 0) yield return sb.ToString();
+    }
+
+    // "ENCODING=QUOTED-PRINTABLE", or the bare word, which vCard 2.1 allows and which is kept under TYPE.
+    private static bool IsQuotedPrintable(Dictionary<string, string> parameters)
+    {
+        if (parameters.TryGetValue("ENCODING", out var encoding) && encoding.Trim('"').Equals("QUOTED-PRINTABLE", StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (!parameters.TryGetValue("TYPE", out var types) || types.IndexOf("QUOTED-PRINTABLE", StringComparison.OrdinalIgnoreCase) < 0)
+            return false;
+        foreach (var type in types.Split(','))
+            if (type.Trim().Equals("QUOTED-PRINTABLE", StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
+    }
+
+    // "=C3=BC" is the two bytes C3 BC, which are one character in the charset of the line. Without a
+    // charset the bytes are UTF-8 if they can be, and Windows-1252 otherwise.
+    private static string DecodeQuotedPrintable(string value, Encoding? charset, bool bytesAsCharacters)
+    {
+        var bytes = new byte[value.Length];
+        int count = 0;
+        var sb = new StringBuilder(value.Length);
+        for (int i = 0; i < value.Length; i++)
+        {
+            char c = value[i];
+            if (c == '=')
+            {
+                if (i + 2 < value.Length && Uri.IsHexDigit(value[i + 1]) && Uri.IsHexDigit(value[i + 2]))
+                {
+                    bytes[count++] = (byte)(Uri.FromHex(value[i + 1]) * 16 + Uri.FromHex(value[i + 2]));
+                    i += 2;
+                }
+                else if (i + 1 < value.Length)
+                {
+                    bytes[count++] = (byte)'='; // not an encoded byte: an equals sign
+                }
+                // an "=" at the very end continues a line that never came
+            }
+            else if (c < 0x80 || (bytesAsCharacters && c <= 0xFF))
+            {
+                bytes[count++] = (byte)c;
+            }
+            else
+            {
+                // a character written as itself among the encoded ones
+                sb.Append(DecodeBytes(bytes, count, charset));
+                count = 0;
+                sb.Append(c);
+            }
+        }
+        sb.Append(DecodeBytes(bytes, count, charset));
+        return sb.ToString();
+    }
+
+    private static string DecodeBytes(byte[] bytes, int count, Encoding? charset)
+    {
+        if (count == 0) return string.Empty;
+        if (charset != null) return charset.GetString(bytes, 0, count);
+        try
+        {
+            return StrictUtf8.GetString(bytes, 0, count);
+        }
+        catch (DecoderFallbackException)
+        {
+            return Windows1252.GetString(bytes, 0, count);
+        }
+    }
+
+    // Text whose characters stand for the bytes of the file, read in the charset of its line.
+    private static string FromBytes(string text, Encoding? charset)
+    {
+        if (IsAscii(text)) return text;
+        return (charset ?? Windows1252).GetString(Encoding.Latin1.GetBytes(text));
+    }
+
+    private static bool IsAscii(string text)
+    {
+        foreach (char c in text)
+            if (c >= 0x80) return false;
+        return true;
+    }
+
+    private static Encoding? FindEncoding(string name)
+    {
+        name = name.Trim().Trim('"');
+        if (name.Length == 0) return null;
+        try
+        {
+            return CodePagesEncodingProvider.Instance.GetEncoding(name) ?? Encoding.GetEncoding(name);
+        }
+        catch (Exception ex) when (ex is ArgumentException || ex is NotSupportedException)
+        {
+            return null; // a name no charset has, or one that is no longer read (UTF-7)
+        }
     }
 
     // The ':' that starts the value is the first ':' not inside a quoted parameter value.
