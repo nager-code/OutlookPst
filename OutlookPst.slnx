@@ -1,0 +1,7 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/OutlookPst/OutlookPst.csproj" />
+    <Project Path="src/OutlookPst.Eml/OutlookPst.Eml.csproj" />
+    <Project Path="src/OutlookPst.Pim/OutlookPst.Pim.csproj" />
+  </Folder>
+</Solution>

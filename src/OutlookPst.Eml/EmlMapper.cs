@@ -4,575 +4,573 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using MimeKit;
-using PstBuilder.Messaging;
+using OutlookPst.Messaging;
 
-namespace PstBuilder.Eml
+namespace OutlookPst.Eml;
+
+/// <summary>
+/// Maps raw RFC822/MIME (.eml) messages to <see cref="MessageItem"/> instances using MimeKit.
+/// This is the default source adapter; all MIME parsing happens here, the rest of the library
+/// knows nothing about MIME.
+/// </summary>
+public static class EmlMapper
 {
     /// <summary>
-    /// In plain words: reads a raw email file (.eml) and fills in one of our messages.
-    /// Maps raw RFC822/MIME (.eml) messages to <see cref="MessageItem"/> instances using MimeKit.
-    /// This is the default source adapter; all MIME parsing happens here, the rest of the library
-    /// knows nothing about MIME.
+    /// A reasonable value for the attachment size above which <see cref="ToMessageItemFromFile"/>
+    /// streams an attachment from the file instead of holding it in memory.
     /// </summary>
-    public static class EmlMapper
+    public const long DefaultStreamThreshold = 64 * 1024;
+
+    /// <summary>Parses an .eml byte buffer into a <see cref="MessageItem"/>.</summary>
+    /// <param name="eml">Raw RFC822 message bytes.</param>
+    /// <param name="receivedUtc">Override for delivery time; defaults to the message Date header.</param>
+    /// <param name="sentUtc">Override for submit time; defaults to the message Date header.</param>
+    /// <param name="flags">Override for message flags (defaults to read).</param>
+    public static MessageItem ToMessageItem(byte[] eml, DateTime? receivedUtc = null, DateTime? sentUtc = null, int? flags = null)
     {
-        /// <summary>
-        /// A reasonable value for the attachment size above which <see cref="ToMessageItemFromFile"/>
-        /// streams an attachment from the file instead of holding it in memory.
-        /// </summary>
-        public const long DefaultStreamThreshold = 64 * 1024;
+        if (eml == null) throw new ArgumentNullException(nameof(eml));
+        using var stream = new MemoryStream(eml);
+        var mime = MimeMessage.Load(stream);
+        return ToMessageItem(mime, receivedUtc, sentUtc, flags);
+    }
 
-        /// <summary>Parses an .eml byte buffer into a <see cref="MessageItem"/>.</summary>
-        /// <param name="eml">Raw RFC822 message bytes.</param>
-        /// <param name="receivedUtc">Override for delivery time; defaults to the message Date header.</param>
-        /// <param name="sentUtc">Override for submit time; defaults to the message Date header.</param>
-        /// <param name="flags">Override for message flags (defaults to read).</param>
-        public static MessageItem ToMessageItem(byte[] eml, DateTime? receivedUtc = null, DateTime? sentUtc = null, int? flags = null)
+    /// <summary>
+    /// Maps an already-parsed <see cref="MimeMessage"/> to a <see cref="MessageItem"/>. The attachments
+    /// are copied, so the message can be disposed as soon as this returns.
+    /// </summary>
+    public static MessageItem ToMessageItem(MimeMessage mime, DateTime? receivedUtc = null, DateTime? sentUtc = null, int? flags = null)
+    {
+        if (mime == null) throw new ArgumentNullException(nameof(mime));
+
+        var msg = MapWithoutAttachments(mime, receivedUtc, sentUtc, flags);
+        AddAttachments(msg, mime, (part, inline, index) => ToAttachment(part, inline, Decode(part)));
+        return msg;
+    }
+
+    // Adds what the message carries besides its body. A signed or encrypted message carries one
+    // thing, the protected content itself; otherwise each attached file, each attached message and
+    // each picture the body shows becomes an attachment, and a TNEF part ("winmail.dat") is opened
+    // up into the attachments it wraps.
+    private static void AddAttachments(MessageItem msg, MimeMessage mime, Func<MimePart, bool, int, AttachmentItem> mapFile)
+    {
+        if (AddProtectedContent(msg, mime)) return;
+
+        var entities = AttachmentEntities(mime);
+        for (int i = 0; i < entities.Count; i++)
         {
-            if (eml == null) throw new ArgumentNullException(nameof(eml));
-            using var stream = new MemoryStream(eml);
-            var mime = MimeMessage.Load(stream);
-            return ToMessageItem(mime, receivedUtc, sentUtc, flags);
+            var (entity, inline) = entities[i];
+            if (entity is MessagePart attached)
+                msg.Attachments.Add(ToAttachment(attached));
+            else if (entity is MimeKit.Tnef.TnefPart tnef)
+                AddTnef(msg, tnef);
+            else
+                msg.Attachments.Add(mapFile((MimePart)entity, inline, i));
+        }
+    }
+
+    // S/MIME (MS-OXOSMIME 2.1.3): Outlook keeps a signed or encrypted message as a message of a
+    // class of its own with a single attachment holding the protected content, and works out the
+    // signature or decrypts when the message is opened. A clear-signed message keeps its readable
+    // text as the body as well, so it can be read where the signature cannot be checked.
+    private static bool AddProtectedContent(MessageItem msg, MimeMessage mime)
+    {
+        // MimeKit 5: MultipartSigned lives in MimeKit.Cryptography; the content type tells the same.
+        if (mime.Body is Multipart signed && signed.ContentType.IsMimeType("multipart", "signed"))
+        {
+            using var ms = new MemoryStream();
+            signed.WriteTo(ms);
+            msg.MessageClass = "IPM.Note.SMIME.MultipartSigned";
+            msg.Attachments.Add(new AttachmentItem { FileName = "smime.p7m", Content = ms.ToArray(), MimeType = "multipart/signed" });
+            return true;
         }
 
-        /// <summary>
-        /// Maps an already-parsed <see cref="MimeMessage"/> to a <see cref="MessageItem"/>. The attachments
-        /// are copied, so the message can be disposed as soon as this returns.
-        /// </summary>
-        public static MessageItem ToMessageItem(MimeMessage mime, DateTime? receivedUtc = null, DateTime? sentUtc = null, int? flags = null)
+        if (mime.Body is MimePart body && (body.ContentType.IsMimeType("application", "pkcs7-mime") || body.ContentType.IsMimeType("application", "x-pkcs7-mime")))
         {
-            if (mime == null) throw new ArgumentNullException(nameof(mime));
+            msg.MessageClass = "IPM.Note.SMIME";
+            msg.Attachments.Add(new AttachmentItem { FileName = body.FileName ?? "smime.p7m", Content = Decode(body), MimeType = body.ContentType.MimeType });
+            return true;
+        }
+        return false;
+    }
 
-            var msg = MapWithoutAttachments(mime, receivedUtc, sentUtc, flags);
-            AddAttachments(msg, mime, (part, inline, index) => ToAttachment(part, inline, Decode(part)));
-            return msg;
+    // TNEF is Outlook's own wrapping of a rich message; what matters in it are the files it carries
+    // and, when the mail has no body of its own, the body.
+    private static void AddTnef(MessageItem msg, MimeKit.Tnef.TnefPart tnef)
+    {
+        MimeKit.Tnef.TnefConversionResult converted;
+        try
+        {
+            // MimeKit 5: the TNEF message is loaded first and then converted (was TnefPart.ConvertToMessage).
+            using var tnefMessage = tnef.LoadTnefMessage(null, System.Threading.CancellationToken.None);
+            converted = tnefMessage.ConvertToMime(null, System.Threading.CancellationToken.None);
+        }
+        catch (Exception)
+        {
+            // Not readable as TNEF: keep the part as the file it arrived as.
+            msg.Attachments.Add(ToAttachment(tnef, false, Decode(tnef)));
+            return;
         }
 
-        // Adds what the message carries besides its body. A signed or encrypted message carries one
-        // thing, the protected content itself; otherwise each attached file, each attached message and
-        // each picture the body shows becomes an attachment, and a TNEF part ("winmail.dat") is opened
-        // up into the attachments it wraps.
-        private static void AddAttachments(MessageItem msg, MimeMessage mime, Func<MimePart, bool, int, AttachmentItem> mapFile)
+        using (converted)
         {
-            if (AddProtectedContent(msg, mime)) return;
-
-            var entities = AttachmentEntities(mime);
-            for (int i = 0; i < entities.Count; i++)
+            var unwrapped = converted.Message;
+            // Nothing came out of it: keep the part as the file it arrived as, so nothing is lost.
+            if (unwrapped.Body == null || (unwrapped.TextBody == null && unwrapped.HtmlBody == null && !unwrapped.Attachments.Any()))
             {
-                var (entity, inline) = entities[i];
-                if (entity is MessagePart attached)
-                    msg.Attachments.Add(ToAttachment(attached));
-                else if (entity is MimeKit.Tnef.TnefPart tnef)
-                    AddTnef(msg, tnef);
-                else
-                    msg.Attachments.Add(mapFile((MimePart)entity, inline, i));
-            }
-        }
-
-        // S/MIME (MS-OXOSMIME 2.1.3): Outlook keeps a signed or encrypted message as a message of a
-        // class of its own with a single attachment holding the protected content, and works out the
-        // signature or decrypts when the message is opened. A clear-signed message keeps its readable
-        // text as the body as well, so it can be read where the signature cannot be checked.
-        private static bool AddProtectedContent(MessageItem msg, MimeMessage mime)
-        {
-            // MimeKit 5: MultipartSigned lives in MimeKit.Cryptography; the content type tells the same.
-            if (mime.Body is Multipart signed && signed.ContentType.IsMimeType("multipart", "signed"))
-            {
-                using var ms = new MemoryStream();
-                signed.WriteTo(ms);
-                msg.MessageClass = "IPM.Note.SMIME.MultipartSigned";
-                msg.Attachments.Add(new AttachmentItem { FileName = "smime.p7m", Content = ms.ToArray(), MimeType = "multipart/signed" });
-                return true;
-            }
-
-            if (mime.Body is MimePart body && (body.ContentType.IsMimeType("application", "pkcs7-mime") || body.ContentType.IsMimeType("application", "x-pkcs7-mime")))
-            {
-                msg.MessageClass = "IPM.Note.SMIME";
-                msg.Attachments.Add(new AttachmentItem { FileName = body.FileName ?? "smime.p7m", Content = Decode(body), MimeType = body.ContentType.MimeType });
-                return true;
-            }
-            return false;
-        }
-
-        // TNEF is Outlook's own wrapping of a rich message; what matters in it are the files it carries
-        // and, when the mail has no body of its own, the body.
-        private static void AddTnef(MessageItem msg, MimeKit.Tnef.TnefPart tnef)
-        {
-            MimeKit.Tnef.TnefConversionResult converted;
-            try
-            {
-                // MimeKit 5: the TNEF message is loaded first and then converted (was TnefPart.ConvertToMessage).
-                using var tnefMessage = tnef.LoadTnefMessage(null, System.Threading.CancellationToken.None);
-                converted = tnefMessage.ConvertToMime(null, System.Threading.CancellationToken.None);
-            }
-            catch (Exception)
-            {
-                // Not readable as TNEF: keep the part as the file it arrived as.
                 msg.Attachments.Add(ToAttachment(tnef, false, Decode(tnef)));
                 return;
             }
 
-            using (converted)
+            if (msg.Body.Length == 0 && string.IsNullOrEmpty(msg.BodyHtml))
             {
-                var unwrapped = converted.Message;
-                // Nothing came out of it: keep the part as the file it arrived as, so nothing is lost.
-                if (unwrapped.Body == null || (unwrapped.TextBody == null && unwrapped.HtmlBody == null && !unwrapped.Attachments.Any()))
+                msg.Body = unwrapped.TextBody ?? string.Empty;
+                msg.BodyHtml = unwrapped.HtmlBody;
+            }
+            foreach (var part in unwrapped.Attachments.OfType<MimePart>())
+                msg.Attachments.Add(ToAttachment(part, false, Decode(part)));
+        }
+    }
+
+    // An invitation, a cancellation or an answer to one travels as a mail with a text/calendar part.
+    // Outlook shows such a mail as a meeting item when it has the class for it and the properties of
+    // the appointment it is about (MS-OXOCAL 2.2.4 to 2.2.6); the mail keeps its own body, sender
+    // and recipients.
+    private static void MapMeeting(MessageItem msg, MimeMessage mime)
+    {
+        var calendar = mime.BodyParts.Concat(mime.Attachments).OfType<TextPart>()
+            .FirstOrDefault(p => p.ContentType.IsMimeType("text", "calendar"));
+        if (calendar == null) return;
+
+        Pim.IcalContent content;
+        try
+        {
+            content = Pim.IcalMapper.Parse(calendar.Text);
+        }
+        catch (Exception)
+        {
+            return; // not a calendar we can read: the mail stays an ordinary mail
+        }
+        if (content.Appointment == null) return;
+
+        string? messageClass = content.Method switch
+        {
+            "REQUEST" => "IPM.Schedule.Meeting.Request",
+            "CANCEL" => "IPM.Schedule.Meeting.Canceled",
+            "REPLY" => content.ReplyResponse switch
+            {
+                MeetingResponse.Accepted => "IPM.Schedule.Meeting.Resp.Pos",
+                MeetingResponse.Declined => "IPM.Schedule.Meeting.Resp.Neg",
+                MeetingResponse.Tentative => "IPM.Schedule.Meeting.Resp.Tent",
+                _ => null,
+            },
+            _ => null,
+        };
+        if (messageClass == null) return;
+
+        var appointment = content.Appointment;
+        if (content.Method == "REQUEST" && appointment.Response == MeetingResponse.None)
+            appointment.Response = MeetingResponse.NotResponded;
+        var item = appointment.ToMessageItem();
+
+        msg.MessageClass = messageClass;
+        msg.Properties.AddRange(item.Properties);
+        msg.NamedProperties.AddRange(item.NamedProperties);
+        if (msg.Body.Length == 0 && string.IsNullOrEmpty(msg.BodyHtml)) msg.Body = appointment.Body ?? string.Empty;
+
+        // What Outlook's meeting forms look at besides the appointment itself (MS-OXOCAL 2.2.4/2.2.5):
+        // the kind of request, where it is, the version of the meeting and when it was last changed.
+        const uint Where = 0x0002, IsRecurring = 0x0005, IsException = 0x000A, OwnerCriticalChange = 0x001A, AttendeeCriticalChange = 0x0001, MeetingType = 0x0026;
+        const uint AppointmentSequence = 0x8201, IntendedBusyStatus = 0x8224;
+        DateTime changed = msg.SubmitTimeUtc;
+        msg.NamedProperties.Add(NamedProperty.Int32(PropertySets.Meeting, MeetingType, content.Method == "REQUEST" ? 1 : 0));
+        msg.NamedProperties.Add(NamedProperty.Bool(PropertySets.Meeting, IsRecurring, appointment.Recurrence != null));
+        msg.NamedProperties.Add(NamedProperty.Bool(PropertySets.Meeting, IsException, false));
+        msg.NamedProperties.Add(NamedProperty.Time(PropertySets.Meeting, OwnerCriticalChange, changed));
+        msg.NamedProperties.Add(NamedProperty.Time(PropertySets.Meeting, AttendeeCriticalChange, changed));
+        if (!string.IsNullOrEmpty(appointment.Location))
+            msg.NamedProperties.Add(NamedProperty.Text(PropertySets.Meeting, Where, appointment.Location!));
+        msg.NamedProperties.Add(NamedProperty.Int32(PropertySets.Appointment, AppointmentSequence, 0));
+        msg.NamedProperties.Add(NamedProperty.Int32(PropertySets.Appointment, IntendedBusyStatus, appointment.BusyStatus));
+
+        if (!string.IsNullOrEmpty(content.Uid))
+        {
+            byte[] id = GlobalObjectId.FromUid(content.Uid!);
+            msg.NamedProperties.Add(NamedProperty.Numeric(PropertySets.Meeting, 0x0003, Ltp.PropertyType.Binary, id)); // PidLidGlobalObjectId
+            msg.NamedProperties.Add(NamedProperty.Numeric(PropertySets.Meeting, 0x0023, Ltp.PropertyType.Binary, id)); // PidLidCleanGlobalObjectId
+        }
+    }
+
+    /// <summary>
+    /// Maps an .eml file to a <see cref="MessageItem"/> without loading its attachments: an attachment
+    /// larger than <paramref name="streamAttachmentsOver"/> bytes is read from the file again when the
+    /// message is written, so a message with a multi-gigabyte attachment costs next to no memory.
+    /// The file must stay in place, unchanged, until the message has been written (for an export
+    /// session: until the session has completed or sealed the part holding it).
+    /// </summary>
+    /// <param name="path">The .eml file.</param>
+    /// <param name="receivedUtc">Override for delivery time; null uses the message Date header.</param>
+    /// <param name="sentUtc">Override for submit time; null uses the message Date header.</param>
+    /// <param name="flags">Override for message flags; null marks the message as read.</param>
+    /// <param name="streamAttachmentsOver">The decoded size in bytes above which an attachment is
+    /// streamed from the file; smaller ones are stored by value. See <see cref="DefaultStreamThreshold"/>.</param>
+    public static MessageItem ToMessageItemFromFile(string path, DateTime? receivedUtc, DateTime? sentUtc, int? flags, long streamAttachmentsOver)
+    {
+        if (path == null) throw new ArgumentNullException(nameof(path));
+        if (streamAttachmentsOver < 0) throw new ArgumentOutOfRangeException(nameof(streamAttachmentsOver));
+
+        // A persistent load leaves the content in the file, so nothing but the headers and the
+        // text bodies is read into memory here.
+        using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        using var mime = MimeMessage.Load(ParserOptions.Default, file, MimeContentStorage.Source);
+
+        var msg = MapWithoutAttachments(mime, receivedUtc, sentUtc, flags);
+        AddAttachments(msg, mime, (part, inline, index) =>
+        {
+            long length = DecodedLength(part);
+            if (length <= streamAttachmentsOver)
+                return ToAttachment(part, inline, Decode(part));
+
+            var attachment = ToAttachment(part, inline, Array.Empty<byte>());
+            attachment.ContentLength = length;
+            attachment.OpenContent = () => OpenAttachmentFromFile(path, index);
+            return attachment;
+        });
+        return msg;
+    }
+
+    private static MessageItem MapWithoutAttachments(MimeMessage mime, DateTime? receivedUtc, DateTime? sentUtc, int? flags)
+    {
+        DateTime date = mime.Date == default ? DateTime.UtcNow : mime.Date.UtcDateTime;
+        var sender = FirstMailbox(mime.From) ?? FirstMailbox(mime.Sender != null ? new InternetAddressList { mime.Sender } : null);
+
+        var msg = new MessageItem
+        {
+            MessageClass = "IPM.Note",
+            Subject = mime.Subject ?? string.Empty,
+            Body = mime.TextBody ?? string.Empty,
+            BodyHtml = mime.HtmlBody, // null when the message has no HTML part
+            DeliveryTimeUtc = receivedUtc ?? date,
+            SubmitTimeUtc = sentUtc ?? date,
+            CreationTimeUtc = receivedUtc ?? date,
+            LastModificationTimeUtc = receivedUtc ?? date,
+            Flags = flags ?? PropertyTags.MsgFlagRead,
+            Importance = MapImportance(mime),
+            Sensitivity = MapSensitivity(mime.Headers["Sensitivity"]),
+            SenderName = sender == null ? string.Empty : DisplayNameOf(sender),
+            SenderEmail = sender == null ? string.Empty : AddressOf(sender),
+            DisplayTo = JoinNames(mime.To),
+            DisplayCc = JoinNames(mime.Cc),
+            DisplayBcc = JoinNames(mime.Bcc),
+            InternetMessageId = string.IsNullOrEmpty(mime.MessageId) ? null : "<" + mime.MessageId + ">",
+        };
+
+        // The Keywords header (RFC 5322 3.6.5) is where mail systems put the categories.
+        foreach (var header in mime.Headers.Where(h => h.Id == HeaderId.Keywords))
+            foreach (var keyword in (header.Value ?? string.Empty).Split(','))
+                if (keyword.Trim().Length > 0 && !msg.Categories.Contains(keyword.Trim(), StringComparer.OrdinalIgnoreCase))
+                    msg.Categories.Add(keyword.Trim());
+
+        // "X-Unsent: 1" is how a draft saved as an .eml file says that it has not been sent.
+        msg.IsDraft = (mime.Headers["X-Unsent"] ?? string.Empty).Trim() == "1";
+        if (!string.IsNullOrEmpty(mime.InReplyTo))
+            msg.InReplyTo = "<" + mime.InReplyTo + ">";
+        if (mime.References.Count > 0)
+            msg.References = string.Join(" ", mime.References.Select(id => "<" + id + ">"));
+        msg.TransportHeaders = HeaderText(mime);
+        MapConversation(msg, mime, date);
+        MapMeeting(msg, mime);
+
+        foreach (var mailbox in mime.ReplyTo.Mailboxes)
+        {
+            msg.ReplyTo.Add(new RecipientItem
+            {
+                DisplayName = DisplayNameOf(mailbox),
+                EmailAddress = AddressOf(mailbox),
+                AddressType = "SMTP",
+            });
+        }
+
+        AddRecipients(msg, mime.To, PropertyTags.RecipTypeTo);
+        AddRecipients(msg, mime.Cc, PropertyTags.RecipTypeCc);
+        AddRecipients(msg, mime.Bcc, PropertyTags.RecipTypeBcc);
+        return msg;
+    }
+
+    // Exchange and Outlook put the conversation in the Thread-Topic and Thread-Index headers. Mail
+    // from elsewhere has neither, so its conversation is named after the first message it refers
+    // to: every reply lists that message first in References, which puts the whole thread together.
+    private static void MapConversation(MessageItem msg, MimeMessage mime, DateTime date)
+    {
+        string? topic = mime.Headers["Thread-Topic"];
+        if (!string.IsNullOrWhiteSpace(topic))
+            msg.ConversationTopic = topic!.Trim();
+
+        string? index = mime.Headers["Thread-Index"];
+        if (!string.IsNullOrWhiteSpace(index))
+        {
+            try
+            {
+                byte[] decoded = Convert.FromBase64String(index!.Trim());
+                if (decoded.Length >= Conversation.IndexHeaderSize)
                 {
-                    msg.Attachments.Add(ToAttachment(tnef, false, Decode(tnef)));
+                    msg.ConversationIndex = decoded;
                     return;
                 }
-
-                if (msg.Body.Length == 0 && string.IsNullOrEmpty(msg.BodyHtml))
-                {
-                    msg.Body = unwrapped.TextBody ?? string.Empty;
-                    msg.BodyHtml = unwrapped.HtmlBody;
-                }
-                foreach (var part in unwrapped.Attachments.OfType<MimePart>())
-                    msg.Attachments.Add(ToAttachment(part, false, Decode(part)));
+            }
+            catch (FormatException)
+            {
+                // Not a conversation index; fall back to the references below.
             }
         }
 
-        // An invitation, a cancellation or an answer to one travels as a mail with a text/calendar part.
-        // Outlook shows such a mail as a meeting item when it has the class for it and the properties of
-        // the appointment it is about (MS-OXOCAL 2.2.4 to 2.2.6); the mail keeps its own body, sender
-        // and recipients.
-        private static void MapMeeting(MessageItem msg, MimeMessage mime)
+        string? first = mime.References.Count > 0 ? mime.References[0] : mime.MessageId;
+        if (!string.IsNullOrEmpty(first))
+            msg.ConversationIndex = Conversation.CreateIndex(date, Conversation.IdFromText(first!));
+    }
+
+    // The headers of the message as they are in the file, which is what Outlook shows as the
+    // internet headers of a message.
+    private static string HeaderText(MimeMessage mime)
+    {
+        using var ms = new MemoryStream();
+        mime.Headers.WriteTo(ms);
+        return Encoding.UTF8.GetString(ms.ToArray()).TrimEnd('\r', '\n');
+    }
+
+    // The parts stored as attachments, in a fixed order so a part can be found again by its index
+    // when a streamed attachment is read back from the file.
+    private static List<(MimeEntity Entity, bool Inline)> AttachmentEntities(MimeMessage mime)
+    {
+        var result = new List<(MimeEntity, bool)>();
+        var seen = new HashSet<MimeEntity>();
+        foreach (var entity in mime.Attachments)
         {
-            var calendar = mime.BodyParts.Concat(mime.Attachments).OfType<TextPart>()
-                .FirstOrDefault(p => p.ContentType.IsMimeType("text", "calendar"));
-            if (calendar == null) return;
-
-            Pim.IcalContent content;
-            try
-            {
-                content = Pim.IcalMapper.Parse(calendar.Text);
-            }
-            catch (Exception)
-            {
-                return; // not a calendar we can read: the mail stays an ordinary mail
-            }
-            if (content.Appointment == null) return;
-
-            string? messageClass = content.Method switch
-            {
-                "REQUEST" => "IPM.Schedule.Meeting.Request",
-                "CANCEL" => "IPM.Schedule.Meeting.Canceled",
-                "REPLY" => content.ReplyResponse switch
-                {
-                    MeetingResponse.Accepted => "IPM.Schedule.Meeting.Resp.Pos",
-                    MeetingResponse.Declined => "IPM.Schedule.Meeting.Resp.Neg",
-                    MeetingResponse.Tentative => "IPM.Schedule.Meeting.Resp.Tent",
-                    _ => null,
-                },
-                _ => null,
-            };
-            if (messageClass == null) return;
-
-            var appointment = content.Appointment;
-            if (content.Method == "REQUEST" && appointment.Response == MeetingResponse.None)
-                appointment.Response = MeetingResponse.NotResponded;
-            var item = appointment.ToMessageItem();
-
-            msg.MessageClass = messageClass;
-            msg.Properties.AddRange(item.Properties);
-            msg.NamedProperties.AddRange(item.NamedProperties);
-            if (msg.Body.Length == 0 && string.IsNullOrEmpty(msg.BodyHtml)) msg.Body = appointment.Body ?? string.Empty;
-
-            // What Outlook's meeting forms look at besides the appointment itself (MS-OXOCAL 2.2.4/2.2.5):
-            // the kind of request, where it is, the version of the meeting and when it was last changed.
-            const uint Where = 0x0002, IsRecurring = 0x0005, IsException = 0x000A, OwnerCriticalChange = 0x001A, AttendeeCriticalChange = 0x0001, MeetingType = 0x0026;
-            const uint AppointmentSequence = 0x8201, IntendedBusyStatus = 0x8224;
-            DateTime changed = msg.SubmitTimeUtc;
-            msg.NamedProperties.Add(NamedProperty.Int32(PropertySets.Meeting, MeetingType, content.Method == "REQUEST" ? 1 : 0));
-            msg.NamedProperties.Add(NamedProperty.Bool(PropertySets.Meeting, IsRecurring, appointment.Recurrence != null));
-            msg.NamedProperties.Add(NamedProperty.Bool(PropertySets.Meeting, IsException, false));
-            msg.NamedProperties.Add(NamedProperty.Time(PropertySets.Meeting, OwnerCriticalChange, changed));
-            msg.NamedProperties.Add(NamedProperty.Time(PropertySets.Meeting, AttendeeCriticalChange, changed));
-            if (!string.IsNullOrEmpty(appointment.Location))
-                msg.NamedProperties.Add(NamedProperty.Text(PropertySets.Meeting, Where, appointment.Location!));
-            msg.NamedProperties.Add(NamedProperty.Int32(PropertySets.Appointment, AppointmentSequence, 0));
-            msg.NamedProperties.Add(NamedProperty.Int32(PropertySets.Appointment, IntendedBusyStatus, appointment.BusyStatus));
-
-            if (!string.IsNullOrEmpty(content.Uid))
-            {
-                byte[] id = GlobalObjectId.FromUid(content.Uid!);
-                msg.NamedProperties.Add(NamedProperty.Numeric(PropertySets.Meeting, 0x0003, Ltp.PropertyType.Binary, id)); // PidLidGlobalObjectId
-                msg.NamedProperties.Add(NamedProperty.Numeric(PropertySets.Meeting, 0x0023, Ltp.PropertyType.Binary, id)); // PidLidCleanGlobalObjectId
-            }
+            if (!(entity is MimePart) && !(entity is MessagePart)) continue;
+            seen.Add(entity);
+            result.Add((entity, entity.ContentDisposition?.Disposition == ContentDisposition.Inline));
         }
 
-        /// <summary>
-        /// Maps an .eml file to a <see cref="MessageItem"/> without loading its attachments: an attachment
-        /// larger than <paramref name="streamAttachmentsOver"/> bytes is read from the file again when the
-        /// message is written, so a message with a multi-gigabyte attachment costs next to no memory.
-        /// The file must stay in place, unchanged, until the message has been written (for an export
-        /// session: until the session has completed or sealed the part holding it).
-        /// </summary>
-        /// <param name="path">The .eml file.</param>
-        /// <param name="receivedUtc">Override for delivery time; null uses the message Date header.</param>
-        /// <param name="sentUtc">Override for submit time; null uses the message Date header.</param>
-        /// <param name="flags">Override for message flags; null marks the message as read.</param>
-        /// <param name="streamAttachmentsOver">The decoded size in bytes above which an attachment is
-        /// streamed from the file; smaller ones are stored by value. See <see cref="DefaultStreamThreshold"/>.</param>
-        public static MessageItem ToMessageItemFromFile(string path, DateTime? receivedUtc, DateTime? sentUtc, int? flags, long streamAttachmentsOver)
+        foreach (var entity in mime.BodyParts)
         {
-            if (path == null) throw new ArgumentNullException(nameof(path));
-            if (streamAttachmentsOver < 0) throw new ArgumentOutOfRangeException(nameof(streamAttachmentsOver));
+            if (seen.Contains(entity)) continue;
 
-            // A persistent load leaves the content in the file, so nothing but the headers and the
-            // text bodies is read into memory here.
-            using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-            using var mime = MimeMessage.Load(ParserOptions.Default, file, MimeContentStorage.Source);
-
-            var msg = MapWithoutAttachments(mime, receivedUtc, sentUtc, flags);
-            AddAttachments(msg, mime, (part, inline, index) =>
+            // An attached message without an attachment disposition, e.g. a forwarded message.
+            if (entity is MessagePart)
             {
-                long length = DecodedLength(part);
-                if (length <= streamAttachmentsOver)
-                    return ToAttachment(part, inline, Decode(part));
+                result.Add((entity, false));
+                continue;
+            }
 
-                var attachment = ToAttachment(part, inline, Array.Empty<byte>());
-                attachment.ContentLength = length;
-                attachment.OpenContent = () => OpenAttachmentFromFile(path, index);
-                return attachment;
+            // Inline linked resources (e.g. images referenced by cid: in the HTML body) live in
+            // BodyParts, not Attachments. Collect non-text parts that carry a Content-Id.
+            if (!(entity is MimePart part)) continue;
+            if (string.IsNullOrEmpty(part.ContentId)) continue;
+            if (part.ContentType.MediaType.Equals("text", StringComparison.OrdinalIgnoreCase)) continue;
+            result.Add((entity, true));
+        }
+        return result;
+    }
+
+    private static AttachmentItem ToAttachment(MimePart part, bool inline, byte[] content)
+    {
+        return new AttachmentItem
+        {
+            FileName = part.FileName ?? part.ContentType?.Name ?? (inline ? "inline" : "attachment"),
+            Content = content,
+            MimeType = part.ContentType?.MimeType,
+            ContentId = part.ContentId,
+            IsInline = inline,
+        };
+    }
+
+    // An attached message becomes a message inside the attachment, which Outlook opens as one.
+    private static AttachmentItem ToAttachment(MessagePart attached)
+    {
+        var inner = attached.Message != null ? ToMessageItem(attached.Message, null, null, null) : new MessageItem();
+        return new AttachmentItem
+        {
+            FileName = inner.Subject.Trim().Length > 0 ? inner.Subject.Trim() : "Attached message",
+            EmbeddedMessage = inner,
+        };
+    }
+
+    private static byte[] Decode(MimePart part)
+    {
+        if (part.Content == null) return Array.Empty<byte>();
+        using var ms = new MemoryStream();
+        part.Content.DecodeTo(ms);
+        return ms.ToArray();
+    }
+
+    private static long DecodedLength(MimePart part)
+    {
+        if (part.Content == null) return 0;
+        using var counter = new CountingStream();
+        part.Content.DecodeTo(counter);
+        return counter.Length;
+    }
+
+    // Parses the file again and returns the decoded content of one attachment; the returned stream
+    // owns the parsed message and the file, and releases both when disposed.
+    private static Stream OpenAttachmentFromFile(string path, int index)
+    {
+        var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        MimeMessage? mime = null;
+        try
+        {
+            mime = MimeMessage.Load(ParserOptions.Default, file, MimeContentStorage.Source);
+            var entities = AttachmentEntities(mime);
+            if (index >= entities.Count || !(entities[index].Entity is MimePart part) || part.Content == null)
+                throw new InvalidDataException($"The file '{path}' changed after it was added: attachment {index} is no longer there.");
+
+            return new OwningStream(part.Content.Open(), mime, file);
+        }
+        catch
+        {
+            mime?.Dispose();
+            file.Dispose();
+            throw;
+        }
+    }
+
+    private static int MapImportance(MimeMessage mime)
+    {
+        if (mime.Importance == MessageImportance.High) return PropertyTags.ImportanceHigh;
+        if (mime.Importance == MessageImportance.Low) return PropertyTags.ImportanceLow;
+
+        // No Importance header: fall back to the older ways of saying the same thing.
+        if (mime.XPriority == XMessagePriority.Highest || mime.XPriority == XMessagePriority.High || mime.Priority == MessagePriority.Urgent)
+            return PropertyTags.ImportanceHigh;
+        if (mime.XPriority == XMessagePriority.Lowest || mime.XPriority == XMessagePriority.Low || mime.Priority == MessagePriority.NonUrgent)
+            return PropertyTags.ImportanceLow;
+        return PropertyTags.ImportanceNormal;
+    }
+
+    private static int MapSensitivity(string? header)
+    {
+        switch ((header ?? string.Empty).Trim().ToLowerInvariant())
+        {
+            case "personal": return PropertyTags.SensitivityPersonal;
+            case "private": return PropertyTags.SensitivityPrivate;
+            case "company-confidential": return PropertyTags.SensitivityConfidential;
+            default: return PropertyTags.SensitivityNormal;
+        }
+    }
+
+    private static void AddRecipients(MessageItem msg, InternetAddressList list, int recipientType)
+    {
+        if (list == null) return;
+        foreach (var mailbox in list.Mailboxes)
+        {
+            msg.Recipients.Add(new RecipientItem
+            {
+                DisplayName = DisplayNameOf(mailbox),
+                EmailAddress = AddressOf(mailbox),
+                AddressType = "SMTP",
+                RecipientType = recipientType,
             });
-            return msg;
+        }
+    }
+
+    private static MailboxAddress? FirstMailbox(InternetAddressList? list) =>
+        list?.Mailboxes.FirstOrDefault();
+
+    private static string JoinNames(InternetAddressList list)
+    {
+        if (list == null) return string.Empty;
+        var names = list.Mailboxes.Select(DisplayNameOf);
+        return string.Join("; ", names);
+    }
+
+    /// <summary>
+    /// The text of a mailbox that is only a quoted string, such as <c>"me@example.com"</c>,
+    /// or null for any other mailbox. Exchange writes a recipient that was typed and never
+    /// resolved this way, and the parser returns it as the address with the quotes kept.
+    /// </summary>
+    private static string? QuotedText(MailboxAddress mailbox)
+    {
+        var address = mailbox.Address;
+        if (address == null || address.Length < 2 || address[0] != '"' || address[address.Length - 1] != '"')
+            return null;
+
+        var text = new StringBuilder(address.Length);
+        for (int i = 1; i < address.Length - 1; i++)
+        {
+            // A backslash quotes the character after it
+            if (address[i] == '\\' && i + 1 < address.Length - 1) i++;
+            else if (address[i] == '"') return null; // more than one quoted string: a real address with a quoted local part
+            text.Append(address[i]);
         }
 
-        private static MessageItem MapWithoutAttachments(MimeMessage mime, DateTime? receivedUtc, DateTime? sentUtc, int? flags)
+        return text.ToString().Trim();
+    }
+
+    /// <summary>The name a mailbox is shown with: its name, or its address when it has no name.</summary>
+    private static string DisplayNameOf(MailboxAddress mailbox)
+    {
+        if (!string.IsNullOrEmpty(mailbox.Name)) return mailbox.Name;
+        return QuotedText(mailbox) ?? mailbox.Address ?? string.Empty;
+    }
+
+    /// <summary>The e-mail address of a mailbox, which is empty when it only has a name.</summary>
+    private static string AddressOf(MailboxAddress mailbox)
+    {
+        var quoted = QuotedText(mailbox);
+        if (quoted == null) return mailbox.Address ?? string.Empty;
+
+        // The quoted text is the address when it looks like one, and otherwise only a name
+        int at = quoted.IndexOf('@');
+        bool isAddress = at > 0 && at == quoted.LastIndexOf('@') && at < quoted.Length - 1 && !quoted.Any(char.IsWhiteSpace);
+        return isAddress ? quoted : string.Empty;
+    }
+
+    /// <summary>A write-only stream that counts the bytes written to it and keeps none of them.</summary>
+    private sealed class CountingStream : Stream
+    {
+        private long _length;
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => _length;
+        public override long Position { get => _length; set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => _length += count;
+    }
+
+    /// <summary>A read-only stream that also disposes the objects its content is read from.</summary>
+    private sealed class OwningStream : Stream
+    {
+        private readonly Stream _inner;
+        private readonly IDisposable[] _owned;
+
+        public OwningStream(Stream inner, params IDisposable[] owned)
         {
-            DateTime date = mime.Date == default ? DateTime.UtcNow : mime.Date.UtcDateTime;
-            var sender = FirstMailbox(mime.From) ?? FirstMailbox(mime.Sender != null ? new InternetAddressList { mime.Sender } : null);
+            _inner = inner;
+            _owned = owned;
+        }
 
-            var msg = new MessageItem
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => _inner.Read(buffer, offset, count);
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
             {
-                MessageClass = "IPM.Note",
-                Subject = mime.Subject ?? string.Empty,
-                Body = mime.TextBody ?? string.Empty,
-                BodyHtml = mime.HtmlBody, // null when the message has no HTML part
-                DeliveryTimeUtc = receivedUtc ?? date,
-                SubmitTimeUtc = sentUtc ?? date,
-                CreationTimeUtc = receivedUtc ?? date,
-                LastModificationTimeUtc = receivedUtc ?? date,
-                Flags = flags ?? PropertyTags.MsgFlagRead,
-                Importance = MapImportance(mime),
-                Sensitivity = MapSensitivity(mime.Headers["Sensitivity"]),
-                SenderName = sender == null ? string.Empty : DisplayNameOf(sender),
-                SenderEmail = sender == null ? string.Empty : AddressOf(sender),
-                DisplayTo = JoinNames(mime.To),
-                DisplayCc = JoinNames(mime.Cc),
-                DisplayBcc = JoinNames(mime.Bcc),
-                InternetMessageId = string.IsNullOrEmpty(mime.MessageId) ? null : "<" + mime.MessageId + ">",
-            };
-
-            // The Keywords header (RFC 5322 3.6.5) is where mail systems put the categories.
-            foreach (var header in mime.Headers.Where(h => h.Id == HeaderId.Keywords))
-                foreach (var keyword in (header.Value ?? string.Empty).Split(','))
-                    if (keyword.Trim().Length > 0 && !msg.Categories.Contains(keyword.Trim(), StringComparer.OrdinalIgnoreCase))
-                        msg.Categories.Add(keyword.Trim());
-
-            // "X-Unsent: 1" is how a draft saved as an .eml file says that it has not been sent.
-            msg.IsDraft = (mime.Headers["X-Unsent"] ?? string.Empty).Trim() == "1";
-            if (!string.IsNullOrEmpty(mime.InReplyTo))
-                msg.InReplyTo = "<" + mime.InReplyTo + ">";
-            if (mime.References.Count > 0)
-                msg.References = string.Join(" ", mime.References.Select(id => "<" + id + ">"));
-            msg.TransportHeaders = HeaderText(mime);
-            MapConversation(msg, mime, date);
-            MapMeeting(msg, mime);
-
-            foreach (var mailbox in mime.ReplyTo.Mailboxes)
-            {
-                msg.ReplyTo.Add(new RecipientItem
-                {
-                    DisplayName = DisplayNameOf(mailbox),
-                    EmailAddress = AddressOf(mailbox),
-                    AddressType = "SMTP",
-                });
+                _inner.Dispose();
+                foreach (var owned in _owned) owned.Dispose();
             }
-
-            AddRecipients(msg, mime.To, PropertyTags.RecipTypeTo);
-            AddRecipients(msg, mime.Cc, PropertyTags.RecipTypeCc);
-            AddRecipients(msg, mime.Bcc, PropertyTags.RecipTypeBcc);
-            return msg;
-        }
-
-        // Exchange and Outlook put the conversation in the Thread-Topic and Thread-Index headers. Mail
-        // from elsewhere has neither, so its conversation is named after the first message it refers
-        // to: every reply lists that message first in References, which puts the whole thread together.
-        private static void MapConversation(MessageItem msg, MimeMessage mime, DateTime date)
-        {
-            string? topic = mime.Headers["Thread-Topic"];
-            if (!string.IsNullOrWhiteSpace(topic))
-                msg.ConversationTopic = topic!.Trim();
-
-            string? index = mime.Headers["Thread-Index"];
-            if (!string.IsNullOrWhiteSpace(index))
-            {
-                try
-                {
-                    byte[] decoded = Convert.FromBase64String(index!.Trim());
-                    if (decoded.Length >= Conversation.IndexHeaderSize)
-                    {
-                        msg.ConversationIndex = decoded;
-                        return;
-                    }
-                }
-                catch (FormatException)
-                {
-                    // Not a conversation index; fall back to the references below.
-                }
-            }
-
-            string? first = mime.References.Count > 0 ? mime.References[0] : mime.MessageId;
-            if (!string.IsNullOrEmpty(first))
-                msg.ConversationIndex = Conversation.CreateIndex(date, Conversation.IdFromText(first!));
-        }
-
-        // The headers of the message as they are in the file, which is what Outlook shows as the
-        // internet headers of a message.
-        private static string HeaderText(MimeMessage mime)
-        {
-            using var ms = new MemoryStream();
-            mime.Headers.WriteTo(ms);
-            return Encoding.UTF8.GetString(ms.ToArray()).TrimEnd('\r', '\n');
-        }
-
-        // The parts stored as attachments, in a fixed order so a part can be found again by its index
-        // when a streamed attachment is read back from the file.
-        private static List<(MimeEntity Entity, bool Inline)> AttachmentEntities(MimeMessage mime)
-        {
-            var result = new List<(MimeEntity, bool)>();
-            var seen = new HashSet<MimeEntity>();
-            foreach (var entity in mime.Attachments)
-            {
-                if (!(entity is MimePart) && !(entity is MessagePart)) continue;
-                seen.Add(entity);
-                result.Add((entity, entity.ContentDisposition?.Disposition == ContentDisposition.Inline));
-            }
-
-            foreach (var entity in mime.BodyParts)
-            {
-                if (seen.Contains(entity)) continue;
-
-                // An attached message without an attachment disposition, e.g. a forwarded message.
-                if (entity is MessagePart)
-                {
-                    result.Add((entity, false));
-                    continue;
-                }
-
-                // Inline linked resources (e.g. images referenced by cid: in the HTML body) live in
-                // BodyParts, not Attachments. Collect non-text parts that carry a Content-Id.
-                if (!(entity is MimePart part)) continue;
-                if (string.IsNullOrEmpty(part.ContentId)) continue;
-                if (part.ContentType.MediaType.Equals("text", StringComparison.OrdinalIgnoreCase)) continue;
-                result.Add((entity, true));
-            }
-            return result;
-        }
-
-        private static AttachmentItem ToAttachment(MimePart part, bool inline, byte[] content)
-        {
-            return new AttachmentItem
-            {
-                FileName = part.FileName ?? part.ContentType?.Name ?? (inline ? "inline" : "attachment"),
-                Content = content,
-                MimeType = part.ContentType?.MimeType,
-                ContentId = part.ContentId,
-                IsInline = inline,
-            };
-        }
-
-        // An attached message becomes a message inside the attachment, which Outlook opens as one.
-        private static AttachmentItem ToAttachment(MessagePart attached)
-        {
-            var inner = attached.Message != null ? ToMessageItem(attached.Message, null, null, null) : new MessageItem();
-            return new AttachmentItem
-            {
-                FileName = inner.Subject.Trim().Length > 0 ? inner.Subject.Trim() : "Attached message",
-                EmbeddedMessage = inner,
-            };
-        }
-
-        private static byte[] Decode(MimePart part)
-        {
-            if (part.Content == null) return Array.Empty<byte>();
-            using var ms = new MemoryStream();
-            part.Content.DecodeTo(ms);
-            return ms.ToArray();
-        }
-
-        private static long DecodedLength(MimePart part)
-        {
-            if (part.Content == null) return 0;
-            using var counter = new CountingStream();
-            part.Content.DecodeTo(counter);
-            return counter.Length;
-        }
-
-        // Parses the file again and returns the decoded content of one attachment; the returned stream
-        // owns the parsed message and the file, and releases both when disposed.
-        private static Stream OpenAttachmentFromFile(string path, int index)
-        {
-            var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-            MimeMessage? mime = null;
-            try
-            {
-                mime = MimeMessage.Load(ParserOptions.Default, file, MimeContentStorage.Source);
-                var entities = AttachmentEntities(mime);
-                if (index >= entities.Count || !(entities[index].Entity is MimePart part) || part.Content == null)
-                    throw new InvalidDataException($"The file '{path}' changed after it was added: attachment {index} is no longer there.");
-
-                return new OwningStream(part.Content.Open(), mime, file);
-            }
-            catch
-            {
-                mime?.Dispose();
-                file.Dispose();
-                throw;
-            }
-        }
-
-        private static int MapImportance(MimeMessage mime)
-        {
-            if (mime.Importance == MessageImportance.High) return PropertyTags.ImportanceHigh;
-            if (mime.Importance == MessageImportance.Low) return PropertyTags.ImportanceLow;
-
-            // No Importance header: fall back to the older ways of saying the same thing.
-            if (mime.XPriority == XMessagePriority.Highest || mime.XPriority == XMessagePriority.High || mime.Priority == MessagePriority.Urgent)
-                return PropertyTags.ImportanceHigh;
-            if (mime.XPriority == XMessagePriority.Lowest || mime.XPriority == XMessagePriority.Low || mime.Priority == MessagePriority.NonUrgent)
-                return PropertyTags.ImportanceLow;
-            return PropertyTags.ImportanceNormal;
-        }
-
-        private static int MapSensitivity(string? header)
-        {
-            switch ((header ?? string.Empty).Trim().ToLowerInvariant())
-            {
-                case "personal": return PropertyTags.SensitivityPersonal;
-                case "private": return PropertyTags.SensitivityPrivate;
-                case "company-confidential": return PropertyTags.SensitivityConfidential;
-                default: return PropertyTags.SensitivityNormal;
-            }
-        }
-
-        private static void AddRecipients(MessageItem msg, InternetAddressList list, int recipientType)
-        {
-            if (list == null) return;
-            foreach (var mailbox in list.Mailboxes)
-            {
-                msg.Recipients.Add(new RecipientItem
-                {
-                    DisplayName = DisplayNameOf(mailbox),
-                    EmailAddress = AddressOf(mailbox),
-                    AddressType = "SMTP",
-                    RecipientType = recipientType,
-                });
-            }
-        }
-
-        private static MailboxAddress? FirstMailbox(InternetAddressList? list) =>
-            list?.Mailboxes.FirstOrDefault();
-
-        private static string JoinNames(InternetAddressList list)
-        {
-            if (list == null) return string.Empty;
-            var names = list.Mailboxes.Select(DisplayNameOf);
-            return string.Join("; ", names);
-        }
-
-        /// <summary>
-        /// The text of a mailbox that is only a quoted string, such as <c>"me@example.com"</c>,
-        /// or null for any other mailbox. Exchange writes a recipient that was typed and never
-        /// resolved this way, and the parser returns it as the address with the quotes kept.
-        /// </summary>
-        private static string? QuotedText(MailboxAddress mailbox)
-        {
-            var address = mailbox.Address;
-            if (address == null || address.Length < 2 || address[0] != '"' || address[address.Length - 1] != '"')
-                return null;
-
-            var text = new StringBuilder(address.Length);
-            for (int i = 1; i < address.Length - 1; i++)
-            {
-                // A backslash quotes the character after it
-                if (address[i] == '\\' && i + 1 < address.Length - 1) i++;
-                else if (address[i] == '"') return null; // more than one quoted string: a real address with a quoted local part
-                text.Append(address[i]);
-            }
-
-            return text.ToString().Trim();
-        }
-
-        /// <summary>The name a mailbox is shown with: its name, or its address when it has no name.</summary>
-        private static string DisplayNameOf(MailboxAddress mailbox)
-        {
-            if (!string.IsNullOrEmpty(mailbox.Name)) return mailbox.Name;
-            return QuotedText(mailbox) ?? mailbox.Address ?? string.Empty;
-        }
-
-        /// <summary>The e-mail address of a mailbox, which is empty when it only has a name.</summary>
-        private static string AddressOf(MailboxAddress mailbox)
-        {
-            var quoted = QuotedText(mailbox);
-            if (quoted == null) return mailbox.Address ?? string.Empty;
-
-            // The quoted text is the address when it looks like one, and otherwise only a name
-            int at = quoted.IndexOf('@');
-            bool isAddress = at > 0 && at == quoted.LastIndexOf('@') && at < quoted.Length - 1 && !quoted.Any(char.IsWhiteSpace);
-            return isAddress ? quoted : string.Empty;
-        }
-
-        /// <summary>A write-only stream that counts the bytes written to it and keeps none of them.</summary>
-        private sealed class CountingStream : Stream
-        {
-            private long _length;
-            public override bool CanRead => false;
-            public override bool CanSeek => false;
-            public override bool CanWrite => true;
-            public override long Length => _length;
-            public override long Position { get => _length; set => throw new NotSupportedException(); }
-            public override void Flush() { }
-            public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
-            public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
-            public override void SetLength(long value) => throw new NotSupportedException();
-            public override void Write(byte[] buffer, int offset, int count) => _length += count;
-        }
-
-        /// <summary>A read-only stream that also disposes the objects its content is read from.</summary>
-        private sealed class OwningStream : Stream
-        {
-            private readonly Stream _inner;
-            private readonly IDisposable[] _owned;
-
-            public OwningStream(Stream inner, params IDisposable[] owned)
-            {
-                _inner = inner;
-                _owned = owned;
-            }
-
-            public override bool CanRead => true;
-            public override bool CanSeek => false;
-            public override bool CanWrite => false;
-            public override long Length => throw new NotSupportedException();
-            public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
-            public override void Flush() { }
-            public override int Read(byte[] buffer, int offset, int count) => _inner.Read(buffer, offset, count);
-            public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
-            public override void SetLength(long value) => throw new NotSupportedException();
-            public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
-
-            protected override void Dispose(bool disposing)
-            {
-                if (disposing)
-                {
-                    _inner.Dispose();
-                    foreach (var owned in _owned) owned.Dispose();
-                }
-                base.Dispose(disposing);
-            }
+            base.Dispose(disposing);
         }
     }
 }

@@ -1,0 +1,26 @@
+<Project>
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Deterministic>true</Deterministic>
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+    <!-- Version of local builds. Release packages take theirs from the tag (v1.2.0 -> 1.2.0). -->
+    <Version>0.1.0</Version>
+    <Product>OutlookPst</Product>
+    <Authors>nager-code</Authors>
+    <Company>nager-code</Company>
+    <Copyright>Copyright (c) 2026 nager-code; portions Copyright (c) 2026 PstBuilder contributors</Copyright>
+    <NeutralLanguage>en</NeutralLanguage>
+    <RepositoryUrl>https://github.com/nager-code/OutlookPst</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageProjectUrl>https://github.com/nager-code/OutlookPst</PackageProjectUrl>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+  </PropertyGroup>
+  <!-- In CI a warning fails the build, so the code stays free of warnings. Local builds only show them. -->
+  <PropertyGroup Condition="'$(CI)' == 'true'">
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+</Project>

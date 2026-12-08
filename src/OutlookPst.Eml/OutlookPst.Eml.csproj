@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Description>Turns MIME mails (.eml) into PST messages for OutlookPst, with MimeKit.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\OutlookPst\OutlookPst.csproj" />
+    <ProjectReference Include="..\OutlookPst.Pim\OutlookPst.Pim.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="MimeKit.Core" />
+  </ItemGroup>
+</Project>

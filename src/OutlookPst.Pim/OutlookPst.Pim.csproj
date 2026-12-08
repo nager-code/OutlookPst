@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Description>Turns vCard contacts and iCalendar events into PST items for OutlookPst.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\OutlookPst\OutlookPst.csproj" />
+  </ItemGroup>
+</Project>
