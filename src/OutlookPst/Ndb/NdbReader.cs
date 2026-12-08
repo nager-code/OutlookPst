@@ -533,7 +533,10 @@ public sealed class NdbReader
             if (zlib.ReadByte() >= 0)
                 throw new PstFormatException($"The file is damaged: block {entry.Bid} inflates to more than {entry.Size} bytes", entry.Offset);
         }
-        catch (Exception ex) when (ex is InvalidDataException or EndOfStreamException)
+        // zlib reports data it cannot read in more than one way: a stream that asks for a preset dictionary, for
+        // one, is not "invalid data" to it but an error code, which .NET passes on as an IOException of its own
+        // (ZLibException). The stream read here is memory, so an IOException can only come from the inflating.
+        catch (Exception ex) when (ex is InvalidDataException || (ex is IOException && ex is not PstFormatException))
         {
             throw new PstFormatException($"The file is damaged: block {entry.Bid} does not inflate to {entry.Size} bytes", ex);
         }

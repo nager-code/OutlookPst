@@ -65,6 +65,7 @@ public sealed class TableContext
     /// <summary>The client signature of the heap that holds the values of a column of a table of type 0xAC.</summary>
     internal const byte ValueTableSignature = 0xA5;
 
+    private const int RowIdSize = 4;
     private const int TcInfoSize = 22;
     private const int ColumnSize = 8;
     private const int WideInfoSize = 40;
@@ -186,8 +187,9 @@ public sealed class TableContext
         NodeData? rowData = null;
         int rowCount = 0;
         int rowsPerBlock = 0;
-        if (hnidRows != 0 && rowSize == 0)
-            throw new PstFormatException($"The file is damaged: the table of {node} has rows of no size.");
+        // Every row starts with its ID (dwRowID, MS-PST 2.3.4.4.1), so a row is at least those 4 bytes.
+        if (hnidRows != 0 && rowSize < RowIdSize)
+            throw new PstFormatException($"The file is damaged: the table of {node} has rows of {rowSize} bytes, too short for their ID.");
         if (hnidRows != 0 && Hnid.IsHid(hnidRows))
         {
             heapRows = heap.GetItem(new Hid(hnidRows));

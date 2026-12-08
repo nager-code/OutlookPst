@@ -110,7 +110,7 @@ internal static class ReaderSnapshot
             Text(pc, DisplayTo),
             Text(pc, DisplayCc),
             (flags & 1) != 0,
-            plain && pc.TryGetValue(Body, out var body) && body.Length > 0 ? body.GetString() : null,
+            plain && pc.TryGetValue(Body, out var body) && body.Type is PropertyType.String or PropertyType.String8 && body.Length > 0 ? body.GetString() : null,
             attachments);
     }
 

@@ -254,6 +254,54 @@ public sealed class DamagedFileTests : IDisposable
         Assert.Throws<PstFormatException>(() => damaged.NamedProperties);
     }
 
+    [Fact]
+    public void A_table_whose_rows_are_too_short_for_their_ID_is_reported()
+    {
+        var path = _dir.File("mixed.pst");
+        SampleStores.WriteMixed(path);
+        BlockEntry block;
+        using (var pst = PstFile.Open(path))
+        {
+            var data = pst.GetNode(new Nid(NidType.HierarchyTable, pst.Store.IpmSubtree!.Nid.Index)).ReadData();
+            Assert.Equal(1, data.BlockCount);
+            block = data.GetBlockEntry(0);
+        }
+
+        // The TCINFO, the item the heap starts from (hidUserRoot at 4, the page map at ibHnpm): no columns, and
+        // rows of one byte. The layout adds up, but a row cannot hold the 4 bytes of its ID.
+        var bytes = File.ReadAllBytes(path);
+        var heap = bytes.AsSpan((int)block.Offset, block.Size);
+        int map = BinaryPrimitives.ReadUInt16LittleEndian(heap);
+        int index = (int)((BinaryPrimitives.ReadUInt32LittleEndian(heap[4..]) >> 5) & 0x7FF);
+        var info = heap[BinaryPrimitives.ReadUInt16LittleEndian(heap[(map + 4 + 2 * (index - 1))..])..];
+        Assert.Equal(TableContext.ClientSignature, info[0]);
+        info[1] = 0;                 // cCols
+        info.Slice(2, 6).Clear();    // the ends of the 4-, 2- and 1-byte columns
+        BinaryPrimitives.WriteUInt16LittleEndian(info[8..], 1); // the size of a row
+        FixBlockCrc(bytes, block);
+
+        using var damaged = PstFile.Open(new MemoryStream(bytes));
+        Assert.Throws<PstFormatException>(() => damaged.Store.IpmSubtree!.GetFolders());
+    }
+
+    [Fact]
+    public async Task A_compressed_block_zlib_cannot_read_is_reported()
+    {
+        var bytes = await File.ReadAllBytesAsync(await TestFiles.Ost2013(), TestContext.Current.CancellationToken);
+        var options = new PstReadOptions { VerifyChecksums = false };
+        BlockEntry block;
+        using (var pst = PstFile.Open(new MemoryStream(bytes), options: options))
+            block = pst.Nodes.EnumerateBlocks().First(b => b.IsCompressed);
+
+        // A zlib header that asks for a preset dictionary (FDICT): zlib answers with an error code of its own,
+        // not with "invalid data".
+        Assert.Equal(0x78, bytes[block.Offset]);
+        bytes[block.Offset + 1] = 0xBB;
+
+        using var damaged = PstFile.Open(new MemoryStream(bytes), options: options);
+        Assert.Throws<PstFormatException>(() => damaged.Nodes.ReadBlock(block));
+    }
+
     /// <summary>
     /// Damages a file in many ways, one after the other, and reads each to the end. <c>OUTLOOKPST_DAMAGE_FACTOR</c>
     /// multiplies the number of runs, for a longer search than the test suite makes.
