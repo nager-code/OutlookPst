@@ -80,9 +80,13 @@ public static class EmlMapper
         if (AddProtectedContent(msg, mime)) return;
 
         var entities = AttachmentEntities(mime);
+        bool isMeeting = msg.MessageClass.StartsWith("IPM.Schedule.Meeting", StringComparison.OrdinalIgnoreCase);
         for (int i = 0; i < entities.Count; i++)
         {
             var (entity, inline) = entities[i];
+            // The calendar of an invitation is what made the mail a meeting; it is not a file of it as well.
+            if (isMeeting && entity is TextPart calendar && calendar.ContentType.IsMimeType("text", "calendar") && string.IsNullOrEmpty(calendar.FileName))
+                continue;
             if (entity is MessagePart attached)
                 msg.Attachments.Add(ToAttachment(attached, depth));
             else if (entity is MimeKit.Tnef.TnefPart tnef)
@@ -387,6 +391,7 @@ public static class EmlMapper
         // is no attachment: everything else is something the sender put into the mail, and is kept.
         string? text = null, html = null;
         bool bodiesRead = false;
+        HashSet<MimeEntity>? alternatives = null;
         foreach (var entity in mime.BodyParts)
         {
             if (seen.Contains(entity)) continue;
@@ -401,9 +406,11 @@ public static class EmlMapper
             if (!(entity is MimePart part)) continue;
             if (part is TextPart textPart)
             {
-                // Text is the body or a part of it, unless it comes with the name of a file ("notes.txt",
-                // "invite.ics") and is not the text the body was taken from.
-                if (string.IsNullOrEmpty(part.FileName)) continue;
+                // Text is the body when it is the text the body was taken from, or another form of it: the
+                // parts of a multipart/alternative say the same thing in several ways. Any other text is
+                // something the sender, or a mailing list on the way, added to the mail: a second text after
+                // a file, the footer of a list. Outlook shows such text as a file next to the mail, and so
+                // it is kept that way. Text with nothing in it is not kept.
                 if (!bodiesRead)
                 {
                     text = mime.TextBody;
@@ -412,6 +419,12 @@ public static class EmlMapper
                 }
                 string content = textPart.Text;
                 if (content == text || content == html) continue;
+                if (string.IsNullOrEmpty(part.FileName))
+                {
+                    if (string.IsNullOrWhiteSpace(content)) continue;
+                    alternatives ??= TextInAlternatives(mime);
+                    if (alternatives.Contains(entity)) continue;
+                }
                 result.Add((entity, false));
                 continue;
             }
@@ -424,11 +437,43 @@ public static class EmlMapper
         return result;
     }
 
+    // The text parts that are one of several forms of the same text.
+    private static HashSet<MimeEntity> TextInAlternatives(MimeMessage mime)
+    {
+        var found = new HashSet<MimeEntity>();
+        var pending = new Stack<(MimeEntity Entity, bool InAlternative)>();
+        if (mime.Body != null) pending.Push((mime.Body, false));
+        while (pending.Count > 0)
+        {
+            var (entity, inAlternative) = pending.Pop();
+            if (entity is Multipart multipart)
+            {
+                bool alternative = inAlternative || multipart.ContentType.IsMimeType("multipart", "alternative");
+                foreach (var child in multipart) pending.Push((child, alternative));
+            }
+            else if (inAlternative && entity is TextPart)
+            {
+                found.Add(entity);
+            }
+        }
+        return found;
+    }
+
+    // A part that comes without a name is given one that says what it is, so it opens as what it is.
+    private static string NameOf(MimePart part, bool inline)
+    {
+        string? name = part.FileName ?? part.ContentType?.Name;
+        if (!string.IsNullOrEmpty(name)) return name!;
+        if (part is TextPart text)
+            return text.IsHtml ? "text.htm" : text.ContentType.IsMimeType("text", "calendar") ? "calendar.ics" : "text.txt";
+        return inline ? "inline" : "attachment";
+    }
+
     private static AttachmentItem ToAttachment(MimePart part, bool inline, byte[] content)
     {
         return new AttachmentItem
         {
-            FileName = part.FileName ?? part.ContentType?.Name ?? (inline ? "inline" : "attachment"),
+            FileName = NameOf(part, inline),
             Content = content,
             MimeType = part.ContentType?.MimeType,
             ContentId = part.ContentId,

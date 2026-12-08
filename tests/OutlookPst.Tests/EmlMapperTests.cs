@@ -325,6 +325,84 @@ public sealed class EmlMapperTests
         Assert.Empty(named.Attachments);
     }
 
+    [Fact]
+    public void Text_after_the_body_is_kept_as_a_file()
+    {
+        // A mailing list adds its footer as a second text; a phone puts text before and after a photo.
+        var item = EmlMapper.ToMessageItem(Mime("""
+            From: a@example.com
+            Subject: From the list
+            MIME-Version: 1.0
+            Content-Type: multipart/mixed; boundary="b"
+
+            --b
+            Content-Type: multipart/alternative; boundary="alt"
+
+            --alt
+            Content-Type: text/plain
+
+            The message itself.
+            --alt
+            Content-Type: text/html
+
+            <p>The message itself.</p>
+            --alt
+            Content-Type: text/enriched
+
+            <bold>The message itself.</bold>
+            --alt--
+            --b
+            Content-Type: image/png
+            Content-Transfer-Encoding: base64
+
+            iVBORw0KGgo=
+            --b
+            Content-Type: text/plain; charset=iso-8859-1
+            Content-Transfer-Encoding: quoted-printable
+
+            Sent from the list. To unsubscribe, write to the list. Gr=FC=DFe
+            --b
+            Content-Type: text/html
+
+            <p>A second text in HTML.</p>
+            --b
+            Content-Type: text/plain
+
+
+            --b--
+            """));
+
+        Assert.Equal("The message itself.", item.Body.Trim());
+        Assert.Equal("<p>The message itself.</p>", item.BodyHtml!.Trim());
+        Assert.Equal(["attachment", "text.txt", "text.htm"], item.Attachments.Select(a => a.FileName));
+        Assert.Equal("text/plain", item.Attachments[1].MimeType);
+        Assert.Contains("To unsubscribe, write to the list. Grüße", Encoding.Latin1.GetString(item.Attachments[1].Content!));
+        Assert.Contains("A second text in HTML.", Encoding.ASCII.GetString(item.Attachments[2].Content!));
+        Assert.All(item.Attachments, a => Assert.False(a.IsInline));
+    }
+
+    [Fact]
+    public void The_calendar_of_an_invitation_is_a_file_only_when_the_mail_did_not_become_a_meeting()
+    {
+        string Invitation(string start) =>
+            "From: a@example.com\r\nTo: b@example.com\r\nSubject: Invite\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"b\"\r\n\r\n" +
+            "--b\r\nContent-Type: text/plain\r\n\r\nPlease come.\r\n" +
+            "--b\r\nContent-Type: text/calendar; method=REQUEST\r\n\r\n" +
+            "BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:x@example.com\r\nSUMMARY:S\r\n" + start + "\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n" +
+            "--b--\r\n";
+
+        var meeting = EmlMapper.ToMessageItem(Encoding.ASCII.GetBytes(Invitation("DTSTART:20240101T090000Z")));
+        Assert.Equal("IPM.Schedule.Meeting.Request", meeting.MessageClass);
+        Assert.Empty(meeting.Attachments);
+
+        // A calendar no appointment can be made of leaves a mail, and the mail keeps the calendar.
+        var mail = EmlMapper.ToMessageItem(Encoding.ASCII.GetBytes(Invitation("DTSTART:15000101T090000Z")));
+        Assert.Equal("IPM.Note", mail.MessageClass);
+        var calendar = Assert.Single(mail.Attachments);
+        Assert.Equal("calendar.ics", calendar.FileName);
+        Assert.Contains("DTSTART:15000101T090000Z", Encoding.ASCII.GetString(calendar.Content!));
+    }
+
     /// <summary>A mail that has a mail attached, that has a mail attached, and so on.</summary>
     private static byte[] Nested(int levels)
     {
