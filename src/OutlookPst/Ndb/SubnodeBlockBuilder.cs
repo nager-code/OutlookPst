@@ -61,7 +61,7 @@ public static class SubnodeBlockBuilder
     /// Stages the subnode BTree for the given entries and returns the BID of its root: the one
     /// SLBLOCK, or the SIBLOCK above the SLBLOCKs when the entries exceed one leaf.
     /// </summary>
-    public static Bid Build(NdbWriter ndb, IReadOnlyList<SlEntry> entries)
+    public static Bid Build(NdbOutput ndb, IReadOnlyList<SlEntry> entries)
     {
         if (ndb == null) throw new ArgumentNullException(nameof(ndb));
         if (entries == null || entries.Count == 0)

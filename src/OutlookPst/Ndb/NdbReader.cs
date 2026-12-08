@@ -217,6 +217,46 @@ public sealed class NdbReader
             : throw new PstFormatException($"The file is damaged: block {bid} is not in the block B-tree.");
 
     // ---------------------------------------------------------------------------------------------------------------
+    // For changing the file in place
+
+    /// <summary>Reads a page of a B-tree, checked as a look-up checks it. The array is shared: it must not change.</summary>
+    internal (byte[] Page, int Count, int EntrySize, int Level) ReadTreePage(Bref bref, PageType type, int expectedLevel)
+    {
+        var page = ReadPage(bref, type);
+        var info = ParsePage(page, bref, type, expectedLevel);
+        return (page, info.Count, info.EntrySize, info.Level);
+    }
+
+    /// <summary>The key of an entry of a B-tree page, as look-ups compare it.</summary>
+    internal ulong KeyOf(byte[] page, int offset, PageType type) => ReadKey(page, offset, type);
+
+    /// <summary>The page an entry of an intermediate B-tree page refers to.</summary>
+    internal Bref ChildOf(byte[] page, int offset) => Layout.ReadBref(page.AsSpan(offset + Layout.BidSize));
+
+    /// <summary>Every page of a B-tree, from the root down; a page reached twice is damage.</summary>
+    internal IEnumerable<Bref> EnumeratePages(Bref root, PageType type)
+    {
+        var visited = new HashSet<ulong>();
+        var pending = new Stack<(Bref Bref, int Level)>();
+        pending.Push((root, -1));
+        while (pending.Count > 0)
+        {
+            var (bref, expectedLevel) = pending.Pop();
+            if (!visited.Add(bref.Ib))
+                throw new PstFormatException("The file is damaged: a B-tree page is reached twice", (long)Math.Min(bref.Ib, long.MaxValue));
+            var page = ReadPage(bref, type);
+            var info = ParsePage(page, bref, type, expectedLevel);
+            yield return bref;
+            if (info.Level == 0) continue;
+            for (int i = info.Count - 1; i >= 0; i--)
+                pending.Push((Layout.ReadBref(page.AsSpan(i * info.EntrySize + Layout.BidSize)), info.Level - 1));
+        }
+    }
+
+    /// <summary>Reads bytes of the file that no structure describes, such as an allocation map page.</summary>
+    internal void ReadRaw(long offset, Span<byte> buffer) => _source.ReadExactly(offset, buffer);
+
+    // ---------------------------------------------------------------------------------------------------------------
     // B-trees
 
     private bool TrySearch(Bref root, PageType type, ulong key, out byte[] page, out int entryOffset)

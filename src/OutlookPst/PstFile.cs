@@ -66,6 +66,11 @@ public sealed class PstFile : IDisposable
     public static PstFile Open(Stream stream, bool leaveOpen = false, PstReadOptions? options = null) =>
         new PstFile(PstSource.FromStream(stream, leaveOpen), options ?? PstReadOptions.Default);
 
+    // Reads a file through a handle that is also written through, by a change of the file in place. The handle stays
+    // open when the file is disposed.
+    internal static PstFile Open(Microsoft.Win32.SafeHandles.SafeFileHandle handle, string path, PstReadOptions? options = null) =>
+        new PstFile(PstSource.FromHandle(handle, path), options ?? PstReadOptions.Default);
+
     /// <summary>The full path of the file, or null when it was read from a stream.</summary>
     internal string? FilePath => _source.FilePath;
 

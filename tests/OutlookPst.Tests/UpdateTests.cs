@@ -1,0 +1,816 @@
+using Microsoft.Win32.SafeHandles;
+using OutlookPst.Foundation;
+using OutlookPst.Ltp;
+using OutlookPst.Messaging;
+using OutlookPst.Ndb;
+using OutlookPst.Tests.Support;
+
+namespace OutlookPst.Tests;
+
+/// <summary>
+/// A file changed in place: it holds what a copy with the same changes holds, node for node; its allocation maps,
+/// reference counts and B-trees agree with themselves; other readers read it; and a change that stops at any write
+/// leaves the file as it was or as it would be.
+/// </summary>
+public sealed class UpdateTests : IDisposable
+{
+    private static readonly Guid AppProperties = new("6e4f3d1a-2b8c-4f7e-9a51-0c3d2e1f4a5b");
+
+    private readonly TempDirectory _dir = new();
+
+    public void Dispose() => _dir.Dispose();
+
+    // ----- what a change does -----
+
+    [Fact]
+    public void An_update_that_changes_nothing_writes_nothing()
+    {
+        var path = Mixed();
+        byte[] before = File.ReadAllBytes(path);
+        using (var session = PstExportSession.Update(path))
+            session.Complete();
+        Assert.Equal(before, File.ReadAllBytes(path));
+    }
+
+    [Fact]
+    public void A_message_left_out_is_deleted_and_only_its_folder_changes()
+    {
+        var path = Mixed();
+        Nid invoice = MessageNid(path, "Invoice März");
+        var updated = AssertSameAsCopy(path, o => o.LeaveOut.Add(invoice));
+
+        using var pst = PstFile.Open(updated);
+        var inbox = Folder(pst, "Inbox");
+        Assert.Equal(["Newsletter"], inbox.EnumerateMessages().Select(m => m.Subject));
+        Assert.Equal(0, inbox.UnreadCount);
+        Assert.False(pst.Nodes.TryFindNode(invoice, out _));
+        Assert.Equal(["Newsletter"], XstSnapshot.Read(updated).SubjectsIn("Inbox"));
+    }
+
+    [Fact]
+    public void Items_added_in_place_land_in_the_folders_by_name()
+    {
+        var path = Mixed();
+        var updated = AssertSameAsCopy(path, add: session =>
+        {
+            session.AddMessage("Inbox", StoreWriterTests.Mail("New in the Inbox", read: false));
+            session.AddMessage(FolderPath.FromNames("Inbox", "Projects", "2027"), StoreWriterTests.Mail("Plan", read: true));
+            session.AddContact("Contacts", new ContactItem { DisplayName = "Max Muster", Email = "max@example.com" });
+        });
+
+        using var pst = PstFile.Open(updated);
+        var inbox = Folder(pst, "Inbox");
+        Assert.Equal(["Invoice März", "Newsletter", "New in the Inbox"], inbox.EnumerateMessages().Select(m => m.Subject));
+        Assert.Equal(2, inbox.UnreadCount);
+        Assert.Equal(["Plan"], Folder(pst, "Inbox", "Projects", "2027").EnumerateMessages().Select(m => m.Subject));
+        var xst = XstSnapshot.Read(updated);
+        Assert.Equal(["Invoice März", "New in the Inbox", "Newsletter"], xst.SubjectsIn("Inbox"));
+        Assert.Equal(["Plan"], xst.SubjectsIn("Inbox/Projects/2027"));
+    }
+
+    [Fact]
+    public void A_message_moved_leaves_its_folder_for_the_other()
+    {
+        var path = Mixed();
+        Nid invoice = MessageNid(path, "Invoice März");
+        Nid archive = FolderNid(path, "Archive");
+        var updated = AssertSameAsCopy(path, o => o.Move(invoice, archive));
+
+        using var pst = PstFile.Open(updated);
+        var inbox = Folder(pst, "Inbox");
+        Assert.Equal(["Newsletter"], inbox.EnumerateMessages().Select(m => m.Subject));
+        Assert.Equal(0, inbox.UnreadCount);
+        var moved = Folder(pst, "Archive");
+        var row = Assert.Single(moved.EnumerateMessages());
+        Assert.Equal(invoice, row.Nid);
+        Assert.Equal(1, moved.UnreadCount);
+        var message = row.Open();
+        Assert.Equal(["invoice.pdf", "empty.txt"], message.GetAttachments().Select(a => a.FileName));
+        Assert.Equal(["Finance", "Blue category"], message.Categories);
+        Assert.Equal(["Invoice März"], XstSnapshot.Read(updated).SubjectsIn("Archive"));
+    }
+
+    [Fact]
+    public void A_folder_moved_takes_its_subfolders_and_messages_with_it()
+    {
+        var path = Mixed();
+        Nid projects = FolderNid(path, "Inbox", "Projects");
+        Nid archive = FolderNid(path, "Archive");
+        var updated = AssertSameAsCopy(path, o => o.Move(projects, archive), session =>
+            session.AddMessage(FolderPath.FromNames("Archive", "Projects"), StoreWriterTests.Mail("Added after the move", read: true)));
+
+        using var pst = PstFile.Open(updated);
+        Assert.Empty(Folder(pst, "Inbox").GetFolders());
+        Assert.False(Folder(pst, "Inbox").HasSubfolders);
+        Assert.True(Folder(pst, "Archive").HasSubfolders);
+        var moved = Folder(pst, "Archive", "Projects");
+        Assert.Equal(projects, moved.Nid);
+        Assert.Equal(["Fwd: Original question", "Added after the move"], moved.EnumerateMessages().Select(m => m.Subject));
+        Assert.Equal(archive, moved.Parent!.Nid);
+        var xst = XstSnapshot.Read(updated);
+        Assert.DoesNotContain("Inbox/Projects", xst.Folders.Keys);
+        Assert.Equal(["Added after the move", "Fwd: Original question"], xst.SubjectsIn("Archive/Projects"));
+    }
+
+    [Fact]
+    public void A_folder_renamed_is_found_by_its_new_name()
+    {
+        var path = Mixed();
+        Nid archive = FolderNid(path, "Archive");
+        var updated = AssertSameAsCopy(path, o => o.RenameFolder(archive, "Archiv 2026"), session =>
+            session.AddMessage("Archiv 2026", StoreWriterTests.Mail("Filed", read: true)));
+
+        using var pst = PstFile.Open(updated);
+        var renamed = Folder(pst, "Archiv 2026");
+        Assert.Equal(archive, renamed.Nid);
+        Assert.Equal(["Filed"], renamed.EnumerateMessages().Select(m => m.Subject));
+        Assert.DoesNotContain(pst.Store.IpmSubtree!.GetFolders(), f => f.Name == "Archive");
+        Assert.Equal(["Filed"], XstSnapshot.Read(updated).SubjectsIn("Archiv 2026"));
+    }
+
+    [Fact]
+    public void Messages_marked_as_read_or_unread_change_the_counts_of_their_folders()
+    {
+        var path = Mixed();
+        Nid invoice = MessageNid(path, "Invoice März");
+        Nid newsletter = MessageNid(path, "Newsletter");
+        Nid plan = MessageNid(path, "Re: Plan 2027");
+        var updated = AssertSameAsCopy(path, o =>
+        {
+            o.MarkAsRead(invoice);
+            o.MarkAsRead(newsletter, read: false);
+            o.MarkAsRead(plan, read: false);
+        });
+
+        using var pst = PstFile.Open(updated);
+        var inbox = Folder(pst, "Inbox");
+        Assert.Equal(1, inbox.UnreadCount);
+        Assert.Equal([true, false], inbox.EnumerateMessages().Select(m => m.IsRead));
+        Assert.Equal([true, false], inbox.EnumerateMessages().Select(m => m.Open().IsRead));
+        Assert.Equal(1, Folder(pst, "Sent Items").UnreadCount);
+        // Everything else about the messages stays: the attachments of the invoice are the same nodes.
+        using var original = PstFile.Open(path);
+        Assert.Equal(original.Nodes.ReadSubnodes(original.Nodes.GetNode(invoice).SubnodeBid).Keys.Select(n => n.Value).Order(),
+            pst.Nodes.ReadSubnodes(pst.Nodes.GetNode(invoice).SubnodeBid).Keys.Select(n => n.Value).Order());
+    }
+
+    [Fact]
+    public void Properties_set_and_removed_show_in_the_message_and_its_row()
+    {
+        var path = Mixed();
+        Nid invoice = MessageNid(path, "Invoice März");
+        Nid newsletter = MessageNid(path, "Newsletter");
+        byte[] large = SampleStores.Bytes(40_000, seed: 7);
+        var updated = AssertSameAsCopy(path, o =>
+        {
+            o.SetProperty(invoice, Property.Unicode(PropertyTags.Subject, "Rechnung März"));
+            o.SetProperty(invoice, NamedProperty.Text(AppProperties, 0x0001, "id-42"));
+            o.RemoveProperty(invoice, PropertyTags.DisplayCc);
+            o.SetProperty(newsletter, Property.Binary(0x6610, large));
+        });
+
+        using var pst = PstFile.Open(updated);
+        var row = Folder(pst, "Inbox").EnumerateMessages().First();
+        Assert.Equal("Rechnung März", row.Subject);
+        Assert.Null(row.DisplayCc);
+        var message = row.Open();
+        Assert.Equal("Rechnung März", message.Subject);
+        Assert.Null(message.DisplayCc);
+        Assert.Equal("Erica", message.DisplayTo);
+        Assert.True(message.TryGetNamedValue(PropertyName.FromLid(AppProperties, 0x0001), out var named));
+        Assert.Equal("id-42", named.GetString());
+        Assert.Equal(["Finance", "Blue category"], message.Categories);
+        Assert.Equal(SampleStores.Bytes(100_000, seed: 1), message.GetAttachments()[0].GetContent());
+        var newsletterMessage = pst.Store.GetMessage(newsletter);
+        Assert.True(newsletterMessage.Properties.TryGetValue(0x6610, out var value));
+        Assert.Equal(large, value.GetRawBytes());
+        Assert.Contains("<b>world</b>", newsletterMessage.GetBodyHtml());
+        Assert.Equal(["Rechnung März", "Newsletter"], XstSnapshot.Read(updated).SubjectsIn("Inbox").Reverse());
+    }
+
+    [Fact]
+    public void A_large_value_stays_in_its_subnode_or_goes_when_it_is_replaced()
+    {
+        var path = _dir.File("bodies.pst");
+        string body = string.Concat(Enumerable.Repeat("A long line of text for a body that lives in a subnode. ", 600));
+        Pst.Write(path, top =>
+        {
+            var inbox = top.AddFolder("Inbox");
+            inbox.SpecialFolder = SpecialFolder.Inbox;
+            foreach (var subject in new[] { "Kept body", "Short body" })
+            {
+                var mail = StoreWriterTests.Mail(subject, read: false);
+                mail.Body = body;
+                inbox.AddMessage(mail);
+            }
+        });
+        Nid kept = MessageNid(path, "Kept body");
+        Nid shortened = MessageNid(path, "Short body");
+        var updated = AssertSameAsCopy(path, o =>
+        {
+            o.MarkAsRead(kept);
+            o.SetProperty(shortened, Property.Unicode(PropertyTags.Body, "Now short."));
+        });
+
+        using var original = PstFile.Open(path);
+        using var pst = PstFile.Open(updated);
+        Assert.Equal(body, pst.Store.GetMessage(kept).GetBodyText());
+        Assert.Equal("Now short.", pst.Store.GetMessage(shortened).GetBodyText());
+        // The body of the message marked as read is the same subnode, block for block; the replaced one is gone.
+        var before = original.Nodes.ReadSubnodes(original.Nodes.GetNode(kept).SubnodeBid);
+        var after = pst.Nodes.ReadSubnodes(pst.Nodes.GetNode(kept).SubnodeBid);
+        Assert.Equal(before.Keys.Select(n => n.Value).Order(), after.Keys.Select(n => n.Value).Order());
+        Assert.All(before, b => Assert.Equal(b.Value.BidData, after[b.Key].BidData));
+        Assert.DoesNotContain(pst.Nodes.ReadSubnodes(pst.Nodes.GetNode(shortened).SubnodeBid).Keys, n => n.Type == NidType.Ltp);
+    }
+
+    [Fact]
+    public void Messages_moved_out_of_a_folder_that_is_deleted_stay()
+    {
+        var path = Mixed();
+        Nid projects = FolderNid(path, "Inbox", "Projects");
+        Nid forward = MessageNid(path, "Fwd: Original question");
+        Nid archive = FolderNid(path, "Archive");
+        var updated = AssertSameAsCopy(path, o =>
+        {
+            o.Move(forward, archive);
+            o.LeaveOut.Add(projects);
+        });
+
+        using var pst = PstFile.Open(updated);
+        Assert.False(pst.Nodes.TryFindNode(projects, out _));
+        Assert.Equal(["Fwd: Original question"], Folder(pst, "Archive").EnumerateMessages().Select(m => m.Subject));
+        Assert.Equal("Original question", Folder(pst, "Archive").EnumerateMessages().Single().Open().GetAttachments().Single().OpenMessage().Subject);
+    }
+
+    [Fact]
+    public void Changes_the_file_cannot_take_are_refused_before_anything_is_written()
+    {
+        var path = Mixed();
+        Nid inbox = FolderNid(path, "Inbox");
+        Nid projects = FolderNid(path, "Inbox", "Projects");
+        Nid archive = FolderNid(path, "Archive");
+        Nid invoice = MessageNid(path, "Invoice März");
+        byte[] before = File.ReadAllBytes(path);
+        var refused = new List<Action<PstUpdateOptions>>
+        {
+            o => o.Move(inbox, archive),                           // Outlook needs the Inbox where it is
+            o => o.Move(FolderNid(path, "Inbox"), projects),        // into a folder of its own
+            o => o.Move(archive, inbox),                           // fine on its own ...
+            o => o.RenameFolder(archive, "Inbox"),                 // ... a sibling has the name
+            o => { o.Move(invoice, archive); o.LeaveOut.Add(invoice); },
+            o => { o.Move(invoice, projects); o.LeaveOut.Add(projects); },
+            o => o.Move(invoice, new Nid(NidType.NormalFolder, 0x7FFF)),
+            o => o.MarkAsRead(new Nid(NidType.NormalMessage, 0x7FFFFF)),
+        };
+        refused.RemoveAt(2);
+        foreach (var change in refused)
+        {
+            var options = new PstUpdateOptions();
+            change(options);
+            Assert.Throws<ArgumentException>(() => PstExportSession.Update(path, options));
+            Assert.Equal(before, File.ReadAllBytes(path));
+        }
+        Assert.Throws<ArgumentException>(() => new PstUpdateOptions().Move(invoice, invoice));
+        Assert.Throws<ArgumentException>(() => new PstUpdateOptions().RenameFolder(Nid.RootFolder, "Root"));
+        Assert.Throws<ArgumentException>(() => new PstUpdateOptions().SetProperty(invoice, new Property(0x8001, PropertyType.Integer32, new byte[4])));
+    }
+
+    [Fact]
+    public async Task Only_a_Unicode_PST_is_changed_in_place()
+    {
+        var ansi = _dir.File("ansi.pst");
+        NdbRewriter.Rewrite(Mixed(), ansi, PstFormat.Ansi, BlockEncoding.None);
+        var ost = _dir.File("offline.ost");
+        File.Copy(await TestFiles.Ost2013(), ost);
+        foreach (var file in new[] { ansi, ost })
+        {
+            byte[] before = File.ReadAllBytes(file);
+            Assert.Throws<NotSupportedException>(() => PstExportSession.Update(file));
+            Assert.Equal(before, File.ReadAllBytes(file));
+        }
+    }
+
+    [Fact]
+    public void A_session_disposed_without_Complete_leaves_the_file_as_it_was()
+    {
+        var path = Mixed();
+        var work = _dir.File("abandoned.pst");
+        File.Copy(path, work);
+        var options = new PstUpdateOptions();
+        options.LeaveOut.Add(MessageNid(path, "Invoice März"));
+        options.Move(MessageNid(path, "Newsletter"), FolderNid(path, "Archive"));
+        using (var session = PstExportSession.Update(work, options))
+            session.AddMessage("Inbox", StoreWriterTests.Mail("Never written", read: false));
+
+        AssertAsItWas(path, work);
+    }
+
+    [Fact]
+    public void A_cancelled_change_leaves_the_file_as_it_was()
+    {
+        var path = Mixed();
+        byte[] before = File.ReadAllBytes(path);
+        using var cancel = new CancellationTokenSource();
+        cancel.Cancel();
+        var options = new PstUpdateOptions { CancellationToken = cancel.Token };
+        options.LeaveOut.Add(MessageNid(path, "Invoice März"));
+        Assert.ThrowsAny<OperationCanceledException>(() => PstExportSession.Update(path, options));
+        Assert.Equal(before, File.ReadAllBytes(path));
+    }
+
+    [Fact]
+    public void A_reader_that_has_the_file_open_keeps_reading_it_as_it_was()
+    {
+        var path = Mixed();
+        using var reader = PstFile.Open(path);
+        Assert.Equal(2, Folder(reader, "Inbox").EnumerateMessages().Count());
+        var options = new PstUpdateOptions();
+        options.LeaveOut.Add(MessageNid(path, "Invoice März"));
+        using (var session = PstExportSession.Update(path, options))
+            session.Complete();
+
+        Assert.Equal("Dear Erica,\r\nthe invoice for March is attached.\r\nGrüße",
+            reader.Store.GetMessage(MessageNid(reader, "Invoice März")).GetBodyText());
+        using var after = PstFile.Open(path);
+        Assert.Equal(["Newsletter"], Folder(after, "Inbox").EnumerateMessages().Select(m => m.Subject));
+    }
+
+    [Fact]
+    public void An_item_that_cannot_be_written_is_left_out_and_the_rest_of_the_change_goes_in()
+    {
+        var path = Mixed();
+        var work = _dir.File("failing-item.pst");
+        File.Copy(path, work);
+        var options = new PstUpdateOptions();
+        options.MarkAsRead(MessageNid(path, "Invoice März"));
+        PstExportResult result;
+        using (var session = PstExportSession.Update(work, options))
+        {
+            session.AddMessage("Inbox", StoreWriterTests.Mail("Before", read: true));
+            var broken = StoreWriterTests.Mail("Broken", read: false);
+            broken.Attachments.Add(AttachmentItem.FromStream("big.bin", () => new FailingStream(), 300_000));
+            session.AddMessage("Inbox", broken);
+            session.AddMessage("Inbox", StoreWriterTests.Mail("After", read: true));
+            result = session.Complete();
+        }
+
+        Assert.Equal("Broken", Assert.Single(result.Failures).Subject);
+        using var original = PstFile.Open(path);
+        using var pst = PstFile.Open(work);
+        Assert.Equal(["Invoice März", "Newsletter", "Before", "After"], Folder(pst, "Inbox").EnumerateMessages().Select(m => m.Subject));
+        Assert.Equal(0, Folder(pst, "Inbox").UnreadCount);
+        Assert.Empty(NewProblems(original, pst));
+        Assert.Empty(StoreConsistency.Problems(pst));
+    }
+
+    // A stream that gives some bytes and then fails, as a source that goes away half way does.
+    private sealed class FailingStream : Stream
+    {
+        private int _read;
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => _read; set => throw new NotSupportedException(); }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            if (_read > 100_000) throw new IOException("The source is gone.");
+            int n = Math.Min(count, 8192);
+            Array.Fill(buffer, (byte)'x', offset, n);
+            _read += n;
+            return n;
+        }
+
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    [Fact]
+    public void What_a_stopped_change_left_beyond_the_end_of_the_file_is_kept_until_the_next_change_goes_in()
+    {
+        var path = Mixed();
+        var work = _dir.File("tail.pst");
+        File.Copy(path, work);
+        using (var stream = new FileStream(work, FileMode.Append)) stream.Write(SampleStores.Bytes(5000, seed: 5));
+        byte[] before = File.ReadAllBytes(work);
+
+        var refused = new PstUpdateOptions();
+        refused.Move(FolderNid(path, "Inbox"), FolderNid(path, "Archive"));
+        Assert.Throws<ArgumentException>(() => PstExportSession.Update(work, refused));
+        Assert.Equal(before, File.ReadAllBytes(work));
+        using (var session = PstExportSession.Update(work))
+            session.AddMessage("Inbox", StoreWriterTests.Mail("Never written", read: true));
+        Assert.Equal(before.Length, new FileInfo(work).Length);
+        Assert.Equal(before.AsSpan(0, 564).ToArray(), File.ReadAllBytes(work).AsSpan(0, 564).ToArray());
+
+        var options = new PstUpdateOptions();
+        options.MarkAsRead(MessageNid(path, "Invoice März"));
+        using (var session = PstExportSession.Update(work, options))
+            session.Complete();
+        using var original = PstFile.Open(path);
+        using var pst = PstFile.Open(work);
+        Assert.Equal((long)pst.Header.IbFileEof, new FileInfo(work).Length);
+        Assert.Empty(NewProblems(original, pst));
+    }
+
+    // ----- growth, and the B-trees growing and shrinking -----
+
+    [Fact]
+    public void A_file_that_grows_over_many_regions_and_shrinks_again_stays_whole()
+    {
+        var path = Mixed();
+        byte[] text = SampleStores.Bytes(1500, seed: 3);
+        var grown = AssertSameAsCopy(path, add: session =>
+        {
+            for (int i = 0; i < 2500; i++)
+            {
+                var mail = StoreWriterTests.Mail($"Bulk {i:D4}", read: i % 3 == 0);
+                mail.Body = Convert.ToBase64String(text) + i;
+                session.AddMessage(i % 2 == 0 ? "Bulk" : FolderPath.FromNames("Bulk", "Half"), mail);
+            }
+        });
+        long grownLength = new FileInfo(grown).Length;
+        Assert.True(grownLength > new FileInfo(path).Length + 20 * 0x3E000, $"The file grew to {grownLength} bytes only.");
+
+        // Most of it goes again: the B-trees lose most of their pages, the folders most of their rows.
+        var leaveOut = new List<Nid>();
+        var moves = new List<Nid>();
+        Nid archive;
+        using (var pst = PstFile.Open(grown))
+        {
+            archive = Folder(pst, "Archive").Nid;
+            foreach (var row in Folder(pst, "Bulk").EnumerateMessages().Concat(Folder(pst, "Bulk", "Half").EnumerateMessages()))
+            {
+                int n = int.Parse(row.Subject!.AsSpan(5));
+                if (n % 50 == 7) moves.Add(row.Nid);
+                else if (n % 10 != 0) leaveOut.Add(row.Nid);
+            }
+        }
+        var shrunk = AssertSameAsCopy(grown, o =>
+        {
+            foreach (var nid in leaveOut) o.LeaveOut.Add(nid);
+            foreach (var nid in moves) o.Move(nid, archive);
+        });
+
+        using var result = PstFile.Open(shrunk);
+        Assert.Equal(250, Folder(result, "Bulk").ContentCount + Folder(result, "Bulk", "Half").ContentCount);
+        Assert.Equal(50, Folder(result, "Archive").ContentCount);
+        // Space given up is free once the change is in the file, so the change itself goes to space that was free
+        // before, or to a few regions more for the B-tree pages it writes anew; the file is never cut back.
+        long shrunkLength = new FileInfo(shrunk).Length;
+        Assert.InRange(shrunkLength, grownLength, grownLength + 4 * 0x3E000);
+        Assert.True(result.Header.CbAMapFree > (ulong)(grownLength - new FileInfo(path).Length) / 2);
+
+        // A later change takes the space given up before it grows the file.
+        var again = AssertSameAsCopy(shrunk, add: session =>
+        {
+            for (int i = 0; i < 500; i++) session.AddMessage("Bulk", StoreWriterTests.Mail($"Again {i:D3}", read: true));
+        });
+        Assert.Equal(shrunkLength, new FileInfo(again).Length);
+    }
+
+    // ----- Outlook files -----
+
+    public static TheoryData<string> RealFiles => ["south", "harris", "pereira", "dist-list"];
+
+    [Theory]
+    [MemberData(nameof(RealFiles))]
+    public async Task An_Outlook_file_changed_in_place_holds_what_a_copy_with_the_same_changes_holds(string name)
+    {
+        var path = await RealFile(name);
+        var picks = new List<Nid>();
+        Nid? target = null, renamed = null;
+        using (var source = PstFile.Open(path))
+        {
+            var folders = AllFolders(source.Store.IpmSubtree!).Where(f => !f.IsSearchFolder).ToList();
+            var full = folders.FirstOrDefault(f => f.EnumerateMessages().Count() >= 4);
+            if (full != null) picks.AddRange(full.EnumerateMessages().Take(4).Select(m => m.Nid));
+            target = folders.FirstOrDefault(f => f != full && f.SpecialFolder == null && f != folders[0])?.Nid;
+            renamed = folders.LastOrDefault(f => f.SpecialFolder == null && f.Nid != target && f != folders[0]
+                && f.GetFolders().Count == 0 && f.Parent?.GetFolders().All(s => s.Name != "Umbenannt") == true)?.Nid;
+        }
+        var updated = AssertSameAsCopy(path, o =>
+        {
+            if (picks.Count == 4)
+            {
+                o.LeaveOut.Add(picks[0]);
+                if (target is { } t) o.Move(picks[1], t);
+                o.MarkAsRead(picks[2], read: false);
+                o.SetProperty(picks[3], Property.Unicode(PropertyTags.Subject, "Geändert"));
+            }
+            if (renamed is { } r) o.RenameFolder(r, "Umbenannt");
+        }, session => session.AddMessage("Inbox", StoreWriterTests.Mail("Added in place", read: false)));
+
+        using var pst = PstFile.Open(updated);
+        Assert.Contains("Added in place", AllFolders(pst.Store.IpmSubtree!).SelectMany(f => f.EnumerateMessages()).Select(m => m.Subject));
+        if (picks.Count == 4) Assert.False(pst.Nodes.TryFindNode(picks[0], out _));
+    }
+
+    [Fact]
+    public async Task An_Outlook_file_changed_twice_rebuilds_its_maps_once_and_keeps_them()
+    {
+        var work = _dir.File("south.pst");
+        File.Copy(await TestFiles.EnronSouth(), work);
+        using (var pst = PstFile.Open(work)) Assert.Equal(0, pst.Header.AMapValid);
+        for (int run = 0; run < 2; run++)
+        {
+            using (var session = PstExportSession.Update(work))
+            {
+                session.AddMessage("Inbox", StoreWriterTests.Mail($"Run {run}", read: true));
+                session.Complete();
+            }
+            using var pst = PstFile.Open(work);
+            Assert.Equal(0x02, pst.Header.AMapValid);
+            Assert.DoesNotContain(NdbConsistency.Problems(pst), p => p.Contains("allocation map") || p.Contains("free"));
+        }
+    }
+
+    [Fact]
+    public async Task The_largest_Enron_mailbox_changed_in_place_keeps_its_maps_and_references_whole()
+    {
+        var path = await TestFiles.EnronLay();
+        var work = _dir.File("lay.pst");
+        File.Copy(path, work);
+        var options = new PstUpdateOptions();
+        string[] fromNames;
+        string fromPath, toPath;
+        int before, moved = 20, leftOut = 100;
+        using (var pst = PstFile.Open(path))
+        {
+            var folders = AllFolders(pst.Store.IpmSubtree!).Where(f => !f.IsSearchFolder).OrderByDescending(f => f.ContentCount).ToList();
+            var from = folders[0];
+            var to = folders[1];
+            fromNames = NamesOf(from);
+            fromPath = string.Join("/", fromNames);
+            toPath = string.Join("/", NamesOf(to));
+            var rows = from.EnumerateMessages().ToList();
+            before = rows.Count;
+            foreach (var row in rows.Take(leftOut)) options.LeaveOut.Add(row.Nid);
+            foreach (var row in rows.Skip(leftOut).Take(moved)) options.Move(row.Nid, to.Nid);
+            foreach (var row in rows.Skip(leftOut + moved).Take(50)) options.MarkAsRead(row.Nid, !row.IsRead);
+        }
+        int toBefore = XstSnapshot.Read(path).SubjectsIn(toPath).Count;
+        using (var session = PstExportSession.Update(work, options))
+        {
+            for (int i = 0; i < 200; i++) session.AddMessage(FolderPath.FromNames(fromNames), StoreWriterTests.Mail($"Added {i:D3}", read: false));
+            session.Complete();
+        }
+
+        using var original = PstFile.Open(path);
+        using var updated = PstFile.Open(work);
+        Assert.Empty(NewProblems(original, updated));
+        var oldStoreProblems = StoreConsistency.Problems(original).ToHashSet();
+        Assert.DoesNotContain(StoreConsistency.Problems(updated), p => !oldStoreProblems.Contains(p));
+        var xst = XstSnapshot.Read(work);
+        Assert.Equal(before - leftOut - moved + 200, xst.SubjectsIn(fromPath).Count);
+        Assert.Equal(toBefore + moved, xst.SubjectsIn(toPath).Count);
+    }
+
+    // ----- a change that stops half way -----
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_change_that_stops_at_any_write_leaves_the_file_as_it_was_or_as_it_would_be(bool unflushedWritesLand)
+    {
+        var path = Mixed();
+        Nid archive = FolderNid(path, "Archive");
+        void Change(PstUpdateOptions o)
+        {
+            o.LeaveOut.Add(MessageNid(path, "Invoice März"));
+            o.Move(MessageNid(path, "Newsletter"), archive);
+            o.MarkAsRead(MessageNid(path, "Re: Plan 2027"), read: false);
+            o.RenameFolder(archive, "Archiv");
+        }
+
+        // The change as it should be, and how many writes, flushes and length changes it takes.
+        var done = _dir.File("done.pst");
+        File.Copy(path, done);
+        var options = new PstUpdateOptions();
+        Change(options);
+        CrashingTarget? counter = null;
+        using (var session = PstExportSession.Update(done, options, h => counter = new CrashingTarget(h, int.MaxValue, true)))
+            session.Complete();
+        int operations = counter!.Operations;
+        Assert.True(operations > 10, $"The change took {operations} operations only.");
+
+        using var original = PstFile.Open(path);
+        using var expected = PstFile.Open(done);
+        var originalProblems = NdbConsistency.Problems(original).ToHashSet();
+        for (int stop = 0; stop <= operations; stop++)
+        {
+            var work = _dir.File($"stopped-{stop}.pst");
+            File.Copy(path, work);
+            options = new PstUpdateOptions();
+            Change(options);
+            try
+            {
+                using var session = PstExportSession.Update(work, options, h => new CrashingTarget(h, stop, unflushedWritesLand));
+                session.Complete();
+                Assert.True(stop == operations, $"The change went through although it stopped at operation {stop}.");
+            }
+            catch (IOException) when (stop < operations)
+            {
+            }
+
+            using (var pst = PstFile.Open(work))
+            {
+                bool asItWas = NodeComparison.Differences(original, pst).Count == 0;
+                bool asItWouldBe = NodeComparison.Differences(expected, pst).Count == 0;
+                Assert.True(asItWas || asItWouldBe, $"Stopped at operation {stop}, the file is neither as it was nor as it would be.");
+                Assert.Empty(StoreConsistency.Problems(pst));
+                // Maps marked as not valid are not checked; the next change rebuilds them.
+                Assert.DoesNotContain(NdbConsistency.Problems(pst), p => !originalProblems.Contains(p));
+            }
+
+            // The next change takes the file as it is, and leaves it whole.
+            using (var session = PstExportSession.Update(work))
+            {
+                session.AddMessage("Inbox", StoreWriterTests.Mail("After the stop", read: true));
+                session.Complete();
+            }
+            using (var pst = PstFile.Open(work))
+            {
+                Assert.Equal(0x02, pst.Header.AMapValid);
+                Assert.DoesNotContain(NdbConsistency.Problems(pst), p => !originalProblems.Contains(p));
+                Assert.Empty(StoreConsistency.Problems(pst));
+            }
+            File.Delete(work);
+        }
+    }
+
+    // A file that stops taking writes at a chosen operation, as when the process or the machine stops there. Writes
+    // not yet flushed are lost, or land, as the test asks.
+    private sealed class CrashingTarget(SafeFileHandle handle, int stopAt, bool unflushedWritesLand) : UpdateTarget(handle, ownsHandle: false)
+    {
+        private readonly List<Action> _pending = new();
+        private bool _stopped;
+
+        public int Operations { get; private set; }
+
+        public override void Write(long offset, ReadOnlySpan<byte> data)
+        {
+            byte[] copy = data.ToArray();
+            Do(() => base.Write(offset, copy));
+        }
+
+        public override void SetLength(long length) => Do(() => base.SetLength(length));
+
+        public override void Flush()
+        {
+            Step();
+            foreach (var action in _pending) action();
+            _pending.Clear();
+            base.Flush();
+        }
+
+        private void Do(Action action)
+        {
+            Step();
+            if (unflushedWritesLand) action();
+            else _pending.Add(action);
+        }
+
+        private void Step()
+        {
+            if (_stopped || Operations >= stopAt)
+            {
+                if (!_stopped)
+                {
+                    _stopped = true;
+                    _pending.Clear(); // what was not flushed is lost
+                }
+                throw new IOException("The test stopped the file here.");
+            }
+            Operations++;
+        }
+    }
+
+    // ----- helpers -----
+
+    // Changes a copy of the file at path in place and makes a copy of it with the same changes; the two must hold
+    // the same nodes, agree with themselves, and read the same.
+    private string AssertSameAsCopy(string path, Action<PstChangeOptions>? change = null, Action<PstExportSession>? add = null)
+    {
+        string name = Path.GetFileNameWithoutExtension(path);
+        var updated = _dir.File(name + "-updated.pst");
+        var copy = _dir.File(name + "-copy.pst");
+        File.Copy(path, updated, overwrite: true);
+
+        var copyOptions = new PstCopyOptions();
+        change?.Invoke(copyOptions);
+        using (var source = PstFile.Open(path))
+        using (var session = PstExportSession.CreateCopy(source, copy, copyOptions))
+        {
+            add?.Invoke(session);
+            Assert.Empty(session.Complete().Failures);
+        }
+
+        var updateOptions = new PstUpdateOptions();
+        change?.Invoke(updateOptions);
+        using (var session = PstExportSession.Update(updated, updateOptions))
+        {
+            add?.Invoke(session);
+            Assert.Empty(session.Complete().Failures);
+        }
+
+        using var original = PstFile.Open(path);
+        using var expected = PstFile.Open(copy);
+        using var actual = PstFile.Open(updated);
+        // A message written anew gets a search key of its own, which its row in the contents table shows: those are
+        // compared by what they say.
+        var known = original.Nodes.EnumerateNodes().Select(n => n.Nid.Value).ToHashSet();
+        Func<Nid, bool>? skip = add == null ? null : nid => !known.Contains(nid.Value) || nid.Type == NidType.ContentsTable;
+        Assert.Empty(NodeComparison.Differences(expected, actual, skip));
+        Assert.Equal(StoreConsistency.Problems(expected), StoreConsistency.Problems(actual));
+        Assert.Empty(NewProblems(original, actual));
+        SnapshotAssert.Equal(ApiSnapshot.Read(expected), ApiSnapshot.Read(actual));
+        SnapshotAssert.Equal(XstSnapshot.Read(copy).Folders, XstSnapshot.Read(updated).Folders);
+        return updated;
+    }
+
+    // What is wrong with the node database of a file after a change that was not wrong before: an Outlook file can
+    // count references it does not have or keep blocks nothing refers to, a file can mark space as used that nothing
+    // uses, and a change leaves those as they are. Maps that were not valid before are checked after.
+    private static List<string> NewProblems(PstFile before, PstFile after)
+    {
+        var old = NdbConsistency.Problems(before).ToHashSet();
+        Assert.Equal(0x02, after.Header.AMapValid);
+        return NdbConsistency.Problems(after).Where(p => !old.Contains(p)).ToList();
+    }
+
+    private static void AssertAsItWas(string path, string work)
+    {
+        using var original = PstFile.Open(path);
+        using var pst = PstFile.Open(work);
+        Assert.Empty(NodeComparison.Differences(original, pst));
+        Assert.Equal(File.ReadAllBytes(path).AsSpan(0, 564).ToArray(), File.ReadAllBytes(work).AsSpan(0, 564).ToArray());
+        Assert.Equal(new FileInfo(path).Length, new FileInfo(work).Length);
+        Assert.Equal(NdbConsistency.Problems(original), NdbConsistency.Problems(pst));
+    }
+
+    private static Task<string> RealFile(string name) => name switch
+    {
+        "south" => TestFiles.EnronSouth(),
+        "harris" => TestFiles.EnronHarris(),
+        "pereira" => TestFiles.EnronPereira(),
+        "dist-list" => TestFiles.DistributionList(),
+        _ => throw new ArgumentOutOfRangeException(nameof(name)),
+    };
+
+    private string Mixed()
+    {
+        var path = _dir.File("mixed.pst");
+        if (!File.Exists(path)) SampleStores.WriteMixed(path);
+        return path;
+    }
+
+    private static PstFolder Folder(PstFile pst, params string[] names)
+    {
+        var folder = pst.Store.IpmSubtree!;
+        foreach (var name in names)
+            folder = folder.GetFolders().Single(f => f.Name == name);
+        return folder;
+    }
+
+    private static IEnumerable<PstFolder> AllFolders(PstFolder folder)
+    {
+        yield return folder;
+        foreach (var child in folder.GetFolders())
+            foreach (var inner in AllFolders(child))
+                yield return inner;
+    }
+
+    // The names of a folder and the folders above it, from the top of the folders.
+    private static string[] NamesOf(PstFolder folder)
+    {
+        var names = new List<string>();
+        for (var current = folder; current.Parent is { } parent; current = parent)
+        {
+            if (current.Nid == current.Store.IpmSubtree!.Nid) break;
+            names.Add(current.Name);
+        }
+        names.Reverse();
+        return names.ToArray();
+    }
+
+    private static Nid MessageNid(string path, string subject)
+    {
+        using var pst = PstFile.Open(path);
+        return MessageNid(pst, subject);
+    }
+
+    private static Nid MessageNid(PstFile pst, string subject) =>
+        AllFolders(pst.Store.IpmSubtree!).SelectMany(f => f.EnumerateMessages()).Single(m => m.Subject == subject).Nid;
+
+    private static Nid FolderNid(string path, params string[] names)
+    {
+        using var pst = PstFile.Open(path);
+        return Folder(pst, names).Nid;
+    }
+}

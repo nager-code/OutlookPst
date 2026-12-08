@@ -15,10 +15,10 @@ namespace OutlookPst.Ndb;
 /// file can be 4 bytes larger, those of a file with 4 KB pages (an OST) up to 64 KB, so their nodes would have to be
 /// laid out anew. A block that several nodes share is copied for each of them.
 /// </remarks>
-public sealed class NodeCopier
+public sealed class NodeCopier : INodeCarrier
 {
     private readonly NdbReader _source;
-    private readonly NdbWriter _target;
+    private readonly NdbOutput _target;
     // The subnode lists being copied, from the node down to the current one.
     private readonly HashSet<ulong> _open = new HashSet<ulong>();
 
@@ -27,7 +27,7 @@ public sealed class NodeCopier
 
     /// <summary>Creates a copier from <paramref name="source"/> into <paramref name="target"/>.</summary>
     /// <exception cref="NotSupportedException">The source is not a Unicode file with 512-byte pages.</exception>
-    public NodeCopier(NdbReader source, NdbWriter target)
+    public NodeCopier(NdbReader source, NdbOutput target)
     {
         _source = source ?? throw new ArgumentNullException(nameof(source));
         _target = target ?? throw new ArgumentNullException(nameof(target));
@@ -87,5 +87,48 @@ public sealed class NodeCopier
         {
             _open.Remove(bid.Value);
         }
+    }
+}
+
+/// <summary>
+/// How the nodes of the file a store is made from reach the store: copied into a new file (<see cref="NodeCopier"/>),
+/// or kept where they are when the file is changed in place (<see cref="NodeKeeper"/>).
+/// </summary>
+internal interface INodeCarrier
+{
+    /// <summary>Takes a node over under the same NID and parent.</summary>
+    void CopyNode(NodeEntry node);
+
+    /// <summary>Takes a node over under the same NID and another parent.</summary>
+    void CopyNode(NodeEntry node, Nid parent);
+
+    /// <summary>Takes the data of a node or subnode over; returns the block ID to refer to it by.</summary>
+    Bid CopyData(Bid bid);
+
+    /// <summary>Takes the subnodes of a node or subnode over; returns the block ID to refer to them by.</summary>
+    Bid CopySubnodes(Bid bid);
+}
+
+/// <summary>Keeps the nodes of a file that is changed in place: nothing is copied, the blocks are referred to again.</summary>
+internal sealed class NodeKeeper : INodeCarrier
+{
+    private readonly NdbUpdater _updater;
+
+    public NodeKeeper(NdbUpdater updater) => _updater = updater;
+
+    public void CopyNode(NodeEntry node) => _updater.KeepNode(node, node.ParentNid);
+
+    public void CopyNode(NodeEntry node, Nid parent) => _updater.KeepNode(node, parent);
+
+    public Bid CopyData(Bid bid)
+    {
+        _updater.AddReference(bid);
+        return bid;
+    }
+
+    public Bid CopySubnodes(Bid bid)
+    {
+        _updater.AddReference(bid);
+        return bid;
     }
 }

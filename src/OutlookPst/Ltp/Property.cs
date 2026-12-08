@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
+using OutlookPst.Foundation;
 
 namespace OutlookPst.Ltp;
 
@@ -27,6 +28,9 @@ public sealed class Property
     internal Func<Stream>? StreamSource { get; }
     private readonly long _streamLength;
 
+    // When set, the value stays in this subnode of the node the property context is written for, as it is.
+    internal Nid? ExistingSubnode { get; private init; }
+
     /// <summary>Byte length of the value — <see cref="Data"/>.Length, or the declared length for a streamed value.</summary>
     public long ValueLength => StreamSource != null ? _streamLength : Data.Length;
 
@@ -47,6 +51,10 @@ public sealed class Property
         if (length < 0) throw new ArgumentOutOfRangeException(nameof(length));
         _streamLength = length;
     }
+
+    // A value that stays where it is: in a subnode of the node whose property context is written anew.
+    internal static Property InSubnode(ushort propId, PropertyType type, Nid subnode) =>
+        new Property(propId, type, Array.Empty<byte>()) { ExistingSubnode = subnode };
 
     /// <summary>
     /// A binary property whose bytes are read on demand from the stream returned by

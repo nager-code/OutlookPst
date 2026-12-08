@@ -25,6 +25,15 @@ public sealed class PropertyContextBuilder
     private readonly List<Property> _properties = new List<Property>();
     private int _nextSubnodeIndex = 1;
 
+    /// <summary>
+    /// The index the first value spilled to a subnode gets; a property context written anew for a node that keeps
+    /// subnodes of its own starts past them.
+    /// </summary>
+    internal int FirstSubnodeIndex
+    {
+        set => _nextSubnodeIndex = Math.Max(1, value);
+    }
+
     /// <summary>Adds a property. Later additions with the same id overwrite earlier ones.</summary>
     public PropertyContextBuilder Add(Property property)
     {
@@ -47,6 +56,12 @@ public sealed class PropertyContextBuilder
         foreach (var p in sorted)
         {
             if (PropertyTypes.IsInlineInPc(p.Type)) continue;
+            if (p.ExistingSubnode is { } kept)
+            {
+                // The value stays in its subnode, which the caller carries over.
+                valueHnidByProp[p.PropId] = kept.Value;
+                continue;
+            }
             if (p.StreamSource != null)
             {
                 // Streamed value: always spilled to a subnode and read on demand (never buffered whole).

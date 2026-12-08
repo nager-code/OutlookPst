@@ -19,6 +19,9 @@ internal abstract class PstSource : IDisposable
     /// <summary>Opens the file at <paramref name="path"/> for reading; other programs may go on writing it.</summary>
     public static PstSource OpenFile(string path) => new FileSource(path);
 
+    /// <summary>Reads through a handle that is open for writing too; the handle stays open when the source is disposed.</summary>
+    public static PstSource FromHandle(SafeFileHandle handle, string path) => new HandleSource(handle, path);
+
     /// <summary>Reads from a seekable stream, which the source disposes only when <paramref name="leaveOpen"/> is false.</summary>
     public static PstSource FromStream(Stream stream, bool leaveOpen) => new StreamSource(stream, leaveOpen);
 
@@ -86,6 +89,28 @@ internal abstract class PstSource : IDisposable
         protected override int ReadAt(long offset, Span<byte> buffer) => RandomAccess.Read(_handle, buffer, offset);
 
         public override void Dispose() => _handle.Dispose();
+    }
+
+    private sealed class HandleSource : PstSource
+    {
+        private readonly SafeFileHandle _handle;
+
+        public HandleSource(SafeFileHandle handle, string path)
+        {
+            _handle = handle;
+            FilePath = Path.GetFullPath(path);
+            Length = RandomAccess.GetLength(handle);
+        }
+
+        public override long Length { get; }
+
+        public override string? FilePath { get; }
+
+        protected override int ReadAt(long offset, Span<byte> buffer) => RandomAccess.Read(_handle, buffer, offset);
+
+        public override void Dispose()
+        {
+        }
     }
 
     private sealed class StreamSource : PstSource

@@ -16,7 +16,7 @@ public static class DataTreeBuilder
     private const int MaxBidsPerXBlock = (PstConstants.MaxBlockDataSize - 8) / 8; // 1021
 
     /// <summary>Stages a contiguous byte stream, splitting into 8176-byte leaves as needed.</summary>
-    public static Bid Build(NdbWriter ndb, byte[] data)
+    public static Bid Build(NdbOutput ndb, byte[] data)
     {
         if (ndb == null) throw new ArgumentNullException(nameof(ndb));
         if (data == null) throw new ArgumentNullException(nameof(data));
@@ -42,7 +42,7 @@ public static class DataTreeBuilder
     /// returned stream is read sequentially and disposed here. <paramref name="length"/> must equal the
     /// exact number of bytes the stream yields.
     /// </summary>
-    public static Bid BuildFromStream(NdbWriter ndb, Func<Stream> open, long length)
+    public static Bid BuildFromStream(NdbOutput ndb, Func<Stream> open, long length)
     {
         if (ndb == null) throw new ArgumentNullException(nameof(ndb));
         if (open == null) throw new ArgumentNullException(nameof(open));
@@ -90,7 +90,7 @@ public static class DataTreeBuilder
     /// Stages a set of pre-formed block payloads (e.g. the blocks of a multi-block Heap-on-Node) and
     /// returns the BID to reference them by.
     /// </summary>
-    public static Bid BuildFromBlocks(NdbWriter ndb, IReadOnlyList<byte[]> blocks)
+    public static Bid BuildFromBlocks(NdbOutput ndb, IReadOnlyList<byte[]> blocks)
     {
         if (ndb == null) throw new ArgumentNullException(nameof(ndb));
         if (blocks == null || blocks.Count == 0) throw new ArgumentException("No blocks.", nameof(blocks));
@@ -132,7 +132,7 @@ public static class DataTreeBuilder
     /// flat 8176-chunked stream instead makes rows straddle block boundaries and the reader desyncs
     /// (scanpst: "bad row count" + spurious "missing required column").
     /// </summary>
-    public static Bid BuildRowMatrix(NdbWriter ndb, byte[] rows, int rowSize)
+    public static Bid BuildRowMatrix(NdbOutput ndb, byte[] rows, int rowSize)
     {
         if (ndb == null) throw new ArgumentNullException(nameof(ndb));
         if (rowSize <= 0) throw new ArgumentOutOfRangeException(nameof(rowSize));
@@ -160,13 +160,13 @@ public static class DataTreeBuilder
     /// Stages the list blocks over data blocks that are already written: none for one block, an XBLOCK for up to
     /// 1021, an XXBLOCK above that. <paramref name="leafLens"/> gives the size of each block, in order.
     /// </summary>
-    internal static Bid BuildFromWrittenBlocks(NdbWriter ndb, List<Bid> leafBids, List<int> leafLens)
+    internal static Bid BuildFromWrittenBlocks(NdbOutput ndb, List<Bid> leafBids, List<int> leafLens)
     {
         if (leafBids.Count == 0) throw new ArgumentException("No blocks.", nameof(leafBids));
         return leafBids.Count == 1 ? leafBids[0] : BuildTree(ndb, leafBids, leafLens);
     }
 
-    private static Bid BuildTree(NdbWriter ndb, List<Bid> leafBids, List<int> leafLens)
+    private static Bid BuildTree(NdbOutput ndb, List<Bid> leafBids, List<int> leafLens)
     {
         long total = 0;
         foreach (int l in leafLens) total += l;

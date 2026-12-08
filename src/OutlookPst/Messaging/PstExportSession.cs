@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Win32.SafeHandles;
 using OutlookPst.Foundation;
 using OutlookPst.Ndb;
 
@@ -150,7 +151,9 @@ public sealed class PstExportSession : IDisposable
     private static readonly long SafeMaxPartBytes = PstConstants.MaxSingleFileBytes - (128L * 1024 * 1024);
 
     private StoreWriter _store;
-    private PstOutputStream _output;
+    private PstOutputStream? _output;                        // null when the file is changed in place
+    private readonly InPlaceFile? _inPlace;                  // the file changed in place, if it is
+    private int _released;
     private int _partIndex = 1;
     private long _itemsWritten;
     private long _itemsInCurrentPart;
@@ -161,7 +164,7 @@ public sealed class PstExportSession : IDisposable
         bool ownsOutputs, long maxBytes, string storeDisplayName, int queueCapacity,
         IProgress<ExportProgress>? progress, int progressInterval,
         bool supportsCheckpoint = false, int startPartIndex = 1, long autoRollBytes = 0,
-        bool compress = false, Action<StoreWriter, PstOutputStream>? begin = null)
+        bool compress = false, Action<StoreWriter, PstOutputStream?>? begin = null, InPlaceFile? inPlace = null)
     {
         _openOutput = openOutput;
         _partName = partName;
@@ -178,7 +181,8 @@ public sealed class PstExportSession : IDisposable
         long requested = maxBytes > 0 ? maxBytes : (autoRollBytes > 0 ? autoRollBytes : DefaultAutoRollBytes);
         _rollThreshold = Math.Min(requested, SafeMaxPartBytes);
         _partIndex = startPartIndex;
-        _output = _openOutput(_partIndex);
+        _inPlace = inPlace;
+        if (inPlace == null) _output = _openOutput(_partIndex);
         _store = new StoreWriter { StoreDisplayName = _displayName };
         try
         {
@@ -192,13 +196,12 @@ public sealed class PstExportSession : IDisposable
             }
             else
             {
-                _store.Begin(_output);
+                _store.Begin(_output!);
             }
         }
         catch
         {
-            _store.Dispose();
-            if (_ownsOutputs) _output.Dispose();
+            Release();
             throw;
         }
         _queue = new WorkQueue<WorkItem>(queueCapacity);
@@ -238,7 +241,7 @@ public sealed class PstExportSession : IDisposable
     /// Creates a session that writes a copy of <paramref name="source"/> to <paramref name="path"/> and adds the
     /// items given to it, as an update of the file: everything the source holds is taken over as it is (mails,
     /// calendars, contacts, tasks, notes, views, search folders, named properties), except what
-    /// <see cref="PstCopyOptions.LeaveOut"/> names. Folder paths name the folders of the source by their names from
+    /// <see cref="PstChangeOptions.LeaveOut"/> names. Folder paths name the folders of the source by their names from
     /// the top of its folders; the folders keep their roles. Only the folders that change are written anew.
     /// </summary>
     /// <remarks>
@@ -250,7 +253,7 @@ public sealed class PstExportSession : IDisposable
     /// </remarks>
     /// <exception cref="NotSupportedException">The source is an OST file, or an ANSI PST of Outlook 97 to 2002.</exception>
     /// <exception cref="ArgumentException">
-    /// <see cref="PstCopyOptions.LeaveOut"/> names something the source does not have, or a folder that cannot be left out.
+    /// <see cref="PstChangeOptions.LeaveOut"/> names something the source does not have, or a folder that cannot be left out.
     /// </exception>
     /// <exception cref="PstFormatException">The source is damaged. The file at <paramref name="path"/> is removed again.</exception>
     public static PstExportSession CreateCopy(PstFile source, string path, PstCopyOptions? options = null,
@@ -268,13 +271,110 @@ public sealed class PstExportSession : IDisposable
                 i => new PstOutputStream(new FileStream(PartPath(path, i), FileMode.Create, FileAccess.ReadWrite)),
                 i => PartPath(path, i), ownsOutputs: true, maxBytes: 0, options?.StoreDisplayName ?? string.Empty,
                 queueCapacity, progress, progressInterval,
-                begin: (store, output) => store.BeginCopy(output, source, options));
+                begin: (store, output) => store.BeginCopy(output!, source, options));
         }
         catch
         {
             if (File.Exists(path)) File.Delete(path);
             throw;
         }
+    }
+
+    /// <summary>
+    /// Creates a session that changes the PST file at <paramref name="path"/> in place: the items given to it are
+    /// added, and what <paramref name="options"/> names is moved, renamed, marked as read or unread, changed or left
+    /// out. Everything else stays where it is in the file; only the folders that change are written anew. Folder
+    /// paths name the folders of the file by their names from the top of its folders.
+    /// </summary>
+    /// <remarks>
+    /// <para>The file is opened for writing here, and others can only read it until the session is completed or
+    /// disposed. Nothing the file uses is written over: what changes goes to space that is free, and
+    /// <see cref="Complete"/> switches the file over to it by writing its header last. If the process stops before
+    /// that, the file is what it was; a session disposed without <see cref="Complete"/> leaves it so as well.</para>
+    /// <para>A file changed in place does not roll into further parts: it can grow up to the limit of the format.
+    /// Messages that do not change are not read, so a damaged one is not noticed, as it is by
+    /// <see cref="CreateCopy"/>; it stays as it is.</para>
+    /// </remarks>
+    /// <exception cref="NotSupportedException">The file is an OST file, or an ANSI PST of Outlook 97 to 2002.</exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="options"/> names something the file does not have, or a change the file cannot take, such as
+    /// leaving out a folder Outlook needs.
+    /// </exception>
+    /// <exception cref="PstFormatException">The file is damaged. It is left as it is.</exception>
+    /// <exception cref="IOException">The file cannot be opened for writing, for instance because Outlook has it open.</exception>
+    public static PstExportSession Update(string path, PstUpdateOptions? options = null, int queueCapacity = 1024,
+        IProgress<ExportProgress>? progress = null, int progressInterval = 256) =>
+        Update(path, options, handle => new UpdateTarget(handle, ownsHandle: false), queueCapacity, progress, progressInterval);
+
+    // Test seam: the tests put a target in place that stops writing at a chosen point, as a crash would.
+    internal static PstExportSession Update(string path, PstUpdateOptions? options, Func<SafeFileHandle, UpdateTarget> openTarget,
+        int queueCapacity = 1024, IProgress<ExportProgress>? progress = null, int progressInterval = 256)
+    {
+        if (path == null) throw new ArgumentNullException(nameof(path));
+        var inPlace = InPlaceFile.Open(Path.GetFullPath(path), openTarget);
+        try
+        {
+            return new PstExportSession(
+                _ => throw new InvalidOperationException("A file changed in place does not roll into further parts."),
+                _ => inPlace.Path, ownsOutputs: false, maxBytes: 0, options?.StoreDisplayName ?? string.Empty,
+                queueCapacity, progress, progressInterval,
+                begin: (store, _) => store.BeginUpdate(inPlace.File, inPlace.Updater, options), inPlace: inPlace);
+        }
+        catch
+        {
+            inPlace.Dispose(); // the session gave up the change already; this only closes the file
+            throw;
+        }
+    }
+
+    // A file changed in place: the file as it is read, and the change written into it.
+    internal sealed class InPlaceFile : IDisposable
+    {
+        private readonly SafeFileHandle _handle;
+        private readonly UpdateTarget _target;
+
+        private InPlaceFile(string path, SafeFileHandle handle, PstFile file, UpdateTarget target, NdbUpdater updater)
+        {
+            Path = path;
+            _handle = handle;
+            File = file;
+            _target = target;
+            Updater = updater;
+        }
+
+        public string Path { get; }
+        public PstFile File { get; }
+        public NdbUpdater Updater { get; }
+
+        public static InPlaceFile Open(string path, Func<SafeFileHandle, UpdateTarget> openTarget)
+        {
+            var handle = System.IO.File.OpenHandle(path, FileMode.Open, FileAccess.ReadWrite, FileShare.Read);
+            PstFile? file = null;
+            UpdateTarget? target = null;
+            try
+            {
+                file = PstFile.Open(handle, path);
+                target = openTarget(handle);
+                return new InPlaceFile(path, handle, file, target, new NdbUpdater(file.Nodes, target));
+            }
+            catch
+            {
+                target?.Dispose();
+                file?.Dispose();
+                handle.Dispose();
+                throw;
+            }
+        }
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
+            File.Dispose();
+            _target.Dispose();
+            _handle.Dispose();
+        }
+
+        private int _disposed;
     }
 
     /// <summary>Creates a session that writes to <paramref name="output"/> (caller keeps ownership; no splitting).</summary>
@@ -385,13 +485,16 @@ public sealed class PstExportSession : IDisposable
     /// from zero whenever the export rolls over into a new part, so it does not say how much has been
     /// exported in all; <see cref="TotalBytesWritten"/> does.
     /// </summary>
-    public long Position => _output.Position;
+    public long Position => OutputPosition;
+
+    // How far the current part reaches: the end of what is written to it, or of the file changed in place.
+    private long OutputPosition => _inPlace != null ? _inPlace.Updater.FileEnd : _output!.Position;
 
     /// <summary>
     /// Bytes written to all parts so far, the finished ones and the current one (lags
     /// queued-but-unwritten items). Use this to stop adding content at a size.
     /// </summary>
-    public long TotalBytesWritten => Interlocked.Read(ref _bytesInFinishedParts) + (_currentPartCounted ? 0 : _output.Position);
+    public long TotalBytesWritten => Interlocked.Read(ref _bytesInFinishedParts) + (_currentPartCounted ? 0 : OutputPosition);
 
     // ----- sync producers (block on backpressure) -----
 
@@ -547,7 +650,7 @@ public sealed class PstExportSession : IDisposable
                 }
 
                 // A full part is sealed only when another item comes, so the last part is never left empty.
-                if (work.Item != null && _canRoll && _itemsInCurrentPart > 0 && _output.Position >= _rollThreshold)
+                if (work.Item != null && _canRoll && _itemsInCurrentPart > 0 && OutputPosition >= _rollThreshold)
                     RollToNextPart();
 
                 var folder = _store.GetOrCreateFolder(work.FolderPath, work.ContainerClass);
@@ -575,7 +678,7 @@ public sealed class PstExportSession : IDisposable
                     _itemsWritten++;
                     _itemsInCurrentPart++;
                     if (_progress != null && _itemsWritten % _progressInterval == 0)
-                        _progress.Report(new ExportProgress(_itemsWritten, _output.Position, _partIndex, false));
+                        _progress.Report(new ExportProgress(_itemsWritten, OutputPosition, _partIndex, false));
                 }
             }
         }
@@ -602,7 +705,7 @@ public sealed class PstExportSession : IDisposable
         var header = _store.Complete();
         // Counted as finished from here on, so the total never includes the part twice.
         _currentPartCounted = true;
-        Interlocked.Add(ref _bytesInFinishedParts, _output.Position);
+        Interlocked.Add(ref _bytesInFinishedParts, OutputPosition);
         CloseCurrentOutput();
         string rawPath = _partName(_partIndex);
         string name = rawPath;
@@ -621,7 +724,42 @@ public sealed class PstExportSession : IDisposable
 
     private void CloseCurrentOutput()
     {
-        if (_ownsOutputs) { _output.FlushToDisk(); _output.Dispose(); }
+        if (_inPlace != null) { _inPlace.Dispose(); return; } // committed: the change is on the disk
+        if (_ownsOutputs) { _output!.FlushToDisk(); _output.Dispose(); }
+    }
+
+    // Lets go of the current part without finishing it: a new file stays as far as it was written, a change in place
+    // is given up and the file stays what it was.
+    private void Release()
+    {
+        if (Interlocked.Exchange(ref _released, 1) == 1) return;
+        _store.Dispose();
+        if (_inPlace != null)
+        {
+            _inPlace.Updater.Abort();
+            _inPlace.Dispose();
+        }
+        else if (_ownsOutputs)
+        {
+            _output?.Dispose();
+        }
+    }
+
+    // Finishes the last part; when that fails, or the writer failed before, lets go of it.
+    private void FinalizeLastPart()
+    {
+        try
+        {
+            ThrowIfFaulted();
+            FinalizeCurrentPart();
+            Interlocked.Exchange(ref _released, 1);
+        }
+        catch
+        {
+            Release();
+            throw;
+        }
+        _progress?.Report(new ExportProgress(_itemsWritten, OutputPosition, _partIndex, true));
     }
 
     private void OpenNextPart()
@@ -652,10 +790,7 @@ public sealed class PstExportSession : IDisposable
 
         _queue.Close();
         _consumerDone.Task.GetAwaiter().GetResult();   // drain (the consumer captures faults; it never throws here)
-        ThrowIfFaulted();
-
-        FinalizeCurrentPart();
-        _progress?.Report(new ExportProgress(_itemsWritten, _output.Position, _partIndex, true));
+        FinalizeLastPart();
         if (_compressionTasks.Count > 0) Task.WaitAll(_compressionTasks.ToArray());
         DeleteRolesFile();
         return new PstExportResult(_parts, Failures);
@@ -673,14 +808,14 @@ public sealed class PstExportSession : IDisposable
 
         _queue.Close();
         await _consumerDone.Task.ConfigureAwait(false);   // drain
-        ThrowIfFaulted();
-        cancellationToken.ThrowIfCancellationRequested();
-
-        await Task.Run(() =>
+        if (_fault != null || cancellationToken.IsCancellationRequested)
         {
-            FinalizeCurrentPart();
-            _progress?.Report(new ExportProgress(_itemsWritten, _output.Position, _partIndex, true));
-        }, cancellationToken).ConfigureAwait(false);
+            Release();
+            ThrowIfFaulted();
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+
+        await Task.Run(FinalizeLastPart, CancellationToken.None).ConfigureAwait(false);
         if (_compressionTasks.Count > 0) await Task.WhenAll(_compressionTasks).ConfigureAwait(false);
         DeleteRolesFile();
         return new PstExportResult(_parts, Failures);
@@ -691,11 +826,11 @@ public sealed class PstExportSession : IDisposable
     {
         if (Interlocked.CompareExchange(ref _completed, 1, 0) == 0)
         {
-            // Abandoned without Complete(): stop the consumer without finalizing the (partial) file.
+            // Abandoned without Complete(): stop the consumer without finalizing the (partial) file. A file changed
+            // in place stays what it was.
             _queue.Close();
             _consumerDone.Task.GetAwaiter().GetResult();   // the consumer captures faults; it never throws here
-            _store.Dispose();
-            if (_ownsOutputs) _output.Dispose();
+            Release();
         }
     }
 

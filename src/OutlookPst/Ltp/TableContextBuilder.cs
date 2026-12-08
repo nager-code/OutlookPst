@@ -60,6 +60,18 @@ public sealed class TableContextBuilder
         return false;
     }
 
+    /// <summary>The number of columns, the two required ones included.</summary>
+    internal int ColumnCount => _columns.Count;
+
+    /// <summary>The property tags of the columns, the two required ones included.</summary>
+    internal IEnumerable<PropertyTag> ColumnTags
+    {
+        get
+        {
+            foreach (var column in _columns) yield return new PropertyTag(column.Tag);
+        }
+    }
+
     /// <summary>Builds a property tag from a property id and type.</summary>
     public static uint Tag(ushort propId, PropertyType type) => ((uint)propId << 16) | (ushort)type;
 

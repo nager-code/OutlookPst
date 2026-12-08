@@ -86,7 +86,9 @@ public sealed partial class StoreWriter : IDisposable
 
     private readonly FolderItem _ipmSubtree = new FolderItem { Name = "Top of Personal Folders" };
 
-    private NdbWriter _ndb = null!;
+    // Where the store goes: a new file (_writer), or the file changed in place (_updater, in StoreWriter.Copy.cs).
+    private NdbOutput _ndb = null!;
+    private NdbWriter? _writer;
     private NamedPropertyRegistry _named = null!;
     private byte[] _storeUid = null!;
     private FolderState _topState = null!, _deletedState = null!, _finderState = null!, _searchRoot = null!;
@@ -132,7 +134,7 @@ public sealed partial class StoreWriter : IDisposable
     {
         if (_begun) throw new InvalidOperationException("This StoreWriter has already begun.");
         _begun = true;
-        _ndb = new NdbWriter(output);
+        _ndb = _writer = new NdbWriter(output);
         _named = new NamedPropertyRegistry();
         _storeUid = Guid.NewGuid().ToByteArray();
         _nextFolderIdx = 0x401;
@@ -346,7 +348,9 @@ public sealed partial class StoreWriter : IDisposable
         if (_copy != null)
         {
             CompleteCopy();
-            return _ndb.Finalize();
+            if (_updater == null) return _writer!.Finalize();
+            _updater.DeleteUntouched(_copyNodes);
+            return _updater.Commit();
         }
         ResolveDeletedItems();
         foreach (var folder in _allFolders) BuildFolderObject(folder);
@@ -354,7 +358,7 @@ public sealed partial class StoreWriter : IDisposable
         BuildStorePc();
         BuildStoreSkeleton();
         BuildNameToIdMap();
-        return _ndb.Finalize();
+        return _writer!.Finalize();
     }
 
     private FolderState NewFolder(string name, Nid nid, Nid parentNid, string? containerClass)

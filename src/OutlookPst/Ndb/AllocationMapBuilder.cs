@@ -50,6 +50,26 @@ public static class AllocationMapBuilder
     }
 
     /// <summary>
+    /// Builds one AMap page at <paramref name="amapIb"/> from its 496 map bytes, as a file changed in place has
+    /// them: one bit per 64-byte unit, the first unit in the most significant bit of the first byte.
+    /// </summary>
+    internal static byte[] BuildAMapPage(ulong amapIb, ReadOnlySpan<byte> map)
+    {
+        if (map.Length != PstConstants.AMapDataBytes)
+            throw new ArgumentException("An allocation map has 496 bytes.", nameof(map));
+        var buffer = new byte[PstConstants.PageSize];
+        map.CopyTo(buffer);
+        uint crc = Crc.Compute(buffer.AsSpan(0, NdbFormat.PageTrailerOffset));
+        var w = new SpanWriter(buffer.AsSpan(NdbFormat.PageTrailerOffset));
+        w.WriteByte((byte)PageType.AMap);
+        w.WriteByte((byte)PageType.AMap);
+        w.WriteUInt16(0);
+        w.WriteUInt32(crc);
+        w.WriteUInt64(amapIb);
+        return buffer;
+    }
+
+    /// <summary>
     /// Builds one PMap (Page Map) page at <paramref name="pmapIb"/>. MS-PST 2.2.2.7.3. The PMap is
     /// deprecated (the Density List supersedes it) but every PMap page MUST still be present at its
     /// fixed interval with a valid PAGETRAILER, or clients reject the file. Each bit maps a 512-byte
@@ -75,17 +95,15 @@ public static class AllocationMapBuilder
     /// Builds one FMap (Free Map) page at <paramref name="fmapIb"/>. MS-PST 2.2.2.7.4. Like the PMap the
     /// FMap is deprecated but every FMap page MUST be present at its fixed interval (first at 0x1F04800,
     /// then every 496 AMaps) with a valid PAGETRAILER (ptype 0x82, wSig 0, bid == ib) or clients reject
-    /// the file (scanpst: "FMap page @…: PTYPE mismatch (expected 82)"). Each of the 496 map bytes would
-    /// hold the largest free run in one AMap; the value is advisory and never validated by scanpst, so we
-    /// write 0x00 (no free run → an allocating client extends the file rather than reusing space, always
-    /// safe for an append-only writer). Only the trailer's ptype/bid/CRC/sig are checked.
+    /// the file (scanpst: "FMap page @…: PTYPE mismatch (expected 82)"). Each of the 496 map bytes holds
+    /// the longest run of free 64-byte units in one AMap, capped at 255, as Outlook writes them.
     /// </summary>
     public static byte[] BuildFMapPage(ulong fmapIb, byte[]? mapBytes)
     {
         var buffer = new byte[PstConstants.PageSize];
-        // Each of the 496 map bytes = min(free 64-byte slots, 255) of the AMap it covers (this FMap's
-        // AMap onward). scanpst validates these against the actual AMap free counts ("AMap page @X has
-        // csFree of <fmapByte>, but should have <actual>"); zeros here are only correct for full AMaps.
+        // Each of the 496 map bytes = min(longest free run, 255) of the AMap it covers (this FMap's AMap
+        // onward). scanpst validates these against the AMaps ("AMap page @X has csFree of <fmapByte>, but
+        // should have <actual>"); zeros here are only correct for full AMaps.
         if (mapBytes != null)
             Array.Copy(mapBytes, 0, buffer, 0, Math.Min(mapBytes.Length, NdbFormat.PageTrailerOffset));
 

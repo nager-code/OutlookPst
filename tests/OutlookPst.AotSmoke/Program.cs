@@ -103,6 +103,37 @@ try
         File.Delete(copy);
     }
 
+    // The file changed in place: the mail marked as read and moved, a folder renamed, a mail added.
+    {
+        var options = new PstUpdateOptions();
+        using (var pst = PstFile.Open(path))
+        {
+            var mail = Assert(pst.Store.GetSpecialFolder(SpecialFolder.Inbox)?.EnumerateMessages().SingleOrDefault(), "no mail to change");
+            var calendar = Assert(pst.Store.IpmSubtree?.GetFolders().SingleOrDefault(f => f.Name == "Calendar"), "no calendar");
+            var contacts = Assert(pst.Store.IpmSubtree?.GetFolders().SingleOrDefault(f => f.Name == "Contacts"), "no contacts");
+            options.MarkAsRead(mail.Nid, read: false);
+            options.SetProperty(mail.Nid, Property.Unicode(PropertyTags.Subject, "Changed in place"));
+            options.Move(mail.Nid, contacts.Nid);
+            options.RenameFolder(calendar.Nid, "Kalender");
+        }
+        using (var session = PstExportSession.Update(path, options))
+        {
+            session.AddMessage("Inbox", new MessageItem { Subject = "Added in place", Body = "in place" });
+            if (session.Complete().Failures.Count > 0) return Fail("the mail added in place failed");
+        }
+        using var updated = PstFile.Open(path);
+        var top = Assert(updated.Store.IpmSubtree, "the changed file has no folders");
+        var moved = top.GetFolders().Single(f => f.Name == "Contacts").EnumerateMessages().Select(m => m.Subject).Order().ToList();
+        if (!moved.SequenceEqual(["Bob", "Changed in place"]))
+            return Fail("the mail changed in place is not where it should be: " + string.Join(", ", moved));
+        if (top.GetFolders().Single(f => f.Name == "Contacts").UnreadCount != 1)
+            return Fail("the folder the mail moved to does not count it as unread");
+        if (top.GetFolders().All(f => f.Name != "Kalender"))
+            return Fail("the folder renamed in place keeps its old name");
+        if (updated.Store.GetSpecialFolder(SpecialFolder.Inbox)?.EnumerateMessages().Single().Subject != "Added in place")
+            return Fail("the mail added in place is not in the Inbox");
+    }
+
     // Compressed RTF (an uncompressed one, MS-OXRTFCP 2.1.3.1) with HTML in it, in a code page from the provider.
     var rtf = Encoding.ASCII.GetBytes(@"{\rtf1\ansi\ansicpg1251\fromhtml1 {\*\htmltag <p>}\'cf\'f0\'e8\'e2\'e5\'f2{\*\htmltag </p>}}");
     var compressed = new byte[16 + rtf.Length];

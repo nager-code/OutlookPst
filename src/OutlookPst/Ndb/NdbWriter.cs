@@ -11,7 +11,7 @@ namespace OutlookPst.Ndb;
 /// their fixed cadence (placeholder first, patched once the region's extent is known). <see cref="Finalize"/>
 /// packs and streams the NBT/BBT pages, patches the final AMap, and writes the header. Append-only.
 /// </summary>
-public sealed class NdbWriter
+public sealed class NdbWriter : NdbOutput
 {
     private const ulong FirstBlockBidRaw = 4; // advances by 4
     private const ulong FirstPageBid = 4;     // page counter advances by 1
@@ -80,10 +80,8 @@ public sealed class NdbWriter
             _output.Append(AllocationMapBuilder.BuildFPMapPage((ulong)_output.Position));
     }
 
-    /// <summary>
-    /// The state of the writer at one moment: enough to return to it (see <see cref="RollbackTo"/>).
-    /// </summary>
-    public readonly struct Mark
+    // The state of the writer at one moment: enough to return to it (see RollbackTo).
+    private sealed class Mark
     {
         internal readonly long Position, RegionStart, CurAMapOffset, CbAMapFree, LastAMapIb;
         internal readonly int BlockCount, NodeCount, RegionIndex, FMapCount, FreeSlotCount;
@@ -98,17 +96,18 @@ public sealed class NdbWriter
         }
     }
 
-    /// <summary>Records the current state, to return to if what is written next has to be undone.</summary>
-    public Mark CreateMark() => new Mark(_output.Position, _regionStart, _curAMapOffset, _cbAMapFree, _lastAMapIb,
-        _bbtEntries.Count, _nodes.Count, _regionIndex, _fmaps.Count, _regionFreeSlots.Count, _nextBlockBidRaw);
+    /// <inheritdoc/>
+    public override NdbMark CreateMark() => new NdbMark(new Mark(_output.Position, _regionStart, _curAMapOffset, _cbAMapFree, _lastAMapIb,
+        _bbtEntries.Count, _nodes.Count, _regionIndex, _fmaps.Count, _regionFreeSlots.Count, _nextBlockBidRaw));
 
     /// <summary>
-    /// Undoes everything written since <paramref name="mark"/>: the blocks and nodes are forgotten and
+    /// Undoes everything written since <paramref name="marked"/>: the blocks and nodes are forgotten and
     /// the output is cut back, so an item that failed halfway leaves nothing behind. A map page of a
     /// region that was closed in between is written again when that region closes the next time.
     /// </summary>
-    public void RollbackTo(Mark mark)
+    public override void RollbackTo(NdbMark marked)
     {
+        if (marked.State is not Mark mark) throw new ArgumentException("The mark is not one of this writer.", nameof(marked));
         if (_finalized) throw new InvalidOperationException("Cannot roll back a finalized file.");
         _bbtEntries.RemoveRange(mark.BlockCount, _bbtEntries.Count - mark.BlockCount);
         _nodes.RemoveRange(mark.NodeCount, _nodes.Count - mark.NodeCount);
@@ -124,7 +123,10 @@ public sealed class NdbWriter
     }
 
     /// <summary>Streams a block (assigning its BID) and returns the BID.</summary>
-    public Bid AddBlock(byte[] data, bool isInternal = false, ushort refCount = NdbFormat.DefaultRefCount)
+    public override Bid AddBlock(byte[] data, bool isInternal = false) => AddBlock(data, isInternal, NdbFormat.DefaultRefCount);
+
+    /// <summary>Streams a block with a reference count of its own (assigning its BID) and returns the BID.</summary>
+    public Bid AddBlock(byte[] data, bool isInternal, ushort refCount)
     {
         Bid bid = AllocateBlockBid(isInternal);
         var block = new Block(bid, data, refCount);
@@ -135,7 +137,7 @@ public sealed class NdbWriter
     }
 
     /// <summary>Records an NBT node and tracks the per-type max nidIndex for the header rgnid counters.</summary>
-    public void AddNode(Nid nid, Bid bidData, Bid bidSub, Nid nidParent)
+    public override void AddNode(Nid nid, Bid bidData, Bid bidSub, Nid nidParent)
     {
         _nodes.Add(new NbtLeafEntry(nid, bidData, bidSub, nidParent));
         uint type = (uint)nid.Type;
@@ -235,7 +237,8 @@ public sealed class NdbWriter
         _output.PatchAt(offset, AllocationMapBuilder.BuildAMapPage((ulong)offset, allocatedEnd));
         long free = AllocationMapBuilder.FreeBytes((ulong)offset, allocatedEnd);
         _cbAMapFree += free;
-        // Record this region's free-slot count (capped to a byte) for the covering FMap page.
+        // Record this region's longest free run (capped to a byte) for the covering FMap page: everything up to the
+        // allocated end is marked as used, so the free units are one run at the end of the region.
         _regionFreeSlots.Add((int)Math.Min(free / PstConstants.BlockAlignment, 255));
     }
 
