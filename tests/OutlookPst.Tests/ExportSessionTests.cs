@@ -181,6 +181,40 @@ public sealed class ExportSessionTests : IDisposable
     }
 
     [Fact]
+    public void An_export_that_is_not_completed_leaves_no_file_behind()
+    {
+        // given up
+        var abandoned = _dir.File("abandoned.pst");
+        using (var session = Pst.Create(abandoned))
+            session.AddMessage("Inbox", StoreWriterTests.Mail("Never finished", read: true), "IPF.Note");
+        Assert.False(File.Exists(abandoned));
+
+        // stopped by an item, when told to stop on the first
+        var failed = _dir.File("failed.pst");
+        using (var session = Pst.Create(failed))
+        {
+            session.StopOnItemError = true;
+            var broken = StoreWriterTests.Mail("Broken", read: true);
+            broken.Attachments.Add(AttachmentItem.FromStream("gone.bin", () => throw new IOException("The source is gone."), 10));
+            session.AddMessage("Inbox", broken, "IPF.Note");
+            Assert.ThrowsAny<Exception>(() => session.Complete());
+        }
+        Assert.False(File.Exists(failed));
+
+        // The parts finished before stay: only the one being written is removed.
+        var parts = _dir.File("parts.pst");
+        PstPart? first;
+        using (var session = PstExportSession.CreateResumable(parts))
+        {
+            session.AddMessage("Inbox", StoreWriterTests.Mail("Kept", read: true), "IPF.Note");
+            first = session.Checkpoint();
+            session.AddMessage("Inbox", StoreWriterTests.Mail("Lost", read: true), "IPF.Note");
+        }
+        Assert.Equal(["Kept"], XstSnapshot.Read(first!.Name).SubjectsIn("Inbox"));
+        Assert.Equal([Path.GetFileName(first.Name)], Directory.GetFiles(_dir.Path, "parts*").Select(Path.GetFileName));
+    }
+
+    [Fact]
     public void Nothing_can_be_added_after_completing()
     {
         using var session = Pst.Create(_dir.File("completed.pst"));

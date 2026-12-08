@@ -84,6 +84,11 @@ public sealed class PstExportResult
 /// checkpoint. After a restart, <see cref="Resume"/> reopens the set and continues at the next part,
 /// leaving finished parts intact — your producer replays the items it added since its last checkpoint.</para>
 ///
+/// <para><b>An export that is not completed.</b> A PST is whole only once <see cref="Complete"/> has written its
+/// header. When the session is disposed without it, or completing fails or is cancelled, the file of the part
+/// that was being written is removed again: it would look like a PST and be none. Parts finished before stay,
+/// and so does a stream the caller gave.</para>
+///
 /// <para><b>Compression.</b> Pass <c>compress: true</c> to any file-backed factory and each part is
 /// zipped into a sibling <c>.pst.zip</c> the moment it closes, on a background task — the writer moves
 /// straight on to the next part without waiting. The raw <c>.pst</c> is deleted only once its archive
@@ -728,8 +733,8 @@ public sealed class PstExportSession : IDisposable
         if (_ownsOutputs) { _output!.FlushToDisk(); _output.Dispose(); }
     }
 
-    // Lets go of the current part without finishing it: a new file stays as far as it was written, a change in place
-    // is given up and the file stays what it was.
+    // Lets go of the current part without finishing it: a new file is removed again, a change in place is given up
+    // and the file stays what it was.
     private void Release()
     {
         if (Interlocked.Exchange(ref _released, 1) == 1) return;
@@ -742,6 +747,21 @@ public sealed class PstExportSession : IDisposable
         else if (_ownsOutputs)
         {
             _output?.Dispose();
+            // A part whose store was not completed has no header and no B-trees: it is no PST, only a file that
+            // looks like one. One whose store was completed is whole even if closing it failed, and stays.
+            if (!_currentPartCounted) DeleteUnfinished(_partName(_partIndex));
+        }
+    }
+
+    private static void DeleteUnfinished(string path)
+    {
+        try
+        {
+            File.Delete(path);
+        }
+        catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+        {
+            // It cannot be removed; what stopped the export is what the caller has to hear about.
         }
     }
 
@@ -774,7 +794,11 @@ public sealed class PstExportSession : IDisposable
         catch
         {
             store.Dispose();
-            if (_ownsOutputs) output.Dispose();
+            if (_ownsOutputs)
+            {
+                output.Dispose();
+                DeleteUnfinished(_partName(_partIndex + 1));
+            }
             throw;
         }
 
@@ -844,13 +868,16 @@ public sealed class PstExportSession : IDisposable
         return new PstExportResult(_parts, Failures);
     }
 
-    /// <inheritdoc/>
+    /// <summary>
+    /// Closes the session. Without <see cref="Complete"/> before, the export is given up: the file of the part
+    /// that was being written is removed, and a file changed in place stays what it was.
+    /// </summary>
     public void Dispose()
     {
         if (Interlocked.CompareExchange(ref _completed, 1, 0) == 0)
         {
-            // Abandoned without Complete(): stop the consumer without finalizing the (partial) file. A file changed
-            // in place stays what it was.
+            // Abandoned without Complete(): stop the consumer without finalizing the part. What was written of it
+            // is no PST and is removed; a file changed in place stays what it was.
             _queue.Close();
             _consumerDone.Task.GetAwaiter().GetResult();   // the consumer captures faults; it never throws here
             Release();
