@@ -459,7 +459,44 @@ public sealed class CopyTests : IDisposable
         Assert.Empty(StoreConsistency.Problems(result));
     }
 
+    [Fact]
+    public void A_copy_reports_how_far_it_is_and_can_be_cancelled()
+    {
+        var path = _dir.File("large.pst");
+        SampleStores.WriteLarge(path);
+        var reports = new List<PstCopyProgress>();
+        using (var source = PstFile.Open(path))
+        {
+            var options = new PstCopyOptions { Progress = new Recorder<PstCopyProgress>(reports.Add) };
+            using var session = PstExportSession.CreateCopy(source, _dir.File("large-copy.pst"), options);
+            session.Complete();
+        }
+        Assert.True(reports.Count > 2);
+        Assert.All(reports, r => Assert.Equal(reports[^1].NodeCount, r.NodeCount));
+        Assert.Equal(reports[^1].NodeCount, reports[^1].NodesCopied);
+        Assert.Equal(reports.Select(r => r.NodesCopied).Order(), reports.Select(r => r.NodesCopied));
+
+        // Cancelled half way: nothing is left of the copy.
+        var target = _dir.File("cancelled.pst");
+        using var cancel = new CancellationTokenSource();
+        using (var source = PstFile.Open(path))
+        {
+            var options = new PstCopyOptions
+            {
+                CancellationToken = cancel.Token,
+                Progress = new Recorder<PstCopyProgress>(r => { if (r.NodesCopied * 2 >= r.NodeCount) cancel.Cancel(); }),
+            };
+            Assert.ThrowsAny<OperationCanceledException>(() => PstExportSession.CreateCopy(source, target, options));
+        }
+        Assert.False(File.Exists(target));
+    }
+
     // ----- helpers -----
+
+    private sealed class Recorder<T>(Action<T> report) : IProgress<T>
+    {
+        public void Report(T value) => report(value);
+    }
 
     private string Mixed()
     {

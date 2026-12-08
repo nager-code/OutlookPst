@@ -118,6 +118,9 @@ export. This is how MailViewer removes duplicates and MailExporter adds new mail
   moves to another folder, the store's properties, the root folder, the Inbox and the receive folder table are
   written anew. Folders left out are taken off the search activity list (node 0x201) and the search domain
   (node 0x261).
+* **Most of the work is done before `CreateCopy` returns**: the messages and the other nodes that do not belong to
+  a folder are copied there, and reported through `PstCopyOptions.Progress`. `PstCopyOptions.CancellationToken`
+  stops the copy there and while the folders are written; the file is then removed.
 * **What cannot be copied is refused before anything is written**: ANSI files, whose blocks can be larger than
   those of a Unicode file, files with 4 KB pages, OST files, and a source that cannot be read to the end. The folders
   Outlook needs (root, top of the folders, search root, the folders with a role and those above them) cannot be

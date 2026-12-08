@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using OutlookPst.Foundation;
 using OutlookPst.Ltp;
 using OutlookPst.Ndb;
@@ -21,7 +22,22 @@ public sealed class PstCopyOptions
 
     /// <summary>The display name of the copy; null keeps the name of the file copied.</summary>
     public string? StoreDisplayName { get; set; }
+
+    /// <summary>
+    /// Reported now and then while the nodes of the file are copied, which is most of the work and happens before
+    /// <see cref="PstExportSession.CreateCopy"/> returns.
+    /// </summary>
+    public IProgress<PstCopyProgress>? Progress { get; set; }
+
+    /// <summary>
+    /// Stops the copy while its nodes are copied, and while the folders are written at the end. The copy then
+    /// throws <see cref="OperationCanceledException"/>; <see cref="PstExportSession.CreateCopy"/> removes the file.
+    /// </summary>
+    public CancellationToken CancellationToken { get; set; }
 }
+
+/// <summary>How far a copy is: the nodes of the file copied so far, and in all.</summary>
+public readonly record struct PstCopyProgress(int NodesCopied, int NodeCount);
 
 // What the file being copied holds of a folder.
 internal sealed class CopiedFolder
@@ -56,6 +72,7 @@ public sealed partial class StoreWriter
     private static readonly Nid SearchRootNid = new Nid(0x2223);
     private const ushort ReceiveFolderColumn = 0x6605;
     private const ushort ReceiveClassColumn = 0x001A;
+    private const int ProgressNodes = 256;
 
     // The roles the root folder and the Inbox name (MS-OXOSFLD 2.2.3), and those the store itself names.
     private static readonly (ushort Id, SpecialFolder Kind)[] IpmEntryIds =
@@ -78,6 +95,7 @@ public sealed partial class StoreWriter
     private PstFile? _copy;
     private NodeCopier _copier = null!;
     private string _copyDisplayName = string.Empty;
+    private CancellationToken _copyCancel;
     // The nodes of the store as a whole that are written at the end: copied, or written anew when they change.
     private readonly Dictionary<uint, NodeEntry> _copyStoreNodes = new Dictionary<uint, NodeEntry>();
     // The roles as the copied file gives them.
@@ -194,8 +212,16 @@ public sealed partial class StoreWriter
 
         // The messages and the nodes of the store are copied now; the folders, the store and its name-to-ID map at
         // Complete, written anew if they change.
+        _copyCancel = options.CancellationToken;
+        var progress = options.Progress;
+        int done = 0;
         foreach (var entry in nodes)
         {
+            if (++done % ProgressNodes == 0)
+            {
+                _copyCancel.ThrowIfCancellationRequested();
+                progress?.Report(new PstCopyProgress(done, nodes.Count));
+            }
             if (entry.Nid.Type is NidType.NormalFolder or NidType.SearchFolder || OwnerOf(entry.Nid, folders) != null)
                 continue;
             if (dropped.Contains(entry.Nid.Value))
@@ -208,6 +234,8 @@ public sealed partial class StoreWriter
             }
             _copier.CopyNode(entry);
         }
+        _copyCancel.ThrowIfCancellationRequested();
+        progress?.Report(new PstCopyProgress(nodes.Count, nodes.Count));
     }
 
     /// <summary>The roles of the copied folders, as paths that <see cref="GetOrCreateFolder"/> takes.</summary>
@@ -441,6 +469,7 @@ public sealed partial class StoreWriter
 
         foreach (var folder in _allFolders)
         {
+            _copyCancel.ThrowIfCancellationRequested();
             if (folder.Source == null)
             {
                 BuildFolderObject(folder);
