@@ -1,0 +1,321 @@
+using System.Buffers.Binary;
+using OutlookPst.Foundation;
+using OutlookPst.Ltp;
+using OutlookPst.Messaging;
+using OutlookPst.Ndb;
+using OutlookPst.Tests.Support;
+
+namespace OutlookPst.Tests;
+
+/// <summary>
+/// Damaged and prepared files. Whatever the bytes, the reader must end, and it may only report the damage as a
+/// <see cref="PstFormatException"/> or a <see cref="PstValueTooLargeException"/>: no other exception, no endless loop,
+/// no allocation the file asks for without having the bytes.
+/// </summary>
+public sealed class DamagedFileTests : IDisposable
+{
+    private readonly TempDirectory _dir = new();
+
+    public void Dispose() => _dir.Dispose();
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Random_damage_is_reported_and_nothing_else(bool verifyChecksums)
+    {
+        var path = _dir.File("mixed.pst");
+        SampleStores.WriteMixed(path);
+        await RandomDamage(await File.ReadAllBytesAsync(path, TestContext.Current.CancellationToken), verifyChecksums, runs: 300);
+    }
+
+    [Fact]
+    public async Task Random_damage_to_an_Outlook_file_is_reported_and_nothing_else()
+    {
+        var bytes = await File.ReadAllBytesAsync(await TestFiles.DistributionList(), TestContext.Current.CancellationToken);
+        await RandomDamage(bytes, verifyChecksums: false, runs: 200);
+    }
+
+    [Fact]
+    public async Task Random_damage_to_an_OST_with_compressed_blocks_is_reported_and_nothing_else()
+    {
+        var bytes = await File.ReadAllBytesAsync(await TestFiles.Ost2013(), TestContext.Current.CancellationToken);
+        await RandomDamage(bytes, verifyChecksums: false, runs: 40);
+    }
+
+    [Fact]
+    public async Task Random_damage_to_an_ANSI_file_with_cyclic_encoding_is_reported_and_nothing_else()
+    {
+        var original = _dir.File("mixed.pst");
+        SampleStores.WriteMixed(original);
+        var ansi = _dir.File("mixed-ansi.pst");
+        NdbRewriter.Rewrite(original, ansi, PstFormat.Ansi, BlockEncoding.Cyclic);
+        await RandomDamage(await File.ReadAllBytesAsync(ansi, TestContext.Current.CancellationToken), verifyChecksums: false, runs: 200);
+    }
+
+    [Fact]
+    public void A_file_cut_short_is_reported()
+    {
+        var path = _dir.File("mixed.pst");
+        SampleStores.WriteMixed(path);
+        var bytes = File.ReadAllBytes(path);
+
+        foreach (int length in new[] { 0, 1, 100, 563, 564, 4096, bytes.Length / 2, bytes.Length - 1 })
+            ReadToTheEnd(bytes.AsSpan(0, length).ToArray(), verifyChecksums: true, $"cut to {length} bytes");
+    }
+
+    [Fact]
+    public void A_file_that_is_no_PST_is_refused()
+    {
+        var notPst = new byte[4096];
+        "%PDF-1.7"u8.CopyTo(notPst);
+        var ex = Assert.Throws<PstFormatException>(() => PstFile.Open(new MemoryStream(notPst)));
+        Assert.Contains("not a PST", ex.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Throws<PstFormatException>(() => PstFile.Open(new MemoryStream()));
+    }
+
+    [Fact]
+    public void A_damaged_header_is_found_by_its_checksum()
+    {
+        var path = _dir.File("mixed.pst");
+        SampleStores.WriteMixed(path);
+        var bytes = File.ReadAllBytes(path);
+        bytes[300] ^= 0x01; // inside both CRCs, outside every field the reader uses
+
+        Assert.Throws<PstFormatException>(() => PstFile.Open(new MemoryStream(bytes)));
+        using var pst = PstFile.Open(new MemoryStream(bytes), options: new PstReadOptions { VerifyChecksums = false });
+        Assert.NotEmpty(PstWalker.Walk(pst));
+    }
+
+    [Fact]
+    public void A_damaged_block_is_found_by_its_checksum()
+    {
+        var path = _dir.File("mixed.pst");
+        SampleStores.WriteMixed(path);
+        BlockEntry block;
+        using (var pst = PstFile.Open(path))
+            block = pst.Nodes.EnumerateBlocks().First(b => !b.Bid.IsInternal && b.Size > 100);
+        var bytes = File.ReadAllBytes(path);
+        bytes[block.Offset + 50] ^= 0x40;
+
+        using (var pst = PstFile.Open(new MemoryStream(bytes)))
+        {
+            var ex = Assert.Throws<PstFormatException>(() => pst.Nodes.ReadBlock(block.Bid));
+            Assert.Equal(block.Offset, ex.Offset);
+        }
+        using (var pst = PstFile.Open(new MemoryStream(bytes), options: new PstReadOptions { VerifyChecksums = false }))
+            Assert.Equal(block.Size, pst.Nodes.ReadBlock(block.Bid).Length);
+    }
+
+    [Fact]
+    public void A_B_tree_page_that_points_to_itself_is_reported()
+    {
+        var path = _dir.File("large.pst");
+        SampleStores.WriteLarge(path);
+        var bytes = File.ReadAllBytes(path);
+        var root = ReadHeader(bytes).BrefNbt;
+        Assert.True(bytes[root.Ib + 491] > 0, "The node B-tree of the large store has more than one level.");
+
+        // The second entry of the root (key, BID, IB) points to the root itself.
+        var entry = bytes.AsSpan((int)root.Ib + 24);
+        BinaryPrimitives.WriteUInt64LittleEndian(entry[8..], root.Bid.Value);
+        BinaryPrimitives.WriteUInt64LittleEndian(entry[16..], root.Ib);
+        FixPageCrc(bytes, root.Ib);
+
+        using var pst = PstFile.Open(new MemoryStream(bytes));
+        Assert.Throws<PstFormatException>(() => pst.Nodes.EnumerateNodes().Count());
+        // A search does not remember the pages it read: the level of the page tells it went in a circle.
+        ulong key = BinaryPrimitives.ReadUInt64LittleEndian(entry);
+        var ex = Assert.Throws<PstFormatException>(() => pst.Nodes.TryFindNode(new Nid((uint)key), out _));
+        Assert.Contains("level", ex.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void A_B_tree_page_reached_twice_is_reported()
+    {
+        var path = _dir.File("large.pst");
+        SampleStores.WriteLarge(path);
+        var bytes = File.ReadAllBytes(path);
+        var root = ReadHeader(bytes).BrefNbt;
+        int count = bytes[root.Ib + 488];
+        Assert.True(count >= 2);
+
+        // The last entry of the root points to the page of the first: same level, but that page is read twice.
+        var first = bytes.AsSpan((int)root.Ib, 24);
+        var last = bytes.AsSpan((int)root.Ib + (count - 1) * 24, 24);
+        first[8..].CopyTo(last[8..]);
+        FixPageCrc(bytes, root.Ib);
+
+        using var pst = PstFile.Open(new MemoryStream(bytes));
+        Assert.Throws<PstFormatException>(() => pst.Nodes.EnumerateNodes().Count());
+    }
+
+    [Fact]
+    public void A_page_with_another_ID_than_its_reference_is_reported()
+    {
+        var path = _dir.File("large.pst");
+        SampleStores.WriteLarge(path);
+        var bytes = File.ReadAllBytes(path);
+        var root = ReadHeader(bytes).BrefBbt;
+        BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan((int)root.Ib + 504), root.Bid.Value + 4);
+
+        using var pst = PstFile.Open(new MemoryStream(bytes), options: new PstReadOptions { VerifyChecksums = false });
+        Assert.Throws<PstFormatException>(() => pst.Nodes.EnumerateBlocks().Count());
+    }
+
+    [Fact]
+    public void A_data_tree_that_claims_more_bytes_than_its_blocks_hold_is_reported()
+    {
+        var path = _dir.File("large.pst");
+        SampleStores.WriteLarge(path);
+        BlockEntry xxblock;
+        using (var pst = PstFile.Open(path))
+        {
+            var attachment = Assert.Single(ReaderRoundTripTests.Attachments(ReaderRoundTripTests.FindMessage(pst, "Big", "Large attachment")));
+            var value = attachment.Get(PropertyTags.AttachDataBinary);
+            Assert.True(value.IsInSubnode);
+            Assert.True(pst.Nodes.TryFindBlock(attachment.Node.GetSubnode(value.SubnodeNid).DataBid, out xxblock));
+        }
+
+        var bytes = File.ReadAllBytes(path);
+        Assert.Equal(2, bytes[xxblock.Offset + 1]); // an XXBLOCK: btype, cLevel, cEnt, lcbTotal, then BIDs
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan((int)xxblock.Offset + 4), uint.MaxValue);
+        FixBlockCrc(bytes, xxblock);
+
+        using (var pst = PstFile.Open(new MemoryStream(bytes)))
+        {
+            var ex = Assert.ThrowsAny<IOException>(() => pst.Nodes.ReadData(xxblock.Bid));
+            Assert.True(PstWalker.IsReportedDamage(ex), ex.ToString());
+        }
+    }
+
+    [Fact]
+    public void A_subnode_index_that_points_to_itself_is_reported()
+    {
+        var path = _dir.File("large.pst");
+        SampleStores.WriteLarge(path);
+        BlockEntry siblock;
+        using (var pst = PstFile.Open(path))
+            Assert.True(pst.Nodes.TryFindBlock(ReaderRoundTripTests.FindMessage(pst, "Big", "Many attachments").SubnodeBid, out siblock));
+
+        var bytes = File.ReadAllBytes(path);
+        Assert.Equal(1, bytes[siblock.Offset + 1]); // an SIBLOCK: header of 8 bytes, then entries of NID and BID
+        BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan((int)siblock.Offset + 8 + 16 + 8), siblock.Bid.Value);
+        FixBlockCrc(bytes, siblock);
+
+        using var pst2 = PstFile.Open(new MemoryStream(bytes));
+        var message = ReaderRoundTripTests.FindMessage(pst2, "Big", "Many attachments");
+        Assert.Throws<PstFormatException>(() => message.SubnodeIds.Count);
+    }
+
+    [Fact]
+    public void A_heap_item_outside_its_block_is_reported()
+    {
+        var path = _dir.File("mixed.pst");
+        SampleStores.WriteMixed(path);
+        BlockEntry block;
+        using (var pst = PstFile.Open(path))
+            block = pst.Nodes.TryFindBlock(pst.GetNode(Nid.MessageStore).DataBid, out var e) ? e : throw new InvalidOperationException();
+
+        var bytes = File.ReadAllBytes(path);
+        int ibHnpm = BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan((int)block.Offset));
+        // The end of the first allocation moves far behind the end of the block.
+        BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan((int)block.Offset + ibHnpm + 6), 0xFFF0);
+        FixBlockCrc(bytes, block);
+
+        using var pst2 = PstFile.Open(new MemoryStream(bytes));
+        Assert.Throws<PstFormatException>(() => pst2.ReadPropertyContext(Nid.MessageStore));
+    }
+
+    [Fact]
+    public void A_name_to_ID_map_whose_stream_has_another_type_is_reported()
+    {
+        var path = _dir.File("mixed.pst");
+        SampleStores.WriteMixed(path);
+        BlockEntry block;
+        using (var pst = PstFile.Open(path))
+        {
+            Assert.True(pst.NamedProperties.Count > 0);
+            var node = pst.GetNode(Nid.NameToIdMap);
+            Assert.Equal(1, node.ReadData().BlockCount);
+            block = node.ReadData().GetBlockEntry(0);
+        }
+
+        // The record of the GUID stream in the property context: key 0x0002, type binary (0x0102), becomes an integer.
+        var bytes = File.ReadAllBytes(path);
+        var data = bytes.AsSpan((int)block.Offset, block.Size);
+        ReadOnlySpan<byte> record = [0x02, 0x00, 0x02, 0x01];
+        int at = data.IndexOf(record);
+        Assert.True(at >= 0 && data[(at + 1)..].IndexOf(record) < 0, "The record is found once.");
+        data[at + 2] = 0x03;
+        data[at + 3] = 0x00;
+        FixBlockCrc(bytes, block);
+
+        using var damaged = PstFile.Open(new MemoryStream(bytes));
+        Assert.Throws<PstFormatException>(() => damaged.NamedProperties);
+    }
+
+    /// <summary>
+    /// Damages a file in many ways, one after the other, and reads each to the end. <c>OUTLOOKPST_DAMAGE_FACTOR</c>
+    /// multiplies the number of runs, for a longer search than the test suite makes.
+    /// </summary>
+    private static async Task RandomDamage(byte[] original, bool verifyChecksums, int runs)
+    {
+        int factor = int.TryParse(Environment.GetEnvironmentVariable("OUTLOOKPST_DAMAGE_FACTOR"), out int f) && f > 0 ? f : 1;
+        runs *= factor;
+        var random = new Random(4711);
+        var task = Task.Run(() =>
+        {
+            for (int run = 0; run < runs; run++)
+            {
+                var bytes = (byte[])original.Clone();
+                int changes = 1 + random.Next(8);
+                var where = new List<int>();
+                for (int i = 0; i < changes; i++)
+                {
+                    // Half of the changes go to the first 64 KB, where the header, the B-trees of small files and
+                    // the first blocks are.
+                    int at = random.Next(2) == 0 ? random.Next(Math.Min(bytes.Length, 65536)) : random.Next(bytes.Length);
+                    bytes[at] = random.Next(3) switch { 0 => (byte)random.Next(256), 1 => (byte)(bytes[at] ^ (1 << random.Next(8))), _ => 0xFF };
+                    where.Add(at);
+                }
+                ReadToTheEnd(bytes, verifyChecksums, $"run {run}, bytes changed at {string.Join(", ", where)}");
+            }
+        }, TestContext.Current.CancellationToken);
+
+        var finished = await Task.WhenAny(task, Task.Delay(TimeSpan.FromMinutes(5 * factor), TestContext.Current.CancellationToken));
+        Assert.True(finished == task, "Reading damaged files did not end.");
+        await task;
+    }
+
+    private static void ReadToTheEnd(byte[] bytes, bool verifyChecksums, string what)
+    {
+        try
+        {
+            using var pst = PstFile.Open(new MemoryStream(bytes), options: new PstReadOptions { VerifyChecksums = verifyChecksums, MaxValueLength = 64 * 1024 * 1024 });
+            PstWalker.Walk(pst);
+            _ = pst.NamedProperties.Count;
+            ReaderSnapshot.Read(pst);
+        }
+        catch (Exception ex) when (PstWalker.IsReportedDamage(ex))
+        {
+        }
+        catch (Exception ex)
+        {
+            Assert.Fail($"{what}: {ex}");
+        }
+    }
+
+    private static PstHeader ReadHeader(byte[] bytes) => HeaderReader.Read(bytes.AsSpan(0, HeaderReader.ReadSize), verifyChecksums: true);
+
+    // Unicode page: trailer at 496 (ptype, ptypeRepeat, wSig, dwCRC, bid); the CRC covers the 496 bytes before it.
+    private static void FixPageCrc(byte[] bytes, ulong ib) =>
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan((int)ib + 500), Crc.Compute(bytes.AsSpan((int)ib, 496)));
+
+    // Unicode block: trailer at the end of its span (cb, wSig, dwCRC, bid); the CRC covers the cb bytes of data.
+    private static void FixBlockCrc(byte[] bytes, BlockEntry block)
+    {
+        long trailer = block.Offset + (block.StoredSize + 16 + 63) / 64 * 64 - 16;
+        Assert.Equal(block.StoredSize, BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan((int)trailer)));
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan((int)trailer + 4), Crc.Compute(bytes.AsSpan((int)block.Offset, block.StoredSize)));
+    }
+}
