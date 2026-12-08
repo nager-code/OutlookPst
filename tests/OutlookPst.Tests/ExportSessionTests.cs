@@ -262,6 +262,42 @@ public sealed class ExportSessionTests : IDisposable
     }
 
     [Fact]
+    public async Task Giving_an_export_up_does_not_write_what_is_still_queued()
+    {
+        var path = _dir.File("given-up.pst");
+        using var started = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        int opened = 0;
+        var session = Pst.Create(path);
+
+        // The writer is held at the first item, so the others stay in the queue.
+        var first = StoreWriterTests.Mail("Held", read: true);
+        first.Attachments.Add(AttachmentItem.FromStream("slow.bin", () => { started.Set(); release.Wait(); return new MemoryStream(new byte[10]); }, 10));
+        session.AddMessage("Inbox", first, "IPF.Note");
+        Assert.True(started.Wait(TimeSpan.FromSeconds(30)));
+        for (int i = 0; i < 20; i++)
+        {
+            var queued = StoreWriterTests.Mail("Queued " + i, read: true);
+            queued.Attachments.Add(AttachmentItem.FromStream("file.bin", () => { Interlocked.Increment(ref opened); return new MemoryStream(new byte[10]); }, 10));
+            session.AddMessage("Inbox", queued, "IPF.Note");
+        }
+
+        var disposing = Task.Run(session.Dispose, TestContext.Current.CancellationToken);
+        // Once nothing can be added, the session has taken what was queued.
+        while (true)
+        {
+            try { session.AddMessage("Inbox", StoreWriterTests.Mail("Probe", read: true), "IPF.Note"); }
+            catch (InvalidOperationException) { break; }
+            await Task.Delay(10, TestContext.Current.CancellationToken);
+        }
+        release.Set();
+        await disposing;
+
+        Assert.Equal(0, Volatile.Read(ref opened));
+        Assert.False(File.Exists(path));
+    }
+
+    [Fact]
     public void Nothing_can_be_added_after_completing()
     {
         using var session = Pst.Create(_dir.File("completed.pst"));

@@ -896,16 +896,20 @@ public sealed class PstExportSession : IDisposable
     }
 
     /// <summary>
-    /// Closes the session. Without <see cref="Complete"/> before, the export is given up: the file of the part
-    /// that was being written is removed, and a file changed in place stays what it was.
+    /// Closes the session. Without <see cref="Complete"/> before, the export is given up: the items still
+    /// queued are not written, the file of the part that was being written is removed, and a file changed in
+    /// place stays what it was. This waits only for the item the writer is at.
     /// </summary>
     public void Dispose()
     {
         if (Interlocked.CompareExchange(ref _completed, 1, 0) == 0)
         {
             // Abandoned without Complete(): stop the consumer without finalizing the part. What was written of it
-            // is no PST and is removed; a file changed in place stays what it was.
-            _queue.Close();
+            // is no PST and is removed; a file changed in place stays what it was. So what is still queued is not
+            // written first: the writer finishes the item it is at, and no more.
+            foreach (var pending in _queue.CloseAndDrain())
+                pending.Checkpoint?.TrySetException(
+                    new ObjectDisposedException(nameof(PstExportSession), "The session was disposed before the checkpoint was reached."));
             _consumerDone.Task.GetAwaiter().GetResult();   // the consumer captures faults; it never throws here
             Release();
         }
