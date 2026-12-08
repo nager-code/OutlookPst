@@ -1,4 +1,5 @@
 using System.Text;
+using OutlookPst.Foundation;
 using OutlookPst.Messaging;
 using OutlookPst.Tests.Support;
 
@@ -11,6 +12,51 @@ public sealed class StoreWriterTests : IDisposable
     private readonly TempDirectory _dir = new();
 
     public void Dispose() => _dir.Dispose();
+
+    [Fact]
+    public void Rows_that_cannot_be_moved_to_a_temporary_file_stay_in_memory_and_reach_the_file()
+    {
+        var path = _dir.File("no-spool.pst");
+        using (var file = new FileStream(path, FileMode.Create, FileAccess.ReadWrite))
+        using (var output = new PstOutputStream(file))
+        using (var store = new StoreWriter { MaxRowsInMemory = 3, SpoolDirectory = _dir.File("no-such-directory") })
+        {
+            store.Begin(output);
+            var inbox = store.GetOrCreateFolder("Inbox", "IPF.Note");
+            for (int i = 0; i < 8; i++) store.AddMessage(inbox, Mail($"Mail {i}", read: false));
+
+            // A message that fails after its node is written is not counted either.
+            var undated = Mail("Before any file time", read: false);
+            undated.DeliveryTimeUtc = new DateTime(1500, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+            Assert.ThrowsAny<ArgumentException>(() => store.AddMessage(inbox, undated));
+            Assert.False(store.IsDamaged);
+            store.Complete();
+        }
+
+        using var pst = PstFile.Open(path);
+        var folder = pst.Store.RootFolder.GetFolders().Single(f => f.Name == "Top of Personal Folders").GetFolders().Single(f => f.Name == "Inbox");
+        Assert.Equal(8, folder.ContentCount);
+        Assert.Equal(8, folder.UnreadCount);
+        Assert.Equal(Enumerable.Range(0, 8).Select(i => $"Mail {i}"), folder.EnumerateMessages().Select(m => m.Open().Subject));
+        Assert.Empty(StoreConsistency.Problems(pst));
+    }
+
+    [Fact]
+    public void The_temporary_file_of_the_rows_is_for_its_owner_alone()
+    {
+        if (OperatingSystem.IsWindows()) return; // there the directory for temporary files is the user's own
+
+        var spool = _dir.File("spool");
+        Directory.CreateDirectory(spool);
+        using var file = new FileStream(_dir.File("mode.pst"), FileMode.Create, FileAccess.ReadWrite);
+        using var output = new PstOutputStream(file);
+        using var store = new StoreWriter { MaxRowsInMemory = 1, SpoolDirectory = spool };
+        store.Begin(output);
+        store.AddMessage(store.GetOrCreateFolder("Inbox", "IPF.Note"), Mail("Quarterly results: confidential", read: true));
+
+        var rows = Assert.Single(Directory.GetFiles(spool));
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(rows));
+    }
 
     /// <summary>A message with a message attached, that has a message attached, and so on.</summary>
     internal static MessageItem Nested(int levels)

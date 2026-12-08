@@ -14,10 +14,23 @@ internal sealed class RowSpool : IDisposable
     private readonly FileStream _file;
     private readonly BinaryWriter _writer;
 
-    public RowSpool()
+    /// <param name="directory">Where the file is made; the directory for temporary files when null.</param>
+    public RowSpool(string? directory = null)
     {
-        string path = Path.Combine(Path.GetTempPath(), "outlookpst-rows-" + Guid.NewGuid().ToString("N") + ".tmp");
-        _file = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 1 << 16, FileOptions.DeleteOnClose);
+        string path = Path.Combine(directory ?? Path.GetTempPath(), "outlookpst-rows-" + Guid.NewGuid().ToString("N") + ".tmp");
+        var options = new FileStreamOptions
+        {
+            Mode = FileMode.CreateNew,
+            Access = FileAccess.ReadWrite,
+            Share = FileShare.None,
+            BufferSize = 1 << 16,
+            Options = FileOptions.DeleteOnClose,
+        };
+
+        // The rows name subjects, senders and recipients, and the directory for temporary files is one all users
+        // of the machine share: on Unix the file is for its owner alone. (On Windows that directory is the user's.)
+        if (!OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        _file = new FileStream(path, options);
         _writer = new BinaryWriter(_file, Encoding.UTF8, leaveOpen: true);
     }
 

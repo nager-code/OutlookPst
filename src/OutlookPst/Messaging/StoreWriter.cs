@@ -65,6 +65,10 @@ public sealed partial class StoreWriter : IDisposable
 
     private RowSpool? _rowSpool;
     private int _rowsInMemory;
+    private bool _spoolFailed;
+
+    /// <summary>Where the temporary file of the folder listings is made; the directory for temporary files when null.</summary>
+    internal string? SpoolDirectory { get; set; }
 
     /// <summary>
     /// How many rows of the folder listings are kept in memory before they are moved to a temporary
@@ -255,6 +259,9 @@ public sealed partial class StoreWriter : IDisposable
             }
             throw;
         }
+
+        // Only now, when the message is in the file for good: moving rows out of memory is no part of adding it.
+        if (_rowsInMemory >= Math.Max(1, MaxRowsInMemory) && !_spoolFailed) SpoolRows();
     }
 
     // Sizes are 32-bit in the format, so an item that cannot be described is refused before any of
@@ -301,9 +308,8 @@ public sealed partial class StoreWriter : IDisposable
         var (pcBid, subBid, messageSize) = StageMessage(m, flags, topic);
         _ndb.AddNode(m.Nid, pcBid, subBid, folder.Nid);
 
-        folder.MessageCount++;
-        if ((m.Flags & PropertyTags.MsgFlagRead) == 0) folder.UnreadCount++;
-        folder.Rows.Add(new ContentsRow
+        // The row first: what fails here (a date no file time can hold) must fail before the folder counts it.
+        var row = new ContentsRow
         {
             RowId = m.Nid.Value,
             MessageClass = m.MessageClass,
@@ -320,8 +326,11 @@ public sealed partial class StoreWriter : IDisposable
             SubmitFileTime = m.SubmitTimeUtc.ToFileTimeUtc(),
             LastModFileTime = m.LastModificationTimeUtc.ToFileTimeUtc(),
             Size = messageSize, // must equal the message's PidTagMessageSize (scanpst compares them)
-        });
-        if (++_rowsInMemory >= Math.Max(1, MaxRowsInMemory)) SpoolRows();
+        };
+        folder.MessageCount++;
+        if ((m.Flags & PropertyTags.MsgFlagRead) == 0) folder.UnreadCount++;
+        folder.Rows.Add(row);
+        _rowsInMemory++;
     }
 
     private static int EffectiveFlags(MessageItem m)
@@ -336,16 +345,26 @@ public sealed partial class StoreWriter : IDisposable
     }
 
     // Moves the rows held in memory to the temporary file, folder by folder.
+    // Moves the rows held in memory to the temporary file. Where that cannot be done (no room, no directory for
+    // temporary files) the rows stay where they are, which costs memory and nothing else: a run of rows leaves the
+    // memory only once all of it is in the file.
     private void SpoolRows()
     {
-        _rowSpool ??= new RowSpool();
-        foreach (var folder in _allFolders)
+        try
         {
-            if (folder.Rows.Count == 0) continue;
-            folder.SpooledRows.Add((_rowSpool.Append(folder.Rows), folder.Rows.Count));
-            folder.Rows.Clear();
+            _rowSpool ??= new RowSpool(SpoolDirectory);
+            foreach (var folder in _allFolders)
+            {
+                if (folder.Rows.Count == 0) continue;
+                folder.SpooledRows.Add((_rowSpool.Append(folder.Rows), folder.Rows.Count));
+                folder.Rows.Clear();
+            }
+            _rowsInMemory = 0;
         }
-        _rowsInMemory = 0;
+        catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException)
+        {
+            _spoolFailed = true;
+        }
     }
 
     // The rows of a folder, in the order the messages were added.
