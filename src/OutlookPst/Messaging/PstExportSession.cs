@@ -295,7 +295,9 @@ public sealed class PstExportSession : IDisposable
     /// </summary>
     /// <remarks>
     /// <para>The file is opened for writing here, and others can only read it until the session is completed or
-    /// disposed. Nothing the file uses is written over: what changes goes to space that is free, and
+    /// disposed. Windows holds others to that; on Linux and macOS nothing keeps a second process from changing the
+    /// file at the same time, which ruins it, so make sure there that only one does.
+    /// Nothing the file uses is written over: what changes goes to space that is free, and
     /// <see cref="Complete"/> switches the file over to it by writing its header last. If the process stops before
     /// that, the file is what it was; a session disposed without <see cref="Complete"/> leaves it so as well.</para>
     /// <para>A file changed in place does not roll into further parts: it can grow up to the limit of the format.

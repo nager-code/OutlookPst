@@ -201,6 +201,12 @@ moved folder its row of the old hierarchy table.
   read, so a damaged one is not noticed (a copy reports it). The file never gets shorter: space given up is reused
   by later changes, and a copy compacts the file. The file is opened for writing for the whole session, so Outlook
   cannot have it open at the same time.
+* **One writer at a time is the caller's business on Linux and macOS.** The file is opened so that others may read
+  it and nobody else may write it. Windows enforces that. On Linux and macOS .NET only takes an advisory lock, and
+  for this way of opening a shared one, so a second session on the same file opens it as well, and two changes at
+  once write to the same free space and ruin the file. The library takes no lock of its own: a lock file next to
+  the PST would stay behind after a crash, and locking the file itself against everyone would also keep readers
+  out and keep a change from starting while a reader has the file open.
 
 The tests make every change once in place and once as a copy with the same options, and compare the two files node
 by node; check with `NdbConsistency` that no blocks or pages overlap, that the allocation maps, the free maps and the

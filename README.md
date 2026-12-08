@@ -165,7 +165,9 @@ Nothing the file uses is written over: what changes goes to space that is free, 
 over to it by writing its header last, waiting for the disk after each step. If the process or the machine stops
 before that, the file is what it was; a session disposed without `Complete` leaves it so as well. The allocation maps
 that Outlook leaves marked as not valid are rebuilt. The file is open for writing for the whole session, so Outlook
-must not have it open; other readers can read it, and see it as it was until they open it again.
+must not have it open; other readers can read it, and see it as it was until they open it again. On Windows a second
+session that wants to change the file is refused while the first has it open. On Linux and macOS nothing refuses it:
+make sure there that only one process changes a file at a time.
 
 A copy does the same changes into a new file, with `PstCopyOptions`, which also takes a `Progress` reporter and a
 `DamagedMessage` callback: a copy reads every message, so it can leave out one it cannot read, and it compacts the
