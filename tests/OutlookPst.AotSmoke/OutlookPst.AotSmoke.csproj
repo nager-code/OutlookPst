@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Published with Native AOT in CI and run: proves that the libraries work in a trimmed, ahead-of-time compiled
+    program, beyond what the analyzers can tell. Every trimming or AOT warning, also from a dependency, fails it.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <PublishAot>true</PublishAot>
+    <TrimmerSingleWarn>false</TrimmerSingleWarn>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <InvariantGlobalization>false</InvariantGlobalization>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\OutlookPst\OutlookPst.csproj" />
+    <ProjectReference Include="..\..\src\OutlookPst.Eml\OutlookPst.Eml.csproj" />
+    <ProjectReference Include="..\..\src\OutlookPst.Pim\OutlookPst.Pim.csproj" />
+  </ItemGroup>
+</Project>
