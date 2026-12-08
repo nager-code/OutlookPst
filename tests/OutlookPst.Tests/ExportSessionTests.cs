@@ -274,7 +274,7 @@ public sealed class ExportSessionTests : IDisposable
         var first = StoreWriterTests.Mail("Held", read: true);
         first.Attachments.Add(AttachmentItem.FromStream("slow.bin", () => { started.Set(); release.Wait(); return new MemoryStream(new byte[10]); }, 10));
         session.AddMessage("Inbox", first, "IPF.Note");
-        Assert.True(started.Wait(TimeSpan.FromSeconds(30)));
+        Assert.True(started.Wait(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
         for (int i = 0; i < 20; i++)
         {
             var queued = StoreWriterTests.Mail("Queued " + i, read: true);
