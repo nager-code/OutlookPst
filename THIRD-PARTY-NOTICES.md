@@ -33,6 +33,13 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## libpff documentation
+
+[MS-PST] does not describe everything Outlook writes. The layout of the tables of type 0xAC
+(`src/OutlookPst/Ltp/TableContext.cs`) and the reference for files with 4K pages follow the format documentation of
+libpff, "Personal Folder File (PFF) format" by Joachim Metz (<https://github.com/libyal/libpff>, licensed under the
+GNU Free Documentation License 1.3). No text or code of it is part of OutlookPst.
+
 ## Dependencies
 
 | Component | Used by | License |
@@ -46,3 +53,6 @@ SOFTWARE.
 | [xUnit.net](https://github.com/xunit/xunit) | Test framework | Apache 2.0 |
 | [XstReader.Api](https://github.com/iluvadev/XstReader) | Independent reader that checks written files | Microsoft Public License (Ms-PL) |
 | [Enron PST corpus](https://huggingface.co/datasets/intellekthq/enron-ferc-pst) (EDRM Enron v2, prepared by intellekthq) | Real Outlook files for the reader tests; downloaded at test time, not distributed | CC BY 3.0 US |
+| Test files of [java-libpst](https://github.com/rjohnsondev/java-libpst) (`dist-list.pst`, `example-2013.ost`) | A PST and an OST with 4K pages written by Outlook, for the reader tests; downloaded at test time, not distributed | Apache 2.0 |
+
+[MS-PST]: https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-pst/

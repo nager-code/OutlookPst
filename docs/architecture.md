@@ -15,7 +15,7 @@ it, and each type names the section of the specification it implements, so the c
  Foundation  identifiers (NID, BID, BREF, HID), constants, CRC, little-endian I/O
 ```
 
-## Today: the writer
+## The writer
 
 The writer streams a new file from front to back:
 
@@ -33,20 +33,39 @@ The item models (`MessageItem`, `ContactItem`, `AppointmentItem`, `TaskItem`, `N
 cover what Outlook needs to show and edit an item; `MessageItem.Properties` and `NamedProperties` take any further
 property as it is.
 
-## Next: the reader
+## The reader
 
 The reader is written anew on the same foundation types, so reading and writing share one definition of every
-structure. It is to:
+structure. `PstFile.Open` reads the header and nothing else; every look-up reads what it needs.
 
-* open ANSI (`wVer` 14/15), Unicode (`wVer` 23) and Unicode 4K (`wVer` 36, OST) files, unencrypted or with
-  compressible or high encoding, and 4K blocks compressed with zlib;
-* look nodes and blocks up in the B-trees without loading the whole tree, and read data and subnode trees lazily,
-  as streams where values are large;
-* resolve named properties through the name-to-ID map of the file;
-* treat the file as untrusted: check every size, offset, count and depth against the file and the format's limits
-  before use, follow every chain a bounded number of levels, detect cycles, and cap the size of a single value;
-* avoid reflection, `dynamic` and `Marshal` (structures are read with `BinaryPrimitives`), so trimming and Native
-  AOT keep working.
+* `Ndb.HeaderReader` tells the formats apart by `wVer`: ANSI (14, 15), Unicode (21 to 23) and Unicode 4K (36, the
+  OST of Outlook 2013 and later). `Ndb.FormatLayout` holds what differs between them: page and block sizes, trailer
+  layouts, the width of IDs, the split of heap IDs.
+* `Ndb.NdbReader` finds nodes and blocks in the node and block B-trees page by page, with a small cache of recently
+  read pages. `ReadBlock` checks the block trailer (size, ID, signature, CRC), inflates the zlib-compressed blocks of
+  4K files and decodes the blocks of encoded files (`BlockCodec`: compressible and high encoding). `ReadData` follows
+  XBLOCKs and XXBLOCKs and returns a `NodeData` that reads its blocks when they are asked for, also as a seekable
+  stream. `Node` reads its subnode tree (SLBLOCKs, SIBLOCKs) the first time a subnode is asked for.
+* `Ltp.HeapOnNode`, `BTreeOnHeap`, `PropertyContext` and `TableContext` read the LTP structures; `PropertyValue`
+  gives typed values (`GetString`, `GetInt32`, `GetDateTime`, the multi-valued types, …), the raw bytes, or a
+  stream for values kept in subnodes. A table keeps its rows in the heap or in a subnode, whose blocks are read when
+  a row in them is asked for. Besides the tables of type 0x7C that [MS-PST] defines, the tables of type 0xAC are
+  read, which Outlook writes for the contents of search folders and for tables with many columns; their layout
+  follows the documentation of libpff, as [MS-PST] does not describe them.
+* `Messaging.NamedPropertyMap` resolves named properties through the name-to-ID map of the file, in both directions.
+
+The file is untrusted input. Before the reader uses a size, offset, count or ID from the file, it checks it against
+the file and the limits of the format: B-trees may be at most 32 levels deep and each level must be one below its
+parent; a B-tree is enumerated with a record of the pages it has read, so a page reached twice is reported, as is a
+B-tree on a heap that reaches an item twice; data trees have at most two levels and must add up to the size they
+claim; heap page maps must be ordered and lie inside their block; a single value is capped at
+`PstReadOptions.MaxValueLength`. Damage is reported as `PstFormatException`, a value above the cap as
+`PstValueTooLargeException`. The tests read thousands of randomly damaged files to the end and accept no other
+exception.
+
+OutlookPst writes neither ANSI files nor encoded blocks, so the tests make them: `NdbRewriter` writes the node
+database of a file anew in the other format or encoding, and both OutlookPst and XstReader must read the result as
+they read the original.
 
 ## Later: copying and changing files
 
@@ -65,10 +84,15 @@ See the [roadmap](roadmap.md) for the order and the state of these steps.
 
 ## Threading
 
-Reading and writing a single file is single-threaded inside the library. `PstExportSession` is the one place where
-other threads come in: its `Add*` methods may be called from any thread, block (or await) while the queue is full,
-and hand the items to the writer thread. That thread waits for items without the thread pool, so callers that block
-pool threads cannot starve it.
+A `PstFile` may be read from any number of threads at once. Files are read with positional reads that share no
+file position; a stream, which has one position only, is read under a lock. The page cache is locked, and what is
+read on first use (subnode trees, the blocks of a table's rows, the name-to-ID map) is published so that every
+thread sees it complete.
+
+Writing a file is single-threaded inside the library. `PstExportSession` is the one place where other threads come
+in: its `Add*` methods may be called from any thread, block (or await) while the queue is full, and hand the items
+to the writer thread. That thread waits for items without the thread pool, so callers that block pool threads
+cannot starve it.
 
 ## Trimming and Native AOT
 
