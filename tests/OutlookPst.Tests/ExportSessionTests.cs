@@ -215,6 +215,53 @@ public sealed class ExportSessionTests : IDisposable
     }
 
     [Fact]
+    public void A_part_nothing_was_added_to_after_a_checkpoint_is_not_written()
+    {
+        var path = _dir.File("sealed.pst");
+        var reports = new List<ExportProgress>();
+        PstExportResult result;
+        using (var session = PstExportSession.CreateResumable(path, progress: new Reports(reports)))
+        {
+            session.SetSpecialFolder("Inbox", SpecialFolder.Inbox);
+            session.AddMessage("Inbox", StoreWriterTests.Mail("Before the checkpoint", read: true), "IPF.Note");
+            Assert.NotNull(session.Checkpoint());
+            result = session.Complete();
+        }
+
+        var part = Assert.Single(result.Parts);
+        Assert.Equal([Path.GetFileName(part.Name)], Directory.GetFiles(_dir.Path, "sealed*").Select(Path.GetFileName));
+        Assert.Equal(["Before the checkpoint"], XstSnapshot.Read(part.Name).SubjectsIn("Inbox"));
+        Assert.Equal(1, reports[^1].PartNumber);
+        Assert.True(reports[^1].IsCompleted);
+        Assert.Equal(new FileInfo(part.Name).Length, reports[^1].BytesWritten);
+
+        // Taken up again and nothing added: no part of this run.
+        using (var session = PstExportSession.Resume(path))
+            Assert.Empty(session.Complete().Parts);
+        Assert.Single(Directory.GetFiles(_dir.Path, "sealed*"));
+
+        // A folder asked for by name is something: the part that holds it is written.
+        using (var session = PstExportSession.Resume(path))
+        {
+            session.EnsureFolder("Projects");
+            var second = Assert.Single(session.Complete().Parts);
+            Assert.Empty(XstSnapshot.Read(second.Name).In("Projects"));
+        }
+        Assert.Equal(2, Directory.GetFiles(_dir.Path, "sealed*").Length);
+
+        // The first part is always written: an export of nothing is an empty PST.
+        var empty = _dir.File("empty.pst");
+        using (var session = PstExportSession.CreateResumable(empty))
+            Assert.Single(session.Complete().Parts);
+        Assert.True(File.Exists(empty));
+    }
+
+    private sealed class Reports(List<ExportProgress> reports) : IProgress<ExportProgress>
+    {
+        public void Report(ExportProgress value) { lock (reports) reports.Add(value); }
+    }
+
+    [Fact]
     public void Nothing_can_be_added_after_completing()
     {
         using var session = Pst.Create(_dir.File("completed.pst"));

@@ -114,6 +114,7 @@ public sealed class PstExportSession : IDisposable
     // The standard-folder roles handed out so far; only the consumer thread touches the list.
     private readonly List<(string Path, SpecialFolder Kind)> _specialFolders = new List<(string, SpecialFolder)>();
     private long _bytesInFinishedParts;
+    private long _bytesInLastFinishedPart;
     private readonly List<ExportItemError> _failures = new List<ExportItemError>();
     // Where a resumable export remembers its standard-folder roles between runs; null when it does not.
     private volatile string? _rolesFile;
@@ -162,6 +163,7 @@ public sealed class PstExportSession : IDisposable
     private int _partIndex = 1;
     private long _itemsWritten;
     private long _itemsInCurrentPart;
+    private bool _foldersInCurrentPart;                      // a folder was asked for by name, without an item
     private volatile Exception? _fault;
     private int _completed;
 
@@ -659,6 +661,7 @@ public sealed class PstExportSession : IDisposable
                     RollToNextPart();
 
                 var folder = _store.GetOrCreateFolder(work.FolderPath, work.ContainerClass);
+                if (work.Item == null && !work.Special.HasValue) _foldersInCurrentPart = true;
                 if (work.Special.HasValue)
                 {
                     // Remembered so that every later part gives the same folder the same role.
@@ -710,7 +713,8 @@ public sealed class PstExportSession : IDisposable
         var header = _store.Complete();
         // Counted as finished from here on, so the total never includes the part twice.
         _currentPartCounted = true;
-        Interlocked.Add(ref _bytesInFinishedParts, OutputPosition);
+        _bytesInLastFinishedPart = OutputPosition;
+        Interlocked.Add(ref _bytesInFinishedParts, _bytesInLastFinishedPart);
         CloseCurrentOutput();
         string rawPath = _partName(_partIndex);
         string name = rawPath;
@@ -771,6 +775,16 @@ public sealed class PstExportSession : IDisposable
         try
         {
             ThrowIfFaulted();
+            if (LastPartIsEmpty)
+            {
+                // Started after a checkpoint or a resume, and nothing came for it: a PST with nothing but the
+                // standard folders would be one more file to open and find empty. The part is not written.
+                Release();
+                _partIndex--;
+                _currentPartCounted = true; // nothing of it counts
+                _progress?.Report(new ExportProgress(_itemsWritten, _bytesInLastFinishedPart, _partIndex, true));
+                return;
+            }
             FinalizeCurrentPart();
             Interlocked.Exchange(ref _released, 1);
         }
@@ -781,6 +795,11 @@ public sealed class PstExportSession : IDisposable
         }
         _progress?.Report(new ExportProgress(_itemsWritten, OutputPosition, _partIndex, true));
     }
+
+    // The first part is always written, so an export of nothing is an empty PST. A later part is written only
+    // when something was added to it; the roles of the standard folders, which every part repeats, are nothing.
+    private bool LastPartIsEmpty =>
+        _partIndex > 1 && _itemsInCurrentPart == 0 && !_foldersInCurrentPart && _ownsOutputs && _inPlace == null;
 
     private void OpenNextPart()
     {
@@ -809,6 +828,7 @@ public sealed class PstExportSession : IDisposable
         foreach (var (path, kind) in _specialFolders)
             _store.SetSpecialFolder(_store.GetOrCreateFolder(path, null), kind);
         _itemsInCurrentPart = 0;
+        _foldersInCurrentPart = false;
     }
 
     // Seals the current part durably and opens the next; used by size-based splitting and Checkpoint.
@@ -829,7 +849,14 @@ public sealed class PstExportSession : IDisposable
         return part;
     }
 
-    /// <summary>Drains the queue and finalizes all PST files. Returns one part per file. Call once.</summary>
+    /// <summary>
+    /// Drains the queue and finalizes all PST files. Returns one part per file. Call once.
+    /// </summary>
+    /// <remarks>
+    /// The first part is written even when nothing was added, as an empty PST. A part started by
+    /// <see cref="Checkpoint"/> or <see cref="Resume"/> that nothing was added to is not written: the result
+    /// then ends with the part before it.
+    /// </remarks>
     public PstExportResult Complete()
     {
         if (Interlocked.Exchange(ref _completed, 1) == 1)
