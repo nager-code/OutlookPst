@@ -211,7 +211,10 @@ dotnet run --project tests/OutlookPst.Tests -c Release
 The tests read every written file back with [XstReader](https://github.com/iluvadev/XstReader), a reader that
 shares no code with OutlookPst. The reader is compared with XstReader on files written by OutlookPst and on real
 Outlook files: mailboxes of the public [Enron PST corpus](https://huggingface.co/datasets/intellekthq/enron-ferc-pst)
-and test files of [java-libpst](https://github.com/rjohnsondev/java-libpst), among them an OST with 4K pages. They
+and the files other projects test with: those of [java-libpst](https://github.com/rjohnsondev/java-libpst), among
+them an OST with 4K pages and a PST with a password, those of the
+[PST File Format SDK](https://github.com/enrondata/pstsdk), among them two in the old ANSI format, and those of
+[Apache Tika](https://github.com/apache/tika), with bodies in HTML, rich text and plain text. They
 are downloaded on first use (about 400 MB), checked against their SHA-256 and kept in `.testdata/`, which is not
 part of the repository. `OUTLOOKPST_TESTDATA` names another folder for them; with `OUTLOOKPST_SKIP_DOWNLOADS=1`
 the tests that need a missing file are skipped. `OUTLOOKPST_DAMAGE_FACTOR` multiplies the number of randomly

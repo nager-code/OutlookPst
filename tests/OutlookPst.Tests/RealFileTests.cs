@@ -29,6 +29,76 @@ public sealed class RealFileTests
         SnapshotAssert.Equal(XstSnapshot.Read(path).Folders, read);
     }
 
+    public static TheoryData<string> SmallFiles => [.. TestFiles.SmallNames];
+
+    [Theory]
+    [MemberData(nameof(SmallFiles))]
+    public async Task A_file_other_projects_test_with_reads_like_XstReader_reads_it(string name)
+    {
+        var path = await TestFiles.Small(name);
+
+        using var pst = PstFile.Open(path, new PstReadOptions { VerifyChecksums = true });
+        Assert.Equal(name.StartsWith("ansi") ? PstFormat.Ansi : PstFormat.Unicode, pst.Format);
+        var expected = XstSnapshot.Read(path).Folders;
+        Assert.NotEmpty(expected.Values.SelectMany(m => m));
+        var read = ApiSnapshot.Read(pst);
+        if (name == "password")
+        {
+            // Its items are contacts, whose sender XstReader takes from a column the contents table does not have.
+            Assert.Equal(expected.Keys.Order(StringComparer.Ordinal), read.Keys.Order(StringComparer.Ordinal));
+            foreach (var (folder, messages) in expected)
+                Assert.Equal(messages.Select(m => m.Subject), read[folder].Select(m => m.Subject));
+        }
+        else
+        {
+            SnapshotAssert.Equal(expected, read);
+        }
+        AssertDetails(path, pst);
+        Assert.Equal(0, ApiWalker.Walk(pst).Damaged);
+        Assert.NotEmpty(PstWalker.Walk(pst)); // every value of every node, with checksums verified
+    }
+
+    [Fact]
+    public async Task An_ANSI_file_reads_through_the_messaging_API()
+    {
+        using var pst = PstFile.Open(await TestFiles.AnsiMail());
+        Assert.Equal(PstFormat.Ansi, pst.Format);
+
+        var folder = Assert.Single(pst.Store.IpmSubtree!.GetFolders(), f => f.Name == "Sample2");
+        var mail = Assert.Single(folder.EnumerateMessages()).Open();
+        Assert.Equal("Here is a sample message", mail.Subject);
+        Assert.Equal("IPM.Note", mail.MessageClass);
+        Assert.False(string.IsNullOrWhiteSpace(mail.GetBodyText()));
+        Assert.Contains("<html", mail.GetBodyHtml(), StringComparison.OrdinalIgnoreCase);
+        var attachment = Assert.Single(mail.GetAttachments());
+        Assert.False(attachment.IsMessage);
+        Assert.True(attachment.ContentLength > 0);
+        Assert.Equal(attachment.ContentLength, attachment.GetContent().Length);
+
+        // The other ANSI file has a post instead of a mail, and a password, which the report names.
+        using var post = PstFile.Open(await TestFiles.AnsiPost());
+        Assert.Equal(PstFormat.Ansi, post.Format);
+        var item = Assert.Single(Assert.Single(post.Store.IpmSubtree!.GetFolders(), f => f.Name == "Folder").EnumerateMessages()).Open();
+        Assert.Equal("IPM.Post", item.MessageClass);
+        Assert.Equal("Post", item.Subject);
+        Assert.Contains(post.CreateReport().Findings, f => f.Code == "store-password");
+    }
+
+    [Fact]
+    public async Task A_message_attached_to_a_mail_of_an_Outlook_file_opens_as_a_message()
+    {
+        using var pst = PstFile.Open(await TestFiles.AttachedMessage());
+
+        var folder = Assert.Single(pst.Store.IpmSubtree!.GetFolders(), f => f.Name == "submessage");
+        var mail = Assert.Single(folder.EnumerateMessages()).Open();
+        Assert.Equal("This is a message which has an embedded message attached", mail.Subject);
+        var attachment = Assert.Single(mail.GetAttachments());
+        Assert.True(attachment.IsMessage);
+        var inner = attachment.OpenMessage();
+        Assert.False(string.IsNullOrEmpty(inner.Subject));
+        Assert.False(string.IsNullOrWhiteSpace(inner.GetBodyText()));
+    }
+
     [Theory]
     [MemberData(nameof(SmallMailboxes))]
     public async Task The_messaging_API_reads_an_Enron_mailbox_like_XstReader_reads_it(string mailbox)

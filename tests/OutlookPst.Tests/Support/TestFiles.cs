@@ -13,6 +13,14 @@ internal static class TestFiles
     private const string EnronBase = "https://huggingface.co/datasets/intellekthq/enron-ferc-pst/resolve/main/data/";
     private const string JavaLibpstBase = "https://raw.githubusercontent.com/rjohnsondev/java-libpst/develop/src/test/resources/";
 
+    // Named by commit, so a file that moves in its repository is still found.
+    private const string PstsdkBase = "https://raw.githubusercontent.com/enrondata/pstsdk/70701d755f52412f0f21ed216968e314433a324e/sourceCode/fairport/trunk/test/";
+    private const string TikaBase = "https://raw.githubusercontent.com/apache/tika/94570fce6e541df5d830761cb584540d4612498c/tika-parsers/tika-parsers-standard/" +
+        "tika-parsers-standard-modules/tika-parser-microsoft-module/src/test/resources/test-documents/";
+
+    /// <summary>The names <see cref="Small"/> knows: small files written by Outlook that other projects test with.</summary>
+    public static readonly string[] SmallNames = ["ansi-mail", "ansi-post", "attached-message", "password", "tika-mails", "body-types"];
+
     private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromMinutes(10) };
     private static readonly SemaphoreSlim DownloadLock = new(1, 1);
 
@@ -45,6 +53,48 @@ internal static class TestFiles
     public static Task<string> Ost2013() =>
         Get("samples/jl_example-2013.ost", JavaLibpstBase + "example-2013.ost",
             "b18ff390d0c22273029ee580ab6025976af69a4f84e276d1b1c01a988650853d");
+
+    /// <summary>A PST in the old ANSI format with one mail and one attachment (PST File Format SDK test file).</summary>
+    public static Task<string> AnsiMail() =>
+        Get("samples/pstsdk_sample2.pst", PstsdkBase + "sample2.pst",
+            "587a1ae2785eb218d7d42a98d43ded546aa72670908269d7b3ab25a711a91871");
+
+    /// <summary>A PST in the old ANSI format with a post and a password (PST File Format SDK test file).</summary>
+    public static Task<string> AnsiPost() =>
+        Get("samples/pstsdk_test_ansi.pst", PstsdkBase + "test_ansi.pst",
+            "f1ff591b7441f8fcf78cc6c65a78c5d168763338f2fcdf3df5745e742bd66d04");
+
+    /// <summary>A PST with a mail that has a message attached (PST File Format SDK test file).</summary>
+    public static Task<string> AttachedMessage() =>
+        Get("samples/pstsdk_submessage.pst", PstsdkBase + "submessage.pst",
+            "b619c5c7746e119fbdc6056d0acd70dc3d900a6fba2875570283aec7c3ef73e1");
+
+    /// <summary>A PST with a password, a contact and a contact group (java-libpst test file).</summary>
+    public static Task<string> PasswordProtected() =>
+        Get("samples/jl_passworded.pst", JavaLibpstBase + "passworded.pst",
+            "e1085e210bc823fcfbdd1220da08b51423f3c39301c563a99dde71895f2af217");
+
+    /// <summary>A PST with seven mails, one of them with a message attached (Apache Tika test file).</summary>
+    public static Task<string> TikaMails() =>
+        Get("samples/tika_testPST.pst", TikaBase + "testPST.pst",
+            "f2a6b1d2cad00f574e3d1c1211c4b1c854d6526caea77213adc3da92b7813ae3");
+
+    /// <summary>A PST with the same mail as HTML, as rich text and as plain text (Apache Tika test file).</summary>
+    public static Task<string> BodyTypes() =>
+        Get("samples/tika_testPST_variousBodyTypes.pst", TikaBase + "testPST_variousBodyTypes.pst",
+            "24c5e6bbb8bf26a817c977283e40e7b69d2661fec0845abbe177f97efcb05fb0");
+
+    /// <summary>One of the small files, by one of the <see cref="SmallNames"/>.</summary>
+    public static Task<string> Small(string name) => name switch
+    {
+        "ansi-mail" => AnsiMail(),
+        "ansi-post" => AnsiPost(),
+        "attached-message" => AttachedMessage(),
+        "password" => PasswordProtected(),
+        "tika-mails" => TikaMails(),
+        "body-types" => BodyTypes(),
+        _ => throw new ArgumentOutOfRangeException(nameof(name)),
+    };
 
     private static async Task<string> Get(string name, string url, string sha256)
     {

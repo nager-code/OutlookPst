@@ -59,10 +59,23 @@ internal static class SnapshotAssert
                 string where = $"{path}[{i}]";
                 Same(string.Join("\n", messages[i].Recipients), string.Join("\n", read[i].Recipients), where, "recipients");
                 Same(messages[i].BodyFormat, read[i].BodyFormat, where, "body format");
-                Same(messages[i].Body, read[i].Body, where, $"{messages[i].BodyFormat} body");
+                Same(Comparable(messages[i].BodyFormat, messages[i].Body), Comparable(read[i].BodyFormat, read[i].Body), where, $"{messages[i].BodyFormat} body");
             }
         }
     }
+
+    // XstReader hands out an HTML body with each character outside ASCII written as "&#x2019;", and reads rich text
+    // as ASCII, where a byte above 127 becomes "?". Both views are brought to one form before they are compared.
+    private static string? Comparable(string? format, string? body) => body == null ? null : format switch
+    {
+        "Html" => System.Text.RegularExpressions.Regex.Replace(body, "&#x([0-9A-Fa-f]{1,6});",
+            m => char.ConvertFromUtf32(Convert.ToInt32(m.Groups[1].Value, 16))),
+        "Rtf" => string.Create(body.Length, body, static (span, text) =>
+        {
+            for (int i = 0; i < span.Length; i++) span[i] = text[i] > 127 ? '?' : text[i];
+        }),
+        _ => body,
+    };
 
     private static void Same(string? expected, string? actual, string where, string what)
     {
