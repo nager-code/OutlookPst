@@ -29,6 +29,17 @@ public static class EmlMapper
     /// </summary>
     public const int MaxAttachedMessageDepth = 32;
 
+    // MimeKit refuses a header longer than 16 KB unless told otherwise; the To of a mail to a few hundred people
+    // is longer than that.
+    private static readonly ParserOptions Options = CreateOptions();
+
+    private static ParserOptions CreateOptions()
+    {
+        var options = ParserOptions.Default.Clone();
+        options.MaxHeaderLength = 4 << 20;
+        return options;
+    }
+
     /// <summary>Parses an .eml byte buffer into a <see cref="MessageItem"/>.</summary>
     /// <param name="eml">Raw RFC822 message bytes.</param>
     /// <param name="receivedUtc">Override for delivery time; defaults to the message Date header.</param>
@@ -38,7 +49,7 @@ public static class EmlMapper
     {
         if (eml == null) throw new ArgumentNullException(nameof(eml));
         using var stream = new MemoryStream(eml);
-        var mime = MimeMessage.Load(stream);
+        var mime = MimeMessage.Load(Options, stream);
         return ToMessageItem(mime, receivedUtc, sentUtc, flags);
     }
 
@@ -242,7 +253,7 @@ public static class EmlMapper
         // A persistent load leaves the content in the file, so nothing but the headers and the
         // text bodies is read into memory here.
         using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-        using var mime = MimeMessage.Load(ParserOptions.Default, file, MimeContentStorage.Source);
+        using var mime = MimeMessage.Load(Options, file, MimeContentStorage.Source);
 
         var msg = MapWithoutAttachments(mime, receivedUtc, sentUtc, flags);
         AddAttachments(msg, mime, (part, inline, index) =>
@@ -453,7 +464,7 @@ public static class EmlMapper
         MimeMessage? mime = null;
         try
         {
-            mime = MimeMessage.Load(ParserOptions.Default, file, MimeContentStorage.Source);
+            mime = MimeMessage.Load(Options, file, MimeContentStorage.Source);
             var entities = AttachmentEntities(mime);
             if (index >= entities.Count || !(entities[index].Entity is MimePart part) || part.Content == null)
                 throw new InvalidDataException($"The file '{path}' changed after it was added: attachment {index} is no longer there.");

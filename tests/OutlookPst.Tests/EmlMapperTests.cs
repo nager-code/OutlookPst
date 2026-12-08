@@ -161,6 +161,30 @@ public sealed class EmlMapperTests
         Assert.Equal(expectedClass, item.MessageClass);
     }
 
+    [Fact]
+    public void A_mail_to_a_thousand_people_keeps_them_all()
+    {
+        // 34 KB in one header; MimeKit refuses more than 16 KB unless told otherwise.
+        var to = string.Join(",\r\n ", Enumerable.Range(0, 1000).Select(i => $"Person {i:D4} <person{i:D4}@example.com>"));
+        var eml = Encoding.ASCII.GetBytes($"From: a@example.com\r\nTo: {to}\r\nSubject: To all\r\n\r\nHello\r\n");
+
+        var item = EmlMapper.ToMessageItem(eml);
+
+        Assert.Equal(1000, item.Recipients.Count);
+        Assert.Equal("person0999@example.com", item.Recipients[^1].EmailAddress);
+
+        var file = Path.Combine(Path.GetTempPath(), $"outlookpst-test-{Guid.NewGuid():N}.eml");
+        File.WriteAllBytes(file, eml);
+        try
+        {
+            Assert.Equal(1000, EmlMapper.ToMessageItemFromFile(file, null, null, null, 1 << 20).Recipients.Count);
+        }
+        finally
+        {
+            File.Delete(file);
+        }
+    }
+
     /// <summary>A mail that has a mail attached, that has a mail attached, and so on.</summary>
     private static byte[] Nested(int levels)
     {
