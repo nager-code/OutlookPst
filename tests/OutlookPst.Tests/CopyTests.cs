@@ -444,6 +444,54 @@ public sealed class CopyTests : IDisposable
     }
 
     [Fact]
+    public void A_damaged_message_can_be_skipped_and_is_left_out_as_if_named()
+    {
+        // An attachment of the invoice is damaged: the message itself is written before that shows, and undone.
+        var path = Mixed();
+        Nid invoice = MessageNid(path, "Inbox", "Invoice März");
+        var bytes = File.ReadAllBytes(path);
+        using (var pst = PstFile.Open(path))
+        {
+            var message = pst.Nodes.GetNode(invoice);
+            var largest = pst.Nodes.ReadSubnodes(message.SubnodeBid).Values
+                .Select(e => pst.Nodes.ReadData(e.BidData)).MaxBy(d => d.BlockCount)!;
+            var block = largest.GetBlockEntry(largest.BlockCount - 1);
+            bytes[block.Offset + 10] ^= 0xFF;
+        }
+        var damaged = _dir.File("damaged.pst");
+        File.WriteAllBytes(damaged, bytes);
+
+        var skipped = new List<Nid>();
+        var copy = _dir.File("skipped.pst");
+        var named = _dir.File("named.pst");
+        using (var source = PstFile.Open(damaged))
+        {
+            var options = new PstCopyOptions { DamagedMessage = (nid, ex) => skipped.Add(nid) };
+            using (var session = PstExportSession.CreateCopy(source, copy, options))
+                session.Complete();
+            var leaveOut = new PstCopyOptions();
+            leaveOut.LeaveOut.Add(invoice);
+            using (var session = PstExportSession.CreateCopy(source, named, leaveOut))
+                session.Complete();
+        }
+
+        Assert.Equal([invoice], skipped);
+        using var result = PstFile.Open(copy);
+        var inbox = Folder(result, "Inbox");
+        Assert.Equal(["Newsletter"], inbox.EnumerateMessages().Select(m => m.Subject));
+        Assert.Equal(0, inbox.UnreadCount);
+        Assert.Empty(StoreConsistency.Problems(result));
+        // Nothing of the invoice is left behind: the file is the one written when it is named.
+        Assert.Equal(File.ReadAllBytes(named), File.ReadAllBytes(copy));
+
+        // Without the callback the damage stops the copy.
+        var target = _dir.File("stopped.pst");
+        using (var source = PstFile.Open(damaged))
+            Assert.Throws<PstFormatException>(() => PstExportSession.CreateCopy(source, target));
+        Assert.False(File.Exists(target));
+    }
+
+    [Fact]
     public void A_copy_can_be_given_another_name()
     {
         var path = Mixed();

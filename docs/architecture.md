@@ -121,6 +121,9 @@ export. This is how MailViewer removes duplicates and MailExporter adds new mail
 * **Most of the work is done before `CreateCopy` returns**: the messages and the other nodes that do not belong to
   a folder are copied there, and reported through `PstCopyOptions.Progress`. `PstCopyOptions.CancellationToken`
   stops the copy there and while the folders are written; the file is then removed.
+* **A damaged message can be skipped.** With `PstCopyOptions.DamagedMessage` set, a message whose data or
+  attachments cannot be read is reported to it and left out as if it had been named; what was written of it is
+  undone with `NdbWriter.RollbackTo`. Without it, the damage stops the copy.
 * **What cannot be copied is refused before anything is written**: ANSI files, whose blocks can be larger than
   those of a Unicode file, files with 4 KB pages, OST files, and a source that cannot be read to the end. The folders
   Outlook needs (root, top of the folders, search root, the folders with a role and those above them) cannot be

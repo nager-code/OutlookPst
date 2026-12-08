@@ -34,6 +34,14 @@ public sealed class PstCopyOptions
     /// throws <see cref="OperationCanceledException"/>; <see cref="PstExportSession.CreateCopy"/> removes the file.
     /// </summary>
     public CancellationToken CancellationToken { get; set; }
+
+    /// <summary>
+    /// Called for each message whose data or attachments cannot be read; the message is then left out of the copy as
+    /// if <see cref="LeaveOut"/> named it, and what was written of it is undone. Without it, such a message stops the
+    /// copy with a <see cref="PstFormatException"/>. Only messages are skipped: a damaged folder or store node always
+    /// stops the copy.
+    /// </summary>
+    public Action<Nid, PstFormatException>? DamagedMessage { get; set; }
 }
 
 /// <summary>How far a copy is: the nodes of the file copied so far, and in all.</summary>
@@ -214,6 +222,7 @@ public sealed partial class StoreWriter
         // Complete, written anew if they change.
         _copyCancel = options.CancellationToken;
         var progress = options.Progress;
+        var damaged = new List<NodeEntry>();
         int done = 0;
         foreach (var entry in nodes)
         {
@@ -226,6 +235,21 @@ public sealed partial class StoreWriter
                 continue;
             if (dropped.Contains(entry.Nid.Value))
                 continue;
+            if (entry.Nid.Type == NidType.NormalMessage && options.DamagedMessage is { } report)
+            {
+                var mark = _ndb.CreateMark();
+                try
+                {
+                    _copier.CopyNode(entry);
+                }
+                catch (PstFormatException ex)
+                {
+                    _ndb.RollbackTo(mark);
+                    damaged.Add(entry);
+                    report(entry.Nid, ex);
+                }
+                continue;
+            }
             if (entry.Nid == Nid.MessageStore || entry.Nid == Nid.NameToIdMap
                 || entry.Nid == ReceiveFolderTableNid || entry.Nid == SearchActivityListNid || entry.Nid == SearchDomainNid)
             {
@@ -235,6 +259,19 @@ public sealed partial class StoreWriter
             _copier.CopyNode(entry);
         }
         _copyCancel.ThrowIfCancellationRequested();
+
+        // Messages that could not be read are left out like those named: their folders and the search folders that
+        // list them are counted again.
+        if (damaged.Count > 0)
+        {
+            foreach (var entry in damaged)
+            {
+                dropped.Add(entry.Nid.Value);
+                if (folders.TryGetValue(entry.ParentNid.Value, out var parent))
+                    parent.Source!.RemovedRows.Add(entry.Nid.Value);
+            }
+            CountRemainingRows(source, folders, leftFolders, dropped);
+        }
         progress?.Report(new PstCopyProgress(nodes.Count, nodes.Count));
     }
 
