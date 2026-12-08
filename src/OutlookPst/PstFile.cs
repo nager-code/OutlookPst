@@ -33,6 +33,7 @@ public sealed class PstFile : IDisposable
 {
     private readonly PstSource _source;
     private NamedPropertyMap? _namedProperties;
+    private PstStore? _store;
 
     private PstFile(PstSource source, PstReadOptions options)
     {
@@ -99,6 +100,12 @@ public sealed class PstFile : IDisposable
         }
     }
 
+    /// <summary>
+    /// The message store: its folders and the messages in them. Read once, when first asked for.
+    /// </summary>
+    /// <exception cref="PstFormatException">The file has no message store, or it is damaged.</exception>
+    public PstStore Store => ValueReader.Once(ref _store, this, static file => file.ReadStore());
+
     /// <summary>Gets a node by its ID.</summary>
     /// <exception cref="System.Collections.Generic.KeyNotFoundException">The file has no such node.</exception>
     public Node GetNode(Nid nid) => Nodes.GetNode(nid);
@@ -108,6 +115,10 @@ public sealed class PstFile : IDisposable
 
     /// <summary>Reads the table context of a node: the rows of a hierarchy, contents or associated contents table.</summary>
     public TableContext ReadTableContext(Nid nid) => TableContext.Read(Nodes.GetNode(nid));
+
+    private PstStore ReadStore() => Nodes.TryGetNode(Nid.MessageStore, out var node)
+        ? new PstStore(this, PropertyContext.Read(node))
+        : throw new PstFormatException("The file is damaged: it has no message store.");
 
     /// <summary>Closes the file.</summary>
     public void Dispose() => _source.Dispose();

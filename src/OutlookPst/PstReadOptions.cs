@@ -6,6 +6,11 @@ namespace OutlookPst;
 /// <summary>Settings for reading a file with <see cref="PstFile.Open(string, PstReadOptions?)"/>.</summary>
 public sealed class PstReadOptions
 {
+    // Static initializers run in the order they are written: this one is used by the instance initializers below,
+    // so it comes before Default, which runs them.
+    internal static Encoding Windows1252 { get; } =
+        CodePagesEncodingProvider.Instance.GetEncoding(1252) ?? Encoding.Latin1;
+
     /// <summary>The default: checksums are verified, values up to 256 MiB are read into memory.</summary>
     public static PstReadOptions Default { get; } = new PstReadOptions();
 
@@ -36,7 +41,4 @@ public sealed class PstReadOptions
     /// them. Windows-1252 (Western European) by default.
     /// </summary>
     public Encoding AnsiEncoding { get; init; } = Windows1252;
-
-    internal static Encoding Windows1252 { get; } =
-        CodePagesEncodingProvider.Instance.GetEncoding(1252) ?? Encoding.Latin1;
 }

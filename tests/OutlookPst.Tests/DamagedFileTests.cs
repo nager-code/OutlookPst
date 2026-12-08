@@ -289,9 +289,10 @@ public sealed class DamagedFileTests : IDisposable
 
     private static void ReadToTheEnd(byte[] bytes, bool verifyChecksums, string what)
     {
+        var options = new PstReadOptions { VerifyChecksums = verifyChecksums, MaxValueLength = 64 * 1024 * 1024 };
         try
         {
-            using var pst = PstFile.Open(new MemoryStream(bytes), options: new PstReadOptions { VerifyChecksums = verifyChecksums, MaxValueLength = 64 * 1024 * 1024 });
+            using var pst = PstFile.Open(new MemoryStream(bytes), options: options);
             PstWalker.Walk(pst);
             _ = pst.NamedProperties.Count;
             ReaderSnapshot.Read(pst);
@@ -302,6 +303,20 @@ public sealed class DamagedFileTests : IDisposable
         catch (Exception ex)
         {
             Assert.Fail($"{what}: {ex}");
+        }
+
+        // The messaging API, from a fresh start: it goes on past the damage it finds.
+        try
+        {
+            using var pst = PstFile.Open(new MemoryStream(bytes), options: options);
+            ApiWalker.Walk(pst);
+        }
+        catch (Exception ex) when (PstWalker.IsReportedDamage(ex))
+        {
+        }
+        catch (Exception ex)
+        {
+            Assert.Fail($"{what}, messaging API: {ex}");
         }
     }
 

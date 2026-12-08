@@ -1,0 +1,527 @@
+using System.Buffers.Binary;
+using System.Security.Cryptography;
+using System.Text;
+using OutlookPst.Foundation;
+using OutlookPst.Ltp;
+using OutlookPst.Messaging;
+using OutlookPst.Tests.Support;
+
+namespace OutlookPst.Tests;
+
+/// <summary>The messaging API (store, folders, messages, recipients, attachments, bodies) on files OutlookPst wrote.</summary>
+public sealed class MessagingTests : IDisposable
+{
+    private readonly TempDirectory _dir = new();
+
+    public void Dispose() => _dir.Dispose();
+
+    [Fact]
+    public void The_store_gives_its_folders_and_their_roles()
+    {
+        using var pst = PstFile.Open(Mixed());
+        var store = pst.Store;
+        Assert.Same(store, pst.Store);
+        Assert.Equal("Personal Folders", store.DisplayName);
+
+        var top = Assert.IsType<PstFolder>(store.IpmSubtree);
+        Assert.Equal("Top of Personal Folders", top.Name);
+        Assert.Equal(store.RootFolder.Nid, top.Parent?.Nid);
+        Assert.Null(store.RootFolder.Parent);
+        Assert.Subset(top.GetFolders().Select(f => f.Name).ToHashSet(), new HashSet<string>(["Inbox", "Archive", "Sent Items", "Contacts", "Calendar", "Deleted Items"]));
+        Assert.Same(top.GetFolders(), top.GetFolders());
+
+        var inbox = Folder(store, "Inbox");
+        Assert.Equal(SpecialFolder.Inbox, inbox.SpecialFolder);
+        Assert.Equal(inbox.Nid, store.GetSpecialFolder(SpecialFolder.Inbox)?.Nid);
+        Assert.Equal("Sent Items", store.GetSpecialFolder(SpecialFolder.SentItems)?.Name);
+        Assert.Equal("Deleted Items", store.GetSpecialFolder(SpecialFolder.DeletedItems)?.Name);
+        Assert.Null(store.GetSpecialFolder(SpecialFolder.Journal));
+        Assert.Null(Folder(store, "Archive").SpecialFolder);
+
+        Assert.Equal(2, inbox.ContentCount);
+        Assert.Equal(1, inbox.UnreadCount);
+        Assert.True(inbox.HasSubfolders);
+        Assert.False(inbox.IsHidden);
+        Assert.False(inbox.IsSearchFolder);
+        Assert.Equal("IPF.Contact", Folder(store, "Contacts").ContainerClass);
+        Assert.Equal("IPF.Appointment", Folder(store, "Calendar").ContainerClass);
+        Assert.Equal(top.Nid, inbox.Parent?.Nid);
+
+        var projects = Folder(store, "Inbox/Projects");
+        Assert.Equal(inbox.Nid, projects.Parent?.Nid);
+        Assert.Equal("Projects", store.GetFolder(projects.Nid).Name);
+        Assert.Equal(inbox.Nid, store.GetFolder(projects.Nid).Parent?.Nid);
+
+        // What the file does not have.
+        Assert.False(store.TryGetFolder(new Nid(NidType.NormalFolder, 0x7FFF), out _));
+        Assert.Throws<KeyNotFoundException>(() => store.GetFolder(new Nid(NidType.NormalFolder, 0x7FFF)));
+        Assert.Throws<KeyNotFoundException>(() => store.GetFolder(Nid.MessageStore));
+        Assert.Throws<KeyNotFoundException>(() => store.GetMessage(inbox.Nid));
+    }
+
+    [Fact]
+    public void An_entry_ID_of_the_store_gives_the_node_it_refers_to()
+    {
+        using var pst = PstFile.Open(Mixed());
+        var store = pst.Store;
+        var entryId = store.Properties.Get(PropertyTags.IpmSubTreeEntryId).GetBinary();
+        Assert.True(store.TryGetNid(entryId, out var nid));
+        Assert.Equal(store.IpmSubtree?.Nid, nid);
+
+        // An entry ID of another store, or of another form.
+        var other = (byte[])entryId.Clone();
+        other[5] ^= 0xFF;
+        Assert.False(store.TryGetNid(other, out _));
+        Assert.False(store.TryGetNid(entryId.AsSpan(0, 20), out _));
+    }
+
+    [Fact]
+    public void The_contents_table_gives_a_summary_of_each_message()
+    {
+        using var pst = PstFile.Open(Mixed());
+        var inbox = Folder(pst.Store, "Inbox");
+        var summaries = inbox.EnumerateMessages().OrderBy(s => s.Subject).ToList();
+        Assert.Equal(["Invoice März", "Newsletter"], summaries.Select(s => s.Subject));
+
+        var invoice = summaries[0];
+        Assert.Same(inbox, invoice.Folder);
+        Assert.Equal(NidType.NormalMessage, invoice.Nid.Type);
+        Assert.Equal("IPM.Note", invoice.MessageClass);
+        Assert.Equal("Alice", invoice.SenderName);
+        Assert.Equal("Erica", invoice.DisplayTo);
+        Assert.Equal(SampleStores.March, invoice.ReceivedTime);
+        Assert.False(invoice.IsRead);
+        Assert.True(invoice.HasAttachments);
+        Assert.Equal(PstImportance.Normal, invoice.Importance);
+        Assert.Equal(PstSensitivity.Normal, invoice.Sensitivity);
+        Assert.True(invoice.Size > 100_000);
+        Assert.True(summaries[1].IsRead);
+        Assert.False(summaries[1].HasAttachments);
+
+        // The summary and the message agree.
+        var message = invoice.Open();
+        Assert.Equal(invoice.Nid, message.Nid);
+        Assert.Equal(invoice.Subject, message.Subject);
+        Assert.Equal(invoice.Size, message.Size);
+        Assert.Equal(invoice.Flags, message.Flags);
+        Assert.Equal(message.Nid, pst.Store.GetMessage(invoice.Nid).Nid);
+
+        Assert.Empty(inbox.EnumerateAssociatedMessages());
+    }
+
+    [Fact]
+    public void A_mail_reads_back_with_what_it_was_written_with()
+    {
+        var path = _dir.File("mail.pst");
+        var index = Conversation.CreateIndex(new DateTime(2026, 1, 2, 3, 4, 5, DateTimeKind.Utc), Conversation.IdFromText("Figures"));
+        Pst.Write(path, top =>
+        {
+            var mail = SampleStores.Mail("Quarterly figures", read: false);
+            mail.Body = "Figures attached.";
+            mail.DisplayTo = "Erica; Bob";
+            mail.DisplayCc = "Carol";
+            mail.DisplayBcc = "Dave";
+            mail.Recipients.Add(new RecipientItem { DisplayName = "Erica", EmailAddress = "erica@example.com", RecipientType = PropertyTags.RecipTypeTo });
+            mail.Recipients.Add(new RecipientItem { DisplayName = "Bob", EmailAddress = "/O=EXAMPLE/OU=SITE/CN=RECIPIENTS/CN=BOB", AddressType = "EX", RecipientType = PropertyTags.RecipTypeTo });
+            mail.Recipients.Add(new RecipientItem { DisplayName = "Carol", EmailAddress = "carol@example.com", RecipientType = PropertyTags.RecipTypeCc });
+            mail.Recipients.Add(new RecipientItem { DisplayName = "Dave", EmailAddress = "dave@example.com", RecipientType = PropertyTags.RecipTypeBcc });
+            mail.ReplyTo.Add(new RecipientItem { DisplayName = "Team", EmailAddress = "team@example.com" });
+            mail.ReplyTo.Add(new RecipientItem { DisplayName = "Größe", EmailAddress = "groesse@example.com" });
+            mail.Categories.AddRange(["Red category", "Finance"]);
+            mail.InternetMessageId = "<figures@example.com>";
+            mail.InReplyTo = "<question@example.com>";
+            mail.References = "<start@example.com> <question@example.com>";
+            mail.TransportHeaders = "Received: from example.com\r\nSubject: Quarterly figures\r\n";
+            mail.ConversationTopic = "Figures";
+            mail.ConversationIndex = index;
+            mail.Importance = PropertyTags.ImportanceHigh;
+            mail.Sensitivity = PropertyTags.SensitivityPrivate;
+            mail.FollowUpFlag = FollowUpFlag.Flagged;
+            mail.IsDraft = true;
+            mail.IsFromMe = true;
+            mail.SubmitTimeUtc = SampleStores.March.AddMinutes(-5);
+            mail.CreationTimeUtc = SampleStores.March.AddMinutes(-10);
+            mail.LastModificationTimeUtc = SampleStores.March.AddMinutes(1);
+            top.AddFolder("Inbox").AddMessage(mail);
+        });
+
+        using var pst = PstFile.Open(path);
+        var message = Folder(pst.Store, "Inbox").EnumerateMessages().Single().Open();
+        Assert.False(message.IsAttached);
+        Assert.Equal("IPM.Note", message.MessageClass);
+        Assert.Equal("Quarterly figures", message.Subject);
+        Assert.Equal("Figures attached.", message.GetBodyText());
+        Assert.Null(message.GetBodyHtml());
+        Assert.Null(message.GetBodyRtf());
+        Assert.Equal(PstBodyFormat.PlainText, message.BodyFormat);
+
+        var from = Assert.IsType<PstAddress>(message.From);
+        Assert.Equal(("Alice", "alice@example.com", "SMTP", "alice@example.com"), (from.DisplayName, from.EmailAddress, from.AddressType, from.SmtpAddress));
+        Assert.Equal("Alice <alice@example.com>", from.ToString());
+        Assert.Equal("alice@example.com", message.Sender?.SmtpAddress);
+        Assert.Equal(("Erica; Bob", "Carol", "Dave"), (message.DisplayTo, message.DisplayCc, message.DisplayBcc));
+
+        var recipients = message.GetRecipients();
+        Assert.Equal(["Erica", "Bob", "Carol", "Dave"], recipients.Select(r => r.DisplayName));
+        Assert.Equal([PstRecipientType.To, PstRecipientType.To, PstRecipientType.Cc, PstRecipientType.Bcc], recipients.Select(r => r.Type));
+        Assert.Equal("erica@example.com", recipients[0].SmtpAddress);
+        Assert.Equal(("EX", "/O=EXAMPLE/OU=SITE/CN=RECIPIENTS/CN=BOB"), (recipients[1].AddressType, recipients[1].EmailAddress));
+        Assert.Null(recipients[1].SmtpAddress);
+        Assert.Same(recipients, message.GetRecipients());
+
+        var replyTo = message.GetReplyTo();
+        Assert.Equal(["Team <team@example.com>", "Größe <groesse@example.com>"], replyTo.Select(a => a.ToString()));
+        Assert.All(replyTo, a => Assert.Equal("SMTP", a.AddressType));
+
+        Assert.Equal(["Red category", "Finance"], message.Categories);
+        Assert.Equal("<figures@example.com>", message.InternetMessageId);
+        Assert.Equal("<question@example.com>", message.InReplyTo);
+        Assert.Equal("<start@example.com> <question@example.com>", message.References);
+        Assert.Equal("Received: from example.com\r\nSubject: Quarterly figures\r\n", message.TransportHeaders);
+        Assert.Equal("Figures", message.ConversationTopic);
+        Assert.Equal(index, message.ConversationIndex);
+        Assert.Equal(PstImportance.High, message.Importance);
+        Assert.Equal(PstSensitivity.Private, message.Sensitivity);
+        Assert.Equal(FollowUpFlag.Flagged, message.FollowUpFlag);
+        Assert.True(message.IsDraft);
+        Assert.False(message.IsRead);
+        Assert.Equal(PstMessageFlags.Unsent | PstMessageFlags.FromMe, message.Flags & (PstMessageFlags.Unsent | PstMessageFlags.FromMe));
+        Assert.Equal(SampleStores.March, message.ReceivedTime);
+        Assert.Equal(SampleStores.March.AddMinutes(-5), message.SentTime);
+        Assert.Equal(SampleStores.March.AddMinutes(-10), message.CreationTime);
+        Assert.Equal(SampleStores.March.AddMinutes(1), message.LastModificationTime);
+        Assert.False(message.HasAttachments);
+        Assert.Empty(message.GetAttachments());
+    }
+
+    [Fact]
+    public void Html_and_rtf_bodies_read_back()
+    {
+        var path = _dir.File("bodies.pst");
+        var fromHtml = Encoding.ASCII.GetBytes(@"{\rtf1\ansi\ansicpg1252\fromhtml1 \deff0{\fonttbl{\f0 Arial;}}{\*\htmltag <p>}Hi{\*\htmltag </p>}}");
+        var fromText = Encoding.ASCII.GetBytes(@"{\rtf1\ansi\ansicpg1252\fromtext \deff0{\fonttbl{\f0 Arial;}}Line\par Next}");
+        Pst.Write(path, top =>
+        {
+            var inbox = top.AddFolder("Inbox");
+            var html = SampleStores.Mail("HTML", read: true);
+            html.BodyHtml = "<html><body><p>Grüße aus Köln</p></body></html>";
+            inbox.AddMessage(html);
+
+            var rtf = SampleStores.Mail("RTF", read: true);
+            rtf.Body = string.Empty;
+            rtf.Properties.Add(Property.Binary(0x1009, RtfTests.SimpleExample));
+            rtf.Properties.Add(Property.Int32(PropertyTags.NativeBody, 2));
+            inbox.AddMessage(rtf);
+
+            var encapsulatedHtml = SampleStores.Mail("RTF with HTML", read: true);
+            encapsulatedHtml.Properties.Add(Property.Binary(0x1009, RtfTests.Uncompressed(fromHtml, padding: 0)));
+            inbox.AddMessage(encapsulatedHtml);
+
+            var encapsulatedText = SampleStores.Mail("RTF with text", read: true);
+            encapsulatedText.Body = string.Empty;
+            encapsulatedText.Properties.Add(Property.Binary(0x1009, RtfTests.Uncompressed(fromText, padding: 3)));
+            inbox.AddMessage(encapsulatedText);
+
+            // An HTML body in the code page the message names for it, and 8-bit strings in the one it names for them.
+            var cyrillic = SampleStores.Mail("Cyrillic", read: true);
+            var windows1251 = CodePagesEncodingProvider.Instance.GetEncoding(1251)!;
+            cyrillic.Properties.Add(new Property(PropertyTags.Html, PropertyType.Binary, windows1251.GetBytes("<p>Привет</p>")));
+            cyrillic.Properties.Add(Property.Int32(PropertyTags.InternetCodepage, 1251));
+            cyrillic.Properties.Add(Property.Int32(0x3FFD, 1251));
+            cyrillic.Properties.Add(new Property(PropertyTags.TransportMessageHeaders, PropertyType.String8, [.. windows1251.GetBytes("Тема: тест"), 0]));
+            inbox.AddMessage(cyrillic);
+
+            var damaged = SampleStores.Mail("Damaged RTF", read: true);
+            var broken = (byte[])RtfTests.SimpleExample.Clone();
+            broken[30] ^= 0x10;
+            damaged.Properties.Add(Property.Binary(0x1009, broken));
+            inbox.AddMessage(damaged);
+        });
+
+        using (var pst = PstFile.Open(path))
+        {
+            var inbox = Folder(pst.Store, "Inbox");
+            PstMessage Open(string subject) => inbox.EnumerateMessages().Single(s => s.Subject == subject).Open();
+
+            var html = Open("HTML");
+            Assert.Equal(PstBodyFormat.Html, html.BodyFormat);
+            Assert.Equal("<html><body><p>Grüße aus Köln</p></body></html>", html.GetBodyHtml());
+
+            var rtf = Open("RTF");
+            Assert.Equal(PstBodyFormat.Rtf, rtf.BodyFormat);
+            Assert.Equal("{\\rtf1\\ansi\\ansicpg1252\\pard hello world}\r\n", rtf.GetBodyRtf());
+            Assert.Null(rtf.GetBodyHtml());
+            Assert.Equal(string.Empty, rtf.GetBodyText());
+
+            var encapsulatedHtml = Open("RTF with HTML");
+            Assert.Equal("<p>Hi</p>", encapsulatedHtml.GetBodyHtml());
+            Assert.Equal("RTF with HTML", encapsulatedHtml.GetBodyText());
+
+            var encapsulatedText = Open("RTF with text");
+            Assert.Equal("Line\r\nNext", encapsulatedText.GetBodyText());
+            Assert.Null(encapsulatedText.GetBodyHtml());
+
+            var cyrillic = Open("Cyrillic");
+            Assert.Equal("<p>Привет</p>", cyrillic.GetBodyHtml());
+            Assert.Equal("Тема: тест", cyrillic.TransportHeaders);
+
+            var damaged = Open("Damaged RTF");
+            Assert.Throws<PstFormatException>(() => damaged.GetBodyRtf());
+            Assert.Equal("Damaged RTF", damaged.GetBodyText());
+        }
+
+        // Without checksums, what is left of the damaged RTF is read.
+        using (var pst = PstFile.Open(path, new PstReadOptions { VerifyChecksums = false }))
+        {
+            var damaged = Folder(pst.Store, "Inbox").EnumerateMessages().Single(s => s.Subject == "Damaged RTF").Open();
+            Assert.StartsWith("{\\rtf1", damaged.GetBodyRtf());
+        }
+    }
+
+    [Fact]
+    public void Attachments_and_an_attached_mail_read_back()
+    {
+        var path = _dir.File("attachments.pst");
+        SampleStores.WriteMixed(path);
+        using var pst = PstFile.Open(path);
+        var store = pst.Store;
+
+        var invoice = Folder(store, "Inbox").EnumerateMessages().Single(s => s.Subject == "Invoice März").Open();
+        Assert.True(invoice.HasAttachments);
+        var attachments = invoice.GetAttachments();
+        Assert.Same(attachments, invoice.GetAttachments());
+        Assert.Equal(["invoice.pdf", "empty.txt"], attachments.Select(a => a.FileName));
+
+        var pdf = attachments[0];
+        Assert.Equal(PstAttachMethod.ByValue, pdf.Method);
+        Assert.False(pdf.IsMessage);
+        Assert.Equal("application/pdf", pdf.MimeType);
+        Assert.Equal(100_000, pdf.ContentLength);
+        Assert.True(pdf.Size >= 100_000);
+        Assert.Equal(SampleStores.Bytes(100_000, seed: 1), pdf.GetContent());
+        using (var stream = pdf.OpenRead())
+            Assert.Equal(SampleStores.Bytes(100_000, seed: 1), ReadAll(stream));
+        Assert.False(pdf.IsHidden);
+        Assert.False(pdf.IsRenderedInBody);
+        Assert.Null(pdf.ContentId);
+        Assert.Throws<InvalidOperationException>(() => pdf.OpenMessage());
+
+        Assert.Equal(0, attachments[1].ContentLength);
+        Assert.Empty(attachments[1].GetContent());
+
+        var forward = Folder(store, "Inbox/Projects").EnumerateMessages().Single().Open();
+        var attached = Assert.Single(forward.GetAttachments());
+        Assert.True(attached.IsMessage);
+        Assert.Equal(PstAttachMethod.EmbeddedMessage, attached.Method);
+        Assert.Throws<InvalidOperationException>(() => attached.GetContent());
+        Assert.Throws<InvalidOperationException>(() => attached.OpenRead());
+        Assert.Throws<InvalidOperationException>(() => attached.ContentLength);
+
+        var inner = attached.OpenMessage();
+        Assert.True(inner.IsAttached);
+        Assert.Equal("Original question", inner.Subject);
+        Assert.Equal("Alice", inner.From?.DisplayName);
+        var notes = Assert.Single(inner.GetAttachments());
+        Assert.Equal("notes.txt", notes.FileName);
+        Assert.Equal("inner"u8.ToArray(), notes.GetContent());
+    }
+
+    [Fact]
+    public void Inline_pictures_and_contact_photos_are_marked()
+    {
+        var path = _dir.File("inline.pst");
+        Pst.Write(path, top =>
+        {
+            var mail = SampleStores.Mail("Logo", read: true);
+            mail.BodyHtml = "<img src=\"cid:logo@example\">";
+            mail.Attachments.Add(new AttachmentItem { FileName = "logo.png", Content = [1, 2, 3], MimeType = "image/png", ContentId = "logo@example", IsInline = true });
+            top.AddFolder("Inbox").AddMessage(mail);
+            var contacts = top.AddFolder("Contacts");
+            contacts.ContainerClass = "IPF.Contact";
+            var contact = new ContactItem { DisplayName = "Erica Mustermann", Email = "erica@example.com", Photo = [9, 8, 7] };
+            contacts.AddContact(contact);
+        });
+
+        using var pst = PstFile.Open(path);
+        var logo = Assert.Single(Folder(pst.Store, "Inbox").EnumerateMessages().Single().Open().GetAttachments());
+        Assert.Equal("logo@example", logo.ContentId);
+        Assert.True(logo.IsRenderedInBody);
+        Assert.True(logo.IsHidden);
+        Assert.Equal("image/png", logo.MimeType);
+
+        var contact = Folder(pst.Store, "Contacts").EnumerateMessages().Single().Open();
+        Assert.Equal("IPM.Contact", contact.MessageClass);
+        var photo = Assert.Single(contact.GetAttachments());
+        Assert.True(photo.IsContactPhoto);
+        Assert.Equal([9, 8, 7], photo.GetContent());
+        var email = PropertyName.FromLid(PropertySets.Address, ItemsLids.Email1DisplayName + 3);
+        Assert.True(contact.TryGetNamedValue(email, out var value));
+        Assert.Equal("erica@example.com", value.GetString());
+        Assert.False(contact.TryGetNamedValue(PropertyName.FromName(PropertySets.PublicStrings, "No such name"), out _));
+    }
+
+    [Fact]
+    public void Appointments_are_messages_with_named_properties()
+    {
+        using var pst = PstFile.Open(Mixed());
+        var review = Folder(pst.Store, "Calendar").EnumerateMessages().Single().Open();
+        Assert.Equal("IPM.Appointment", review.MessageClass);
+        Assert.Equal("Review", review.Subject);
+        Assert.True(review.TryGetNamedValue(PropertyName.FromLid(PropertySets.Appointment, ItemsLids.AppointmentStartWhole), out var start));
+        Assert.Equal(SampleStores.March, start.GetDateTime());
+    }
+
+    [Fact]
+    public void A_large_store_reads_through_the_API()
+    {
+        var path = _dir.File("large.pst");
+        SampleStores.WriteLarge(path);
+
+        using (var pst = PstFile.Open(path))
+        {
+            var bulk = Folder(pst.Store, "Bulk");
+            var summaries = bulk.EnumerateMessages().ToList();
+            Assert.Equal(SampleStores.ManyMessages, summaries.Count);
+            Assert.Equal(SampleStores.ManyMessages, bulk.ContentCount);
+            Assert.Equal(Enumerable.Range(0, SampleStores.ManyMessages).Select(i => $"Message {i:D4}"), summaries.Select(s => s.Subject).Order());
+            Assert.All(summaries, s => Assert.Equal(int.Parse(s.Subject!.AsSpan(8)) % 3 == 0, s.IsRead));
+
+            var big = Folder(pst.Store, "Big");
+            var many = big.EnumerateMessages().Single(s => s.Subject == "Many attachments").Open();
+            var attachments = many.GetAttachments();
+            Assert.Equal(SampleStores.ManyAttachments, attachments.Count);
+            for (int i = 0; i < attachments.Count; i += 37)
+            {
+                Assert.Equal($"part{i:D3}.bin", attachments[i].FileName);
+                Assert.Equal(SampleStores.Bytes(64 + i, seed: i), attachments[i].GetContent());
+            }
+
+            var large = Assert.Single(big.EnumerateMessages().Single(s => s.Subject == "Large attachment").Open().GetAttachments());
+            Assert.Equal(SampleStores.LargeAttachmentLength, large.ContentLength);
+            using var stream = large.OpenRead();
+            Assert.Equal(SampleStores.LargeContentHash, Convert.ToHexString(SHA256.HashData(stream)));
+        }
+
+        // Above the length limit, the content is refused as a whole but streams.
+        using (var pst = PstFile.Open(path, new PstReadOptions { MaxValueLength = 1024 * 1024 }))
+        {
+            var large = Assert.Single(Folder(pst.Store, "Big").EnumerateMessages().Single(s => s.Subject == "Large attachment").Open().GetAttachments());
+            Assert.Throws<PstValueTooLargeException>(() => large.GetContent());
+            using var stream = large.OpenRead();
+            Assert.Equal(SampleStores.LargeContentHash, Convert.ToHexString(SHA256.HashData(stream)));
+        }
+    }
+
+    [Fact]
+    public void Messages_read_in_parallel_read_as_in_sequence()
+    {
+        var path = _dir.File("large.pst");
+        SampleStores.WriteLarge(path);
+        using var pst = PstFile.Open(path);
+        var summaries = Folder(pst.Store, "Bulk").EnumerateMessages().ToList();
+        var sequential = summaries.Select(s => s.Open().Subject + "|" + s.Open().GetBodyText()).ToList();
+        var parallel = new string[summaries.Count];
+        Parallel.For(0, summaries.Count, i =>
+        {
+            var message = summaries[i].Open();
+            parallel[i] = message.Subject + "|" + message.GetBodyText();
+        });
+        Assert.Equal(sequential, parallel);
+    }
+
+    [Fact]
+    public void Reply_to_entries_of_other_kinds_keep_their_names()
+    {
+        // A list of two entry IDs: one of an address book (not a one-off), one one-off with 8-bit strings.
+        var addressBook = new byte[28];
+        addressBook[4] = 0xDC;
+        var oneOff = new List<byte>(new byte[4]);
+        oneOff.AddRange(new byte[] { 0x81, 0x2B, 0x1F, 0xA4, 0xBE, 0xA3, 0x10, 0x19, 0x9D, 0x6E, 0x00, 0xDD, 0x01, 0x0F, 0x54, 0x02 });
+        oneOff.AddRange(new byte[] { 0, 0, 0, 0 });
+        oneOff.AddRange(Encoding.ASCII.GetBytes("Narrow\0SMTP\0narrow@example.com\0"));
+        var list = EntryId.FlatList([addressBook, oneOff.ToArray()]);
+
+        var path = _dir.File("replyto.pst");
+        Pst.Write(path, top =>
+        {
+            var mail = SampleStores.Mail("Reply to", read: true);
+            mail.Properties.Add(Property.Binary(PropertyTags.ReplyRecipientEntries, list));
+            mail.Properties.Add(Property.Unicode(PropertyTags.ReplyRecipientNames, "Book entry; Narrow"));
+            var broken = SampleStores.Mail("Broken reply to", read: true);
+            var cut = list.AsSpan(0, 20).ToArray();
+            broken.Properties.Add(Property.Binary(PropertyTags.ReplyRecipientEntries, cut));
+            var inbox = top.AddFolder("Inbox");
+            inbox.AddMessage(mail);
+            inbox.AddMessage(broken);
+        });
+
+        using var pst = PstFile.Open(path);
+        var inbox = Folder(pst.Store, "Inbox");
+        var replyTo = inbox.EnumerateMessages().Single(s => s.Subject == "Reply to").Open().GetReplyTo();
+        Assert.Equal(2, replyTo.Count);
+        Assert.Equal(("Book entry", null), (replyTo[0].DisplayName, replyTo[0].EmailAddress));
+        Assert.Equal(("Narrow", "narrow@example.com", "narrow@example.com"), (replyTo[1].DisplayName, replyTo[1].EmailAddress, replyTo[1].SmtpAddress));
+        Assert.Throws<PstFormatException>(() => inbox.EnumerateMessages().Single(s => s.Subject == "Broken reply to").Open().GetReplyTo());
+    }
+
+    [Fact]
+    public void A_subject_marker_is_left_out()
+    {
+        Assert.Equal("RE: Hello", PstMessage.CleanSubject("\u0001\u0004RE: Hello"));
+        Assert.Equal("Hello", PstMessage.CleanSubject("Hello"));
+        Assert.Equal("\u0001", PstMessage.CleanSubject("\u0001"));
+        Assert.Null(PstMessage.CleanSubject(null));
+    }
+
+    [Fact]
+    public void A_folder_or_message_that_a_table_lists_but_the_file_lacks_is_reported_where_it_is_read()
+    {
+        using var pst = PstFile.Open(Mixed());
+        var missing = new PstFolder(pst.Store, new Nid(NidType.NormalFolder, 0x7FF0), parent: null);
+        Assert.Equal(new Nid(NidType.NormalFolder, 0x7FF0), missing.Nid);
+        Assert.Throws<PstFormatException>(() => missing.Name);
+        Assert.Throws<PstFormatException>(() => missing.Parent);
+        Assert.Empty(missing.GetFolders());
+        Assert.Empty(missing.EnumerateMessages());
+    }
+
+    [Fact]
+    public void Everything_the_API_offers_reads_from_a_sound_file()
+    {
+        using (var pst = PstFile.Open(Mixed()))
+        {
+            var (read, damaged) = ApiWalker.Walk(pst);
+            Assert.Equal(0, damaged);
+            Assert.True(read > 50, $"Only {read} objects read.");
+        }
+
+        var large = _dir.File("large.pst");
+        SampleStores.WriteLarge(large);
+        using (var pst = PstFile.Open(large))
+            Assert.Equal(0, ApiWalker.Walk(pst).Damaged);
+    }
+
+    private string Mixed()
+    {
+        var path = _dir.File("mixed.pst");
+        if (!File.Exists(path)) SampleStores.WriteMixed(path);
+        return path;
+    }
+
+    /// <summary>The folder at a path below the top of the store, e.g. "Inbox/Projects".</summary>
+    internal static PstFolder Folder(PstStore store, string path)
+    {
+        var folder = store.IpmSubtree ?? store.RootFolder;
+        foreach (var name in path.Split('/'))
+            folder = folder.GetFolders().FirstOrDefault(f => f.Name == name)
+                ?? throw new Xunit.Sdk.XunitException($"No folder {name} in {folder.Name}: {string.Join(", ", folder.GetFolders().Select(f => f.Name))}");
+        return folder;
+    }
+
+    private static byte[] ReadAll(Stream stream)
+    {
+        using var copy = new MemoryStream();
+        stream.CopyTo(copy);
+        return copy.ToArray();
+    }
+}

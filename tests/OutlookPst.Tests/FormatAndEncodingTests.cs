@@ -63,6 +63,13 @@ public sealed class FormatAndEncodingTests : IDisposable
     }
 
     [Fact]
+    public void The_default_options_decode_8_bit_strings_as_Windows_1252()
+    {
+        Assert.Equal(1252, PstReadOptions.Default.AnsiEncoding.CodePage);
+        Assert.Equal(1252, new PstReadOptions().AnsiEncoding.CodePage);
+    }
+
+    [Fact]
     public void Permutation_follows_the_table_of_the_specification()
     {
         // mpbbCrypt of MS-PST 5.1: its first table maps 0 to 0x41, 1 to 0x36 and 0xFF to 0x3D.

@@ -24,7 +24,9 @@ public sealed class ReaderRoundTripTests : IDisposable
         using var pst = PstFile.Open(path);
         var read = ReaderSnapshot.Read(pst);
 
-        SnapshotAssert.Equal(XstSnapshot.Read(path).Folders, read);
+        var expected = XstSnapshot.Read(path).Folders;
+        SnapshotAssert.Equal(expected, read);
+        SnapshotAssert.Equal(expected, ApiSnapshot.Read(pst));
         Assert.Equal(["Invoice März", "Newsletter"], read["Inbox"].Select(m => m.Subject));
         Assert.Equal("Fwd: Original question", Assert.Single(read["Inbox/Projects"]).Subject);
     }
@@ -242,7 +244,9 @@ public sealed class ReaderRoundTripTests : IDisposable
         SampleStores.WriteLarge(path);
 
         using var pst = PstFile.Open(path);
-        SnapshotAssert.Equal(XstSnapshot.Read(path).Folders, ReaderSnapshot.Read(pst));
+        var expected = XstSnapshot.Read(path).Folders;
+        SnapshotAssert.Equal(expected, ReaderSnapshot.Read(pst));
+        SnapshotAssert.Equal(expected, ApiSnapshot.Read(pst));
     }
 
     [Fact]

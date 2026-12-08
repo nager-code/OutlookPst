@@ -44,6 +44,26 @@ internal static class SnapshotAssert
         }
     }
 
+    /// <summary>The recipients and bodies of two views of a store, message by message.</summary>
+    public static void Equal(
+        IReadOnlyDictionary<string, List<MessageDetails>> expected,
+        IReadOnlyDictionary<string, List<MessageDetails>> actual)
+    {
+        Assert.Equal(expected.Keys.Order(StringComparer.Ordinal), actual.Keys.Order(StringComparer.Ordinal));
+        foreach (var (path, messages) in expected)
+        {
+            var read = actual[path];
+            Assert.True(messages.Count == read.Count, $"{path}: {messages.Count} messages expected, {read.Count} read.");
+            for (int i = 0; i < messages.Count; i++)
+            {
+                string where = $"{path}[{i}]";
+                Same(string.Join("\n", messages[i].Recipients), string.Join("\n", read[i].Recipients), where, "recipients");
+                Same(messages[i].BodyFormat, read[i].BodyFormat, where, "body format");
+                Same(messages[i].Body, read[i].Body, where, $"{messages[i].BodyFormat} body");
+            }
+        }
+    }
+
     private static void Same(string? expected, string? actual, string where, string what)
     {
         if (!string.Equals(expected, actual, StringComparison.Ordinal))

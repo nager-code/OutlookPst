@@ -31,6 +31,79 @@ public sealed class RealFileTests
 
     [Theory]
     [MemberData(nameof(SmallMailboxes))]
+    public async Task The_messaging_API_reads_an_Enron_mailbox_like_XstReader_reads_it(string mailbox)
+    {
+        var path = await Mailbox(mailbox);
+
+        using var pst = PstFile.Open(path);
+        var store = pst.Store;
+        Assert.Equal("Top of Personal Folders", store.IpmSubtree?.Name);
+        Assert.Equal("Deleted Items", store.GetSpecialFolder(SpecialFolder.DeletedItems)?.Name);
+        SnapshotAssert.Equal(XstSnapshot.Read(path).Folders, ApiSnapshot.Read(pst));
+        AssertDetails(path, pst);
+        Assert.Equal(0, ApiWalker.Walk(pst).Damaged);
+    }
+
+    [Fact]
+    public async Task The_largest_Enron_mailbox_has_the_recipients_and_bodies_XstReader_finds()
+    {
+        var path = await TestFiles.EnronLay();
+
+        using var pst = PstFile.Open(path);
+        var details = AssertDetails(path, pst);
+        Assert.True(details.Values.SelectMany(m => m).Sum(m => m.Recipients.Count) > 50_000);
+        Assert.True(details.Values.SelectMany(m => m).Count(m => m.BodyFormat == "Rtf") > 20);
+    }
+
+    [Fact]
+    public async Task The_HTML_bodies_of_an_OST_read_like_XstReader_reads_them()
+    {
+        var path = await TestFiles.Ost2013();
+
+        using var pst = PstFile.Open(path);
+        var store = pst.Store;
+        // The store of an OST names its folders with entry IDs of Exchange, not of the file: only the Inbox, which
+        // the receive folder table names by node, is known.
+        Assert.Null(store.IpmSubtree);
+        Assert.Equal("Inbox", store.GetSpecialFolder(SpecialFolder.Inbox)?.Name);
+        Assert.Equal("IPM_SUBTREE", store.GetSpecialFolder(SpecialFolder.Inbox)?.Parent?.Name);
+        Assert.Equal(0, ApiWalker.Walk(pst).Damaged);
+        var details = AssertDetails(path, pst);
+        var html = details.Values.SelectMany(m => m).Where(m => m.BodyFormat == "Html").Select(m => m.Body).ToList();
+        Assert.Equal(3, html.Count);
+        Assert.All(html, body => Assert.False(string.IsNullOrWhiteSpace(body)));
+    }
+
+    [Fact]
+    public async Task The_items_of_an_Outlook_file_read_through_the_messaging_API()
+    {
+        var path = await TestFiles.DistributionList();
+
+        using var pst = PstFile.Open(path);
+        Assert.Equal(0, ApiWalker.Walk(pst).Damaged);
+        var details = AssertDetails(path, pst);
+        var rtf = Assert.Single(details.Values.SelectMany(m => m), m => m.BodyFormat == "Rtf");
+        Assert.StartsWith("{\\rtf1", rtf.Body);
+
+        var store = pst.Store;
+        var items = new List<PstMessage>();
+        void Walk(PstFolder folder)
+        {
+            items.AddRange(folder.EnumerateMessages().Select(s => s.Open()));
+            foreach (var child in folder.GetFolders()) Walk(child);
+        }
+        Walk(store.RootFolder);
+        var contact = items.First(m => m.MessageClass == "IPM.Contact");
+        // PidLidEmail1EmailAddress, three after PidLidEmail1DisplayName.
+        Assert.True(contact.TryGetNamedValue(PropertyName.FromLid(PropertySets.Address, ItemsLids.Email1DisplayName + 3), out var email));
+        Assert.Equal("contact1@rjohnson.id.au", email.GetString());
+        Assert.Contains(items, m => m.MessageClass == "IPM.DistList");
+        Assert.NotNull(store.GetSpecialFolder(SpecialFolder.Contacts));
+        Assert.NotNull(store.GetSpecialFolder(SpecialFolder.Calendar));
+    }
+
+    [Theory]
+    [MemberData(nameof(SmallMailboxes))]
     public async Task Every_node_of_an_Enron_mailbox_reads_with_checksums_verified(string mailbox)
     {
         using var pst = PstFile.Open(await Mailbox(mailbox), new PstReadOptions { VerifyChecksums = true });
@@ -146,6 +219,16 @@ public sealed class RealFileTests
         Parallel.For(0, results.Length, new ParallelOptions { MaxDegreeOfParallelism = 8 }, i => results[i] = PstWalker.Walk(pst));
 
         Assert.All(results, r => Assert.Equal(expected, r));
+    }
+
+    /// <summary>The recipients and bodies the messaging API reads are those XstReader reads, in the format it picks.</summary>
+    private static Dictionary<string, List<MessageDetails>> AssertDetails(string path, PstFile pst)
+    {
+        var expected = XstSnapshot.Details(path);
+        var read = ApiSnapshot.Details(pst, (folder, index) =>
+            expected.TryGetValue(folder, out var messages) && index < messages.Count ? messages[index].BodyFormat : null);
+        SnapshotAssert.Equal(expected, read);
+        return read;
     }
 
     private static Task<string> Mailbox(string name) => name switch

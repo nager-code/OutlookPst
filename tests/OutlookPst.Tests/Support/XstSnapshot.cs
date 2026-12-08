@@ -17,6 +17,19 @@ internal sealed record MessageSnapshot(
     IReadOnlyList<AttachmentSnapshot> Attachments);
 
 /// <summary>
+/// The recipients of a message and its body in one format, as an independent reader (XstReader) sees them. Each
+/// recipient is "type|name|address", cleaned like the strings of <see cref="MessageSnapshot"/>.
+/// </summary>
+internal sealed record MessageDetails(IReadOnlyList<string> Recipients, string? BodyFormat, string? Body)
+{
+    public static string Recipient(int type, string? name, string? address) =>
+        $"{type}|{ReaderSnapshot.Sanitize(name ?? string.Empty)}|{ReaderSnapshot.Sanitize(address ?? string.Empty)}";
+
+    public override string ToString() =>
+        $"[{string.Join("; ", Recipients)}] {BodyFormat}: {(Body is { Length: > 200 } ? Body[..200] + "…" : Body)}";
+}
+
+/// <summary>
 /// The whole content of a PST, read with XstReader: an implementation that shares no code with OutlookPst, so a file
 /// it reads as expected was not only understood by the code that wrote it.
 /// </summary>
@@ -52,6 +65,39 @@ internal sealed class XstSnapshot
             }
             Walk(TopOfStore(file.RootFolder), string.Empty);
             return new XstSnapshot(folders);
+        }
+        finally
+        {
+            Release(file);
+        }
+    }
+
+    /// <summary>
+    /// The recipients and the body of every message below the top of the store, by folder path, in the order of
+    /// <see cref="Read"/>; the body in the format XstReader picks for it. Recipients XstReader
+    /// makes up from the properties of the message (the sender, for one) are left out.
+    /// </summary>
+    public static Dictionary<string, List<MessageDetails>> Details(string path)
+    {
+        var file = new XstFile(path);
+        try
+        {
+            var folders = new Dictionary<string, List<MessageDetails>>(StringComparer.Ordinal);
+            void Walk(XstFolder folder, string prefix)
+            {
+                foreach (var child in folder.Folders)
+                {
+                    var childPath = prefix.Length == 0 ? child.DisplayName : prefix + "/" + child.DisplayName;
+                    folders[childPath] = child.GetMessages().Select(m => new MessageDetails(
+                        m.Recipients.Items.Where(r => !r.IsGeneratedFromMessageProperties)
+                            .Select(r => MessageDetails.Recipient((int)r.RecipientType, r.DisplayName, r.Address)).ToList(),
+                        m.Body?.Format.ToString(),
+                        m.Body?.Text)).ToList();
+                    Walk(child, childPath);
+                }
+            }
+            Walk(TopOfStore(file.RootFolder), string.Empty);
+            return folders;
         }
         finally
         {

@@ -60,6 +60,33 @@ try
             return Fail("the attachment does not read back");
     }
 
+    // The same through the messaging API: store, special folder, summary, message, body, recipient, attachment.
+    using (var pst = PstFile.Open(path))
+    {
+        var inbox = Assert(pst.Store.GetSpecialFolder(SpecialFolder.Inbox), "the store names no Inbox");
+        var mail = Assert(inbox.EnumerateMessages().SingleOrDefault(), "the API finds no mail in the Inbox").Open();
+        if (mail.Subject != "Native AOT" || mail.From?.SmtpAddress != "alice@example.com")
+            return Fail("the subject or the sender does not read back through the API");
+        if (mail.GetBodyHtml()?.Contains("Hello from a trimmed program") != true)
+            return Fail("the HTML body does not read back through the API");
+        if (mail.GetRecipients().SingleOrDefault()?.SmtpAddress != "bob@example.com")
+            return Fail("the recipient does not read back through the API");
+        var attachment = Assert(mail.GetAttachments().SingleOrDefault(), "the API finds no attachment");
+        if (attachment.FileName != "a.txt" || Encoding.ASCII.GetString(attachment.GetContent()) != "attachment")
+            return Fail("the attachment does not read back through the API");
+    }
+
+    // Compressed RTF (an uncompressed one, MS-OXRTFCP 2.1.3.1) with HTML in it, in a code page from the provider.
+    var rtf = Encoding.ASCII.GetBytes(@"{\rtf1\ansi\ansicpg1251\fromhtml1 {\*\htmltag <p>}\'cf\'f0\'e8\'e2\'e5\'f2{\*\htmltag </p>}}");
+    var compressed = new byte[16 + rtf.Length];
+    BitConverter.TryWriteBytes(compressed.AsSpan(0), rtf.Length + 12);
+    BitConverter.TryWriteBytes(compressed.AsSpan(4), rtf.Length);
+    "MELA"u8.CopyTo(compressed.AsSpan(8));
+    rtf.CopyTo(compressed, 16);
+    if (!OutlookPst.Rtf.RtfEncapsulation.TryExtractHtml(OutlookPst.Rtf.CompressedRtf.Decompress(compressed), out var html)
+        || html != "<p>\u041F\u0440\u0438\u0432\u0435\u0442</p>")
+        return Fail("the HTML in an RTF body does not read back");
+
     Console.WriteLine($"OK: {new FileInfo(path).Length} bytes written and read back");
     return 0;
 }
