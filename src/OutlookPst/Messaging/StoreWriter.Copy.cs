@@ -1109,19 +1109,22 @@ public sealed partial class StoreWriter
         if (table != null) AddColumnsOf(tc, table);
         if (!copied.IsSearchFolder) AddColumns(tc, ContentsColumns);
 
+        // The columns are all known before the first row, so the rows can be written one at a time: the table of a
+        // folder with very many messages is not held as a whole.
+        foreach (var moved in copied.MovedIn) AddColumns(tc, moved.Columns);
+        var columns = tc.ColumnTags.ToList();
+        var rows = tc.Write(new TableBlocks(_ndb));
+
         if (table != null)
             foreach (var row in table.Rows)
                 if (!copied.RemovedRows.Contains(row.RowId))
-                    tc.AddRow(row.RowId, WithChanges(row.RowId, CellsOf(row), table.Columns.Select(c => c.Tag)));
+                    rows.AddRow(row.RowId, WithChanges(row.RowId, CellsOf(row), table.Columns.Select(c => c.Tag)));
         foreach (var moved in copied.MovedIn)
-        {
-            AddColumns(tc, moved.Columns);
-            tc.AddRow(moved.RowId, WithChanges(moved.RowId, new Dictionary<uint, byte[]>(moved.Cells), tc.ColumnTags));
-        }
+            rows.AddRow(moved.RowId, WithChanges(moved.RowId, new Dictionary<uint, byte[]>(moved.Cells), columns));
         foreach (var row in RowsOf(folder))
-            tc.AddRow(row.RowId, ContentsCells(row));
+            rows.AddRow(row.RowId, ContentsCells(row));
 
-        var (bid, sub) = Stage(tc.Build());
+        var (bid, sub) = Stage(rows);
         _ndb.AddNode(node?.Nid ?? new Nid(NidType.ContentsTable, folder.Nid.Index), bid, sub, node?.ParentNid ?? NoNid);
     }
 

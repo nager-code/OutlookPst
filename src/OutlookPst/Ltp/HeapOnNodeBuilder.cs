@@ -36,11 +36,27 @@ public sealed class HeapOnNodeBuilder
         public int ItemBytes;
     }
 
+    /// <summary>The most blocks a heap can span: an HID names the block in 16 bits.</summary>
+    public const int MaxBlocks = 0x10000;
+
     private readonly byte _clientSig;
-    private readonly List<BlockState> _blocks = new List<BlockState> { new BlockState() };
+    private readonly List<BlockState?> _blocks = new List<BlockState?> { new BlockState() };
+    private readonly Action<int, byte[]>? _blockDone;
 
     /// <summary>Creates a heap builder for the given higher-level client type.</summary>
     public HeapOnNodeBuilder(byte clientSig) => _clientSig = clientSig;
+
+    /// <summary>
+    /// Creates a heap builder that hands every block on as soon as nothing more goes into it, so that a heap of
+    /// many blocks is never held as a whole. <paramref name="blockDone"/> gets the index of the block and its
+    /// payload: the blocks after the first in their order as they fill, and on <see cref="Finish"/> the last
+    /// block and then the first one, which names the user root and so is only known at the end.
+    /// </summary>
+    internal HeapOnNodeBuilder(byte clientSig, Action<int, byte[]> blockDone)
+    {
+        _clientSig = clientSig;
+        _blockDone = blockDone ?? throw new ArgumentNullException(nameof(blockDone));
+    }
 
     /// <summary>The HID designated as the heap's user root (HNHDR.hidUserRoot).</summary>
     public Hid UserRoot { get; set; } = Hid.Null;
@@ -57,13 +73,17 @@ public sealed class HeapOnNodeBuilder
             throw new ArgumentException($"Heap item {item.Length} exceeds max {MaxItemSize}; use a subnode.", nameof(item));
 
         int blockIndex = _blocks.Count - 1;
-        if (!Fits(_blocks[blockIndex], blockIndex, item.Length))
+        if (!Fits(_blocks[blockIndex]!, blockIndex, item.Length))
         {
+            if (_blocks.Count >= MaxBlocks)
+                throw new NotSupportedException($"A heap holds at most {MaxBlocks} blocks; the values of this one need more.");
+            // Nothing more goes into the block that is full. The first one waits for the user root.
+            if (_blockDone != null && blockIndex > 0) HandOn(blockIndex, isFinal: false);
             _blocks.Add(new BlockState());
             blockIndex = _blocks.Count - 1;
         }
 
-        var block = _blocks[blockIndex];
+        var block = _blocks[blockIndex]!;
         block.Items.Add(item);
         block.ItemBytes += item.Length;
         return new Hid(block.Items.Count, blockIndex); // hidIndex is 1-based within the block
@@ -87,9 +107,26 @@ public sealed class HeapOnNodeBuilder
         return HnPageHdrSize;
     }
 
+    private void HandOn(int blockIndex, bool isFinal)
+    {
+        byte[] payload = BuildBlock(blockIndex, isFinal);
+        _blocks[blockIndex] = null;
+        _blockDone!(blockIndex, payload);
+    }
+
+    /// <summary>Hands on the blocks not handed on yet: the last one, then the first one. Nothing can be added after.</summary>
+    internal void Finish()
+    {
+        if (_blockDone == null) throw new InvalidOperationException("This heap hands no blocks on; use Build().");
+        int last = _blocks.Count - 1;
+        if (last > 0) HandOn(last, isFinal: true);
+        HandOn(0, isFinal: last == 0);
+    }
+
     /// <summary>Serializes the HN, returning one raw block payload per data block.</summary>
     public IReadOnlyList<byte[]> Build()
     {
+        if (_blockDone != null) throw new InvalidOperationException("This heap hands its blocks on; use Finish().");
         var result = new List<byte[]>(_blocks.Count);
         for (int bi = 0; bi < _blocks.Count; bi++)
             result.Add(BuildBlock(bi, isFinal: bi == _blocks.Count - 1));
@@ -98,7 +135,7 @@ public sealed class HeapOnNodeBuilder
 
     private byte[] BuildBlock(int blockIndex, bool isFinal)
     {
-        var block = _blocks[blockIndex];
+        var block = _blocks[blockIndex] ?? throw new InvalidOperationException("The block was handed on already.");
         int header = HeaderSize(blockIndex);
         int cReal = block.Items.Count;
 

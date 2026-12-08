@@ -22,9 +22,12 @@ The writer streams a new file from front to back:
 * `Ndb.NdbWriter` appends blocks as they are added and keeps only one small index entry per block and per node. At
   the end it writes the node and block B-trees, fills in the allocation maps and writes the header.
 * `Ltp.PropertyContextBuilder`, `TableContextBuilder`, `HeapOnNodeBuilder` and `BthBuilder` turn properties and
-  rows into heap blocks; values too large for the heap go into subnodes.
+  rows into heap blocks; values too large for the heap go into subnodes. `TableContextWriter` lays a table out row
+  by row and hands the blocks of its heap and of its rows on as they fill.
 * `Messaging.StoreWriter` builds the store: message store, root and search folders, the folder tree, the contents,
-  hierarchy and associated tables, named properties, and every message with its recipients and attachments.
+  hierarchy and associated tables, named properties, and every message with its recipients and attachments. The
+  rows of the contents tables wait in a temporary file until the file is completed and are then written row by
+  row, so a folder with a million messages takes no more memory than a small one, the index entries aside.
 * `Messaging.PstExportSession` puts a bounded queue in front of the store writer: any number of threads add items,
   and one writer thread of its own writes them in order. It splits the output into further files at a chosen size
   or before the limit Outlook accepts, and can seal a part as a complete file at a checkpoint.

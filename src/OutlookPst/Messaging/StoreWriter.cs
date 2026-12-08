@@ -451,10 +451,10 @@ public sealed partial class StoreWriter : IDisposable
         var (hierBid, hierSub) = Stage(hier.Build());
         _ndb.AddNode(new Nid(NidType.HierarchyTable, f.Nid.Index), hierBid, hierSub, NoNid);
 
-        var contents = AddColumns(new TableContextBuilder(), ContentsColumns);
+        var contents = AddColumns(new TableContextBuilder(), ContentsColumns).Write(new TableBlocks(_ndb));
         foreach (var row in RowsOf(f))
             contents.AddRow(row.RowId, ContentsCells(row));
-        var (contBid, contSub) = Stage(contents.Build());
+        var (contBid, contSub) = Stage(contents);
         _ndb.AddNode(new Nid(NidType.ContentsTable, f.Nid.Index), contBid, contSub, NoNid);
 
         var fai = AddColumns(new TableContextBuilder(), AssocContentsColumns);
@@ -1042,6 +1042,55 @@ public sealed partial class StoreWriter : IDisposable
         // thousands of mails) or a message carries very many attachments.
         Bid subBid = entries.Count > 0 ? SubnodeBlockBuilder.Build(_ndb, entries) : NoBid;
         return (dataBid, subBid);
+    }
+
+    // Finishes a table that was written row by row (TableContextBuilder.Write with a TableBlocks): its blocks are
+    // in the file already, what is left are the lists over them.
+    private (Bid data, Bid sub) Stage(TableContextWriter table)
+    {
+        Nid? rowMatrix = table.Finish();
+        return ((TableBlocks)table.Sink).Complete(rowMatrix);
+    }
+
+    // Writes the blocks of a table as they fill, so that the contents table of a folder with very many messages is
+    // never held as a whole.
+    private sealed class TableBlocks : TableContextWriter.ISink
+    {
+        private readonly NdbOutput _ndb;
+        private readonly List<Bid> _heapBids = new List<Bid>();
+        private readonly List<int> _heapLengths = new List<int>();
+        private readonly List<Bid> _rowBids = new List<Bid>();
+        private readonly List<int> _rowLengths = new List<int>();
+        private readonly List<SlEntry> _subnodes = new List<SlEntry>();
+
+        public TableBlocks(NdbOutput ndb) => _ndb = ndb;
+
+        // The first block of the heap comes last, and is the first of the list.
+        public void HeapBlock(int index, byte[] block)
+        {
+            Bid bid = _ndb.AddBlock(block);
+            if (index == 0) { _heapBids.Insert(0, bid); _heapLengths.Insert(0, block.Length); }
+            else { _heapBids.Add(bid); _heapLengths.Add(block.Length); }
+        }
+
+        // A block of rows holds whole rows only. All but the last are stored as full blocks, as every block of a
+        // data tree but the last has to be (see DataTreeBuilder.BuildRowMatrix); what follows the rows is unused.
+        public void RowBlock(byte[] rows, bool last)
+        {
+            if (!last && rows.Length < PstConstants.MaxBlockDataSize) Array.Resize(ref rows, PstConstants.MaxBlockDataSize);
+            _rowBids.Add(_ndb.AddBlock(rows));
+            _rowLengths.Add(rows.Length);
+        }
+
+        public void LargeCell(Nid nid, byte[] data) => _subnodes.Add(new SlEntry(nid, DataTreeBuilder.Build(_ndb, data), NoBid));
+
+        public (Bid data, Bid sub) Complete(Nid? rowMatrix)
+        {
+            Bid data = DataTreeBuilder.BuildFromWrittenBlocks(_ndb, _heapBids, _heapLengths);
+            if (rowMatrix is Nid nid)
+                _subnodes.Add(new SlEntry(nid, DataTreeBuilder.BuildFromWrittenBlocks(_ndb, _rowBids, _rowLengths), NoBid));
+            return (data, _subnodes.Count > 0 ? SubnodeBlockBuilder.Build(_ndb, _subnodes) : NoBid);
+        }
     }
 
     // The columns of every folder's hierarchy, contents and FAI table: the ones this writer fills and the "template"

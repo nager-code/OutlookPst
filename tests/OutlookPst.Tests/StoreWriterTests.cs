@@ -1,5 +1,6 @@
 using System.Text;
 using OutlookPst.Foundation;
+using OutlookPst.Ltp;
 using OutlookPst.Messaging;
 using OutlookPst.Tests.Support;
 
@@ -56,6 +57,118 @@ public sealed class StoreWriterTests : IDisposable
 
         var rows = Assert.Single(Directory.GetFiles(spool));
         Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(rows));
+    }
+
+    // ----- a folder with very many messages -----
+
+    [Fact]
+    public void A_table_written_row_by_row_hands_its_blocks_on_while_the_rows_come()
+    {
+        static TableContextBuilder Columns() => new TableContextBuilder()
+            .AddColumn(PropertyTags.Subject, PropertyType.String)
+            .AddColumn(PropertyTags.MessageSize, PropertyType.Integer32)
+            .AddColumn(PropertyTags.MessageDeliveryTime, PropertyType.Time);
+        static Dictionary<uint, byte[]> Cells(int i)
+        {
+            // Now and then a subject too long for the heap, and a row without a time.
+            string subject = i % 997 == 5 ? new string((char)('a' + i % 26), 2500) : $"Message {i} about the report of the quarter that just ended";
+            var cells = new Dictionary<uint, byte[]>
+            {
+                [TableContextBuilder.Tag(PropertyTags.Subject, PropertyType.String)] = Encoding.Unicode.GetBytes(subject),
+                [TableContextBuilder.Tag(PropertyTags.MessageSize, PropertyType.Integer32)] = BitConverter.GetBytes(i * 3),
+            };
+            if (i % 5 != 0) cells[TableContextBuilder.Tag(PropertyTags.MessageDeliveryTime, PropertyType.Time)] = BitConverter.GetBytes(March.AddMinutes(i).ToFileTimeUtc());
+            return cells;
+        }
+        static uint RowId(int i) => (uint)(0x200000 - i * 32 + 4); // not in the order of the rows
+
+        const int rows = 20000;
+        var atOnce = Columns();
+        var parts = new TableParts();
+        var writer = Columns().Write(parts);
+        for (int i = 0; i < rows; i++)
+        {
+            atOnce.AddRow(RowId(i), Cells(i));
+            writer.AddRow(RowId(i), Cells(i));
+        }
+
+        // Before the table is finished the writer has let go of the blocks that are full: of the heap all but the
+        // first one, which names the root, and of the rows all but the block the last row is in.
+        int heapBlocksBefore = parts.Heap.Count, rowBlocksBefore = parts.RowBlocks.Count, largeCellsBefore = parts.LargeCells.Count;
+        Nid? rowMatrix = writer.Finish();
+        var expected = atOnce.Build();
+
+        Assert.True(heapBlocksBefore > 200, $"{heapBlocksBefore} blocks of the heap were handed on before the end.");
+        Assert.True(heapBlocksBefore >= expected.MainBlocks.Count - 25, $"{heapBlocksBefore} of {expected.MainBlocks.Count} blocks of the heap were handed on before the end.");
+        Assert.Equal(parts.RowBlocks.Count - 1, rowBlocksBefore);
+        Assert.Equal(parts.LargeCells.Count, largeCellsBefore);
+
+        // And the table is the one that is built at once.
+        Assert.Equal(expected.MainBlocks.Count, parts.Heap.Count);
+        for (int i = 0; i < expected.MainBlocks.Count; i++) Assert.Equal(expected.MainBlocks[i], parts.Heap[i]);
+        Assert.Equal(expected.RowMatrix!.Value.Nid, rowMatrix);
+        Assert.Equal(expected.RowMatrix.Value.Rows, parts.RowBlocks.SelectMany(block => block).ToArray());
+        Assert.Equal(expected.Subnodes.Select(s => s.Nid), parts.LargeCells.Select(c => c.Nid));
+        Assert.Equal(expected.Subnodes.Select(s => s.Data!.Length), parts.LargeCells.Select(c => c.Data.Length));
+    }
+
+    private sealed class TableParts : TableContextWriter.ISink
+    {
+        public readonly SortedList<int, byte[]> Heap = new();
+        public readonly List<byte[]> RowBlocks = new();
+        public readonly List<(Nid Nid, byte[] Data)> LargeCells = new();
+        private bool _lastRowBlock;
+
+        public void HeapBlock(int index, byte[] block) => Heap.Add(index, block);
+
+        public void RowBlock(byte[] rows, bool last)
+        {
+            Assert.False(_lastRowBlock, "A block of rows came after the last one.");
+            _lastRowBlock = last;
+            RowBlocks.Add(rows);
+        }
+
+        public void LargeCell(Nid nid, byte[] data) => LargeCells.Add((nid, data));
+    }
+
+    [Fact]
+    public void A_folder_with_very_many_messages_is_listed_whole_in_the_file_and_in_a_copy_of_it()
+    {
+        const int count = 20000;
+        static string Subject(int i) => i == 7777 ? new string('L', 2000) : $"Mail {i:D5}";
+
+        var path = _dir.File("many.pst");
+        using (var file = new FileStream(path, FileMode.Create, FileAccess.ReadWrite))
+        using (var output = new PstOutputStream(file))
+        using (var store = new StoreWriter { MaxRowsInMemory = 3000 })
+        {
+            store.Begin(output);
+            var inbox = store.GetOrCreateFolder("Inbox", "IPF.Note");
+            for (int i = 0; i < count; i++) store.AddMessage(inbox, Mail(Subject(i), read: i % 4 == 0));
+            store.Complete();
+        }
+
+        var copy = _dir.File("many-copy.pst");
+        using (var pst = PstFile.Open(path))
+        {
+            var folder = Inbox(pst);
+            Assert.Equal(count, folder.ContentCount);
+            Assert.Equal(count - count / 4, folder.UnreadCount);
+            Assert.Equal(Enumerable.Range(0, count).Select(Subject), folder.EnumerateMessages().Select(m => m.Subject));
+            Assert.Equal(Subject(7777), folder.EnumerateMessages().ElementAt(7777).Open().Subject);
+            Assert.Equal(Subject(count - 1), folder.EnumerateMessages().Last().Open().Subject);
+
+            using var session = PstExportSession.CreateCopy(pst, copy);
+            session.AddMessage(FolderPath.FromNames("Inbox"), Mail("One more", read: false));
+            Assert.Empty(session.Complete().Failures);
+        }
+
+        using var copied = PstFile.Open(copy);
+        Assert.Equal(Enumerable.Range(0, count).Select(Subject).Append("One more"), Inbox(copied).EnumerateMessages().Select(m => m.Subject));
+        Assert.Equal(count + 1, Inbox(copied).ContentCount);
+
+        static PstFolder Inbox(PstFile pst) =>
+            pst.Store.RootFolder.GetFolders().Single(f => f.Name == "Top of Personal Folders").GetFolders().Single(f => f.Name == "Inbox");
     }
 
     /// <summary>A message with a message attached, that has a message attached, and so on.</summary>

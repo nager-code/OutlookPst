@@ -20,7 +20,20 @@ public static class BthBuilder
         HeapOnNodeBuilder hn, IReadOnlyList<byte[]> leafRecords, int cbKey, int cbEnt)
     {
         if (leafRecords == null) throw new ArgumentNullException(nameof(leafRecords));
-        if (leafRecords.Count == 0) return (Hid.Null, 0);
+        return Build(hn, leafRecords.Count, (index, record) => leafRecords[index].AsSpan(0, record.Length).CopyTo(record), cbKey, cbEnt);
+    }
+
+    /// <summary>Writes the leaf record at <paramref name="index"/> (cbKey + cbEnt bytes) into <paramref name="record"/>.</summary>
+    internal delegate void RecordWriter(int index, Span<byte> record);
+
+    /// <summary>
+    /// As the other <c>Build</c>, for leaf records that are not held as arrays of their own: <paramref name="write"/>
+    /// gives the record at an index, in key order.
+    /// </summary>
+    internal static (Hid Root, byte IdxLevels) Build(
+        HeapOnNodeBuilder hn, int leafCount, RecordWriter write, int cbKey, int cbEnt)
+    {
+        if (leafCount == 0) return (Hid.Null, 0);
 
         int leafSize = cbKey + cbEnt;
         int idxSize = cbKey + 4; // intermediate record: key + hidNextLevel
@@ -29,7 +42,7 @@ public static class BthBuilder
         if (maxLeaf < 1 || maxIdx < 1) throw new ArgumentException("Key/entry sizes too large for the heap.");
 
         // Leaf level: chunk records into heap items, remembering each item's first key and HID.
-        var level = PackLevel(hn, leafRecords, leafSize, cbKey, maxLeaf);
+        var level = PackLevel(hn, leafCount, write, leafSize, cbKey, maxLeaf);
 
         byte idxLevels = 0;
         while (level.Count > 1)
@@ -42,7 +55,7 @@ public static class BthBuilder
                 new SpanWriter(rec.AsSpan(cbKey)).WriteUInt32(hid.Value);
                 indexRecords.Add(rec);
             }
-            level = PackLevel(hn, indexRecords, idxSize, cbKey, maxIdx);
+            level = PackLevel(hn, indexRecords.Count, (index, record) => indexRecords[index].CopyTo(record), idxSize, cbKey, maxIdx);
             idxLevels++;
         }
 
@@ -50,18 +63,18 @@ public static class BthBuilder
     }
 
     private static List<(byte[] FirstKey, Hid Hid)> PackLevel(
-        HeapOnNodeBuilder hn, IReadOnlyList<byte[]> records, int recordSize, int cbKey, int maxPerItem)
+        HeapOnNodeBuilder hn, int count, RecordWriter write, int recordSize, int cbKey, int maxPerItem)
     {
         var result = new List<(byte[], Hid)>();
-        for (int i = 0; i < records.Count; i += maxPerItem)
+        for (int i = 0; i < count; i += maxPerItem)
         {
-            int n = Math.Min(maxPerItem, records.Count - i);
+            int n = Math.Min(maxPerItem, count - i);
             var item = new byte[n * recordSize];
             for (int k = 0; k < n; k++)
-                Array.Copy(records[i + k], 0, item, k * recordSize, recordSize);
+                write(i + k, item.AsSpan(k * recordSize, recordSize));
 
             var firstKey = new byte[cbKey];
-            Array.Copy(records[i], 0, firstKey, 0, cbKey);
+            Array.Copy(item, 0, firstKey, 0, cbKey);
             result.Add((firstKey, hn.Add(item)));
         }
         return result;
