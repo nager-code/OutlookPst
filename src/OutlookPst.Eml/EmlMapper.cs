@@ -183,7 +183,15 @@ public static class EmlMapper
         var appointment = content.Appointment;
         if (content.Method == "REQUEST" && appointment.Response == MeetingResponse.None)
             appointment.Response = MeetingResponse.NotResponded;
-        var item = appointment.ToMessageItem();
+        MessageItem item;
+        try
+        {
+            item = appointment.ToMessageItem();
+        }
+        catch (Exception)
+        {
+            return; // a calendar that says what no appointment can hold, a start in the year 1500: an ordinary mail too
+        }
 
         msg.MessageClass = messageClass;
         msg.Properties.AddRange(item.Properties);

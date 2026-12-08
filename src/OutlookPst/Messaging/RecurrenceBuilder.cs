@@ -22,6 +22,13 @@ public static class RecurrenceBuilder
     private const uint NeverEndDate = 0x5AE980DF;
     private const int MaxOccurrences = 5000;
 
+    // The largest interval Outlook lets a series have. A rule that names more (INTERVAL=134217728) made the
+    // period, counted in minutes or months, wrap around to zero.
+    private const int MaxInterval = 999;
+
+    // The last day a series can name: NeverEndDate, the last day of the year 4500 (MS-OXOCAL 2.2.1.44.1).
+    private static readonly DateTime LastDate = new DateTime(4500, 12, 31, 0, 0, 0, DateTimeKind.Unspecified);
+
     private const ushort OverrideSubject = 0x0001;
     private const ushort OverrideLocation = 0x0010;
 
@@ -52,7 +59,7 @@ public static class RecurrenceBuilder
 
         DateTime start = zone.ToLocal(startUtc);
         int durationMinutes = (int)Math.Max(0, (endUtc - startUtc).TotalMinutes);
-        int interval = Math.Max(1, r.Interval);
+        int interval = Math.Clamp(r.Interval, 1, MaxInterval);
         uint dayMask = (uint)(r.Days != RecurrenceDays.None ? r.Days : (RecurrenceDays)(1 << (int)start.DayOfWeek));
         bool nth = r.WeekOfMonth > 0 && (r.Frequency == RecurrenceFrequency.Monthly || r.Frequency == RecurrenceFrequency.Yearly);
 
@@ -100,7 +107,7 @@ public static class RecurrenceBuilder
                 break;
             case RecurrenceEnd.ByDate:
                 endType = 0x00002021;
-                DateTime until = zone.ToLocal(r.UntilUtc).Date;
+                DateTime until = r.UntilUtc >= LastDate ? LastDate : zone.ToLocal(r.UntilUtc).Date; // "until the year 9999"
                 var within = Occurrences(r, start, dayMask, nth).TakeWhile(d => d <= until).ToList();
                 occurrenceCount = (uint)Math.Max(1, within.Count);
                 endDate = Minutes1601(within.Count > 0 ? within[within.Count - 1] : start.Date);
@@ -249,22 +256,36 @@ public static class RecurrenceBuilder
     private static DateTime WeekStart(DateTime date, DayOfWeek firstDayOfWeek) =>
         date.AddDays(-(((int)date.DayOfWeek - (int)firstDayOfWeek + 7) % 7));
 
-    // The dates (local, at midnight) the pattern produces, from the first occurrence on.
+    // The dates (local, at midnight) the pattern produces, from the first occurrence on: at least that one, and
+    // none after the last day a series can name.
     private static IEnumerable<DateTime> Occurrences(Recurrence r, DateTime start, uint dayMask, bool nth)
     {
-        int interval = Math.Max(1, r.Interval);
+        bool any = false;
+        foreach (var day in AllOccurrences(r, start, dayMask, nth))
+        {
+            if (day > LastDate) break;
+            any = true;
+            yield return day;
+        }
+
+        if (!any) yield return start.Date;
+    }
+
+    private static IEnumerable<DateTime> AllOccurrences(Recurrence r, DateTime start, uint dayMask, bool nth)
+    {
+        int interval = Math.Clamp(r.Interval, 1, MaxInterval);
         DateTime first = start.Date;
         int produced = 0;
 
         switch (r.Frequency)
         {
             case RecurrenceFrequency.Daily:
-                for (int i = 0; i < MaxOccurrences; i++) yield return first.AddDays((long)i * interval);
+                for (int i = 0; i < MaxOccurrences && first <= LastDate; i++) yield return first.AddDays((long)i * interval);
                 yield break;
 
             case RecurrenceFrequency.Weekly:
                 DateTime week = WeekStart(first, r.FirstDayOfWeek);
-                while (produced < MaxOccurrences)
+                while (produced < MaxOccurrences && week <= LastDate)
                 {
                     for (int d = 0; d < 7; d++)
                     {
@@ -280,7 +301,7 @@ public static class RecurrenceBuilder
             default:
                 int step = r.Frequency == RecurrenceFrequency.Monthly ? interval : interval * 12;
                 var month = new DateTime(first.Year, first.Month, 1);
-                while (produced < MaxOccurrences)
+                while (produced < MaxOccurrences && month <= LastDate)
                 {
                     DateTime day = nth
                         ? NthWeekday(month, dayMask, Math.Min(r.WeekOfMonth, 5))

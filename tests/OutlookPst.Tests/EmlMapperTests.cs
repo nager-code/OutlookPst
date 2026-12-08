@@ -138,6 +138,29 @@ public sealed class EmlMapperTests
         Assert.Contains("Innermost", text);
     }
 
+    [Theory]
+    [InlineData("DTSTART;TZID=Europe/Berlin:20240101T090000\r\nRRULE:FREQ=DAILY;COUNT=3", "IPM.Schedule.Meeting.Request")]
+    [InlineData("DTSTART:20240101T090000Z\r\nRRULE:FREQ=DAILY;INTERVAL=134217728", "IPM.Schedule.Meeting.Request")]
+    [InlineData("DTSTART:20240101T090000Z\r\nRRULE:FREQ=YEARLY;INTERVAL=1073741824", "IPM.Schedule.Meeting.Request")]
+    [InlineData("DTSTART:20240101T090000Z\r\nRRULE:FREQ=YEARLY;INTERVAL=4;COUNT=3000", "IPM.Schedule.Meeting.Request")]
+    [InlineData("DTSTART:20240101T090000Z\r\nRRULE:FREQ=WEEKLY;INTERVAL=1000000;COUNT=2", "IPM.Schedule.Meeting.Request")]
+    [InlineData("DTSTART:15000101T090000Z", "IPM.Note")]
+    [InlineData("SUMMARY:No start at all", "IPM.Note")]
+    [InlineData("DTSTART;TZID=Europe/Berlin:20240101T090000\r\nRRULE:FREQ=DAILY;UNTIL=99991231T235959Z", "IPM.Schedule.Meeting.Request")]
+    public void An_invitation_whose_calendar_no_appointment_can_hold_stays_a_mail(string calendar, string expectedClass)
+    {
+        var eml = Encoding.ASCII.GetBytes(
+            "From: a@example.com\r\nTo: b@example.com\r\nSubject: Invite\r\nDate: Mon, 1 Jan 2024 10:00:00 +0000\r\nMIME-Version: 1.0\r\n" +
+            "Content-Type: text/calendar; method=REQUEST; charset=utf-8\r\n\r\n" +
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:x@example.com\r\nSUMMARY:S\r\n" + calendar +
+            "\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n");
+
+        var item = EmlMapper.ToMessageItem(eml);
+
+        Assert.Equal("Invite", item.Subject);
+        Assert.Equal(expectedClass, item.MessageClass);
+    }
+
     /// <summary>A mail that has a mail attached, that has a mail attached, and so on.</summary>
     private static byte[] Nested(int levels)
     {
