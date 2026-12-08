@@ -103,6 +103,42 @@ public sealed class ExportSessionTests : IDisposable
     }
 
     [Fact]
+    public void A_next_part_that_cannot_be_opened_stops_the_export_and_says_why()
+    {
+        var path = _dir.File("split.pst");
+        Directory.CreateDirectory(_dir.File("split-002.pst")); // in the way of the second part
+        var payload = new byte[300_000];
+        var session = Pst.CreateSplit(path, maxBytesPerFile: 1_000_000);
+        try
+        {
+            // Adding stops with the failure too, sooner or later: the writer runs behind the queue.
+            try
+            {
+                for (int i = 0; i < 12; i++)
+                {
+                    var mail = StoreWriterTests.Mail($"Mail {i:D2}", read: true);
+                    mail.Attachments.Add(new AttachmentItem { FileName = "data.bin", Content = payload });
+                    session.AddMessage("Inbox", mail, "IPF.Note");
+                }
+            }
+            catch (InvalidOperationException)
+            {
+            }
+
+            // Not an ObjectDisposedException from a file that was closed twice.
+            var failure = Assert.Throws<InvalidOperationException>(() => session.Complete());
+            Assert.True(failure.InnerException is IOException or UnauthorizedAccessException, failure.InnerException?.ToString());
+        }
+        finally
+        {
+            session.Dispose();
+        }
+
+        // The first part was finished before the second was tried, and opens on its own.
+        Assert.NotEmpty(XstSnapshot.Read(path).SubjectsIn("Inbox"));
+    }
+
+    [Fact]
     public void A_checkpoint_seals_a_part_that_opens_on_its_own()
     {
         var path = _dir.File("resumable.pst");

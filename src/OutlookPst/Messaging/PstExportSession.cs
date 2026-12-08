@@ -764,10 +764,23 @@ public sealed class PstExportSession : IDisposable
 
     private void OpenNextPart()
     {
+        // The part counts as the current one only once it is open: until then the last one finished is.
+        var output = _openOutput(_partIndex + 1);
+        var store = new StoreWriter { StoreDisplayName = _displayName };
+        try
+        {
+            store.Begin(output);
+        }
+        catch
+        {
+            store.Dispose();
+            if (_ownsOutputs) output.Dispose();
+            throw;
+        }
+
         _partIndex++;
-        _output = _openOutput(_partIndex);
-        _store = new StoreWriter { StoreDisplayName = _displayName };
-        _store.Begin(_output);
+        _output = output;
+        _store = store;
         _currentPartCounted = false;
         foreach (var (path, kind) in _specialFolders)
             _store.SetSpecialFolder(_store.GetOrCreateFolder(path, null), kind);
@@ -778,7 +791,17 @@ public sealed class PstExportSession : IDisposable
     private PstPart RollToNextPart()
     {
         var part = FinalizeCurrentPart();
-        OpenNextPart();
+        try
+        {
+            OpenNextPart();
+        }
+        catch
+        {
+            // The part before is whole and closed, and there is none after it: nothing is left to finish or to
+            // let go of. Complete() then says why the export stopped, and Dispose() has nothing to do.
+            Interlocked.Exchange(ref _released, 1);
+            throw;
+        }
         return part;
     }
 

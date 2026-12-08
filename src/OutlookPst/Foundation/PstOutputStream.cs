@@ -13,6 +13,7 @@ public sealed class PstOutputStream : IDisposable
 {
     private readonly Stream _stream;
     private readonly bool _leaveOpen;
+    private bool _disposed;
     private long _position;
 
     /// <summary>Wraps a seekable, writable stream. The stream must be empty/at position 0.</summary>
@@ -40,7 +41,7 @@ public sealed class PstOutputStream : IDisposable
         while (remaining > 0)
         {
             int chunk = Math.Min(remaining, zeros.Length);
-            _stream.Write(GetArray(zeros.Slice(0, chunk)), 0, chunk);
+            _stream.Write(zeros.Slice(0, chunk));
             remaining -= chunk;
         }
         _position = length;
@@ -50,7 +51,7 @@ public sealed class PstOutputStream : IDisposable
     public long Append(ReadOnlySpan<byte> data)
     {
         long start = _position;
-        _stream.Write(GetArray(data), 0, data.Length);
+        _stream.Write(data);
         _position += data.Length;
         return start;
     }
@@ -69,7 +70,7 @@ public sealed class PstOutputStream : IDisposable
             while (pad > 0)
             {
                 int chunk = Math.Min(pad, zeros.Length);
-                _stream.Write(GetArray(zeros.Slice(0, chunk)), 0, chunk);
+                _stream.Write(zeros.Slice(0, chunk));
                 _position += chunk;
                 pad -= chunk;
             }
@@ -87,7 +88,7 @@ public sealed class PstOutputStream : IDisposable
             throw new ArgumentOutOfRangeException(nameof(offset), "Patch range lies outside written data.");
         long resume = _stream.Position;
         _stream.Seek(offset, SeekOrigin.Begin);
-        _stream.Write(GetArray(data), 0, data.Length);
+        _stream.Write(data);
         _stream.Seek(resume, SeekOrigin.Begin);
     }
 
@@ -117,18 +118,11 @@ public sealed class PstOutputStream : IDisposable
         else _stream.Flush();
     }
 
-    // netstandard2.0 Stream has no Span overload; copy through a pooled-free temporary.
-    // Kept private and small; hot paths pass already-materialized arrays via Append(byte[]).
-    private static byte[] GetArray(ReadOnlySpan<byte> data)
-    {
-        var arr = new byte[data.Length];
-        data.CopyTo(arr);
-        return arr;
-    }
-
     /// <inheritdoc/>
     public void Dispose()
     {
+        if (_disposed) return;
+        _disposed = true;
         _stream.Flush();
         if (!_leaveOpen) _stream.Dispose();
     }
