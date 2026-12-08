@@ -1,14 +1,27 @@
 using System;
+using System.Buffers.Binary;
 using OutlookPst.Foundation;
 
 namespace OutlookPst.Ndb;
 
 /// <summary>
-/// The values needed to write a Unicode PST HEADER (MS-PST 2.2.2.6) and its embedded ROOT
-/// (2.2.2.5). All offsets/file sizes are 64-bit.
+/// The HEADER of a PST or OST file (MS-PST 2.2.2.6) with its ROOT (2.2.2.5): what the reader found in a file, or
+/// what the writer is to write. The writer writes Unicode files without encoding only; the other values of
+/// <see cref="Format"/> and <see cref="Encoding"/> come from files that were read.
 /// </summary>
 public sealed class PstHeader
 {
+    /// <summary>The variant of the format.</summary>
+    public PstFormat Format { get; set; } = PstFormat.Unicode;
+    /// <summary>How the data blocks are encoded (<c>bCryptMethod</c>).</summary>
+    public BlockEncoding Encoding { get; set; } = BlockEncoding.None;
+    /// <summary>True for an OST file (an offline copy of a mailbox, <c>wMagicClient</c> "SO"), false for a PST ("SM").</summary>
+    public bool IsOst { get; set; }
+    /// <summary>The file format version (<c>wVer</c>): 14 or 15 for ANSI, 23 for Unicode, 36 for 4 KB pages.</summary>
+    public ushort Version { get; set; } = PstConstants.VersionUnicode;
+    /// <summary>The client file format version (<c>wVerClient</c>).</summary>
+    public ushort ClientVersion { get; set; } = PstConstants.VersionClient;
+
     /// <summary>Next block BID counter (raw value, advances by 4 per block).</summary>
     public ulong BidNextB { get; set; }
     /// <summary>Next page BID counter.</summary>
@@ -24,10 +37,17 @@ public sealed class PstHeader
     public ulong IbAMapLast { get; set; }
     /// <summary>Total free space across all AMaps.</summary>
     public ulong CbAMapFree { get; set; }
+    /// <summary>Total free space across all PMaps (deprecated; written as zero).</summary>
+    public ulong CbPMapFree { get; set; }
     /// <summary>Reference to the NBT root page.</summary>
     public Bref BrefNbt { get; set; }
     /// <summary>Reference to the BBT root page.</summary>
     public Bref BrefBbt { get; set; }
+    /// <summary>
+    /// Whether the allocation maps are valid (<c>fAMapValid</c>): 0 when they are not and must be rebuilt before
+    /// space is allocated, 1 or 2 when they are.
+    /// </summary>
+    public byte AMapValid { get; set; } = 0x02;
 
     /// <summary>The default rgnid array a blank PST starts with (MS-PST 2.2.2.6).</summary>
     public static uint[] CreateDefaultRgnid()
@@ -49,6 +69,8 @@ public static class HeaderWriter
     {
         if (h.Rgnid == null || h.Rgnid.Length != 32)
             throw new ArgumentException("Rgnid must contain exactly 32 entries.", nameof(h));
+        if (h.Format != PstFormat.Unicode || h.Encoding != BlockEncoding.None)
+            throw new NotSupportedException("Only Unicode files without block encoding are written.");
 
         var buffer = new byte[PstConstants.HeaderSize];
         var w = new SpanWriter(buffer);

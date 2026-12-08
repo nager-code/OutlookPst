@@ -1,0 +1,114 @@
+using System;
+using System.IO;
+using System.Threading;
+using OutlookPst.Foundation;
+using OutlookPst.Ltp;
+using OutlookPst.Messaging;
+using OutlookPst.Ndb;
+
+namespace OutlookPst;
+
+/// <summary>
+/// A PST or OST file opened for reading. It gives the nodes of the file (<see cref="Nodes"/>), their property and
+/// table contexts, and the names of the named properties. Nothing is changed in the file.
+/// </summary>
+/// <remarks>
+/// <para>The file is read on demand: opening it reads the header only, and every look-up reads the pages and blocks
+/// it needs. Other programs may keep writing the file while it is open; what they write after it was opened may not
+/// be seen.</para>
+/// <para>An instance and what is read from it may be used from several threads at once.</para>
+/// <para>A file that is damaged, or was prepared to do harm, makes the reader throw a <see cref="PstFormatException"/>
+/// at the structure that failed its checks; a value larger than <see cref="PstReadOptions.MaxValueLength"/> a
+/// <see cref="PstValueTooLargeException"/>. Both are <see cref="IOException"/>s.</para>
+/// </remarks>
+/// <example>
+/// <code>
+/// using var pst = PstFile.Open("archive.pst");
+/// var store = pst.ReadPropertyContext(Nid.MessageStore);
+/// if (store.TryGetValue(0x3001, out var name))  // PidTagDisplayName
+///     Console.WriteLine(name.GetString());
+/// </code>
+/// </example>
+public sealed class PstFile : IDisposable
+{
+    private readonly PstSource _source;
+    private NamedPropertyMap? _namedProperties;
+
+    private PstFile(PstSource source, PstReadOptions options)
+    {
+        _source = source;
+        try
+        {
+            Nodes = new NdbReader(source, options);
+        }
+        catch
+        {
+            source.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>Opens the file at <paramref name="path"/> for reading.</summary>
+    /// <exception cref="PstFormatException">The file is not a PST or OST file, or its header is damaged.</exception>
+    public static PstFile Open(string path, PstReadOptions? options = null)
+    {
+        if (path == null) throw new ArgumentNullException(nameof(path));
+        return new PstFile(PstSource.OpenFile(path), options ?? PstReadOptions.Default);
+    }
+
+    /// <summary>
+    /// Reads a file from a readable, seekable stream. The stream is disposed with the file unless
+    /// <paramref name="leaveOpen"/> is true; reads from several threads take turns on it.
+    /// </summary>
+    /// <exception cref="PstFormatException">The data is not a PST or OST file, or its header is damaged.</exception>
+    public static PstFile Open(Stream stream, bool leaveOpen = false, PstReadOptions? options = null) =>
+        new PstFile(PstSource.FromStream(stream, leaveOpen), options ?? PstReadOptions.Default);
+
+    /// <summary>The node database: nodes, blocks and their data.</summary>
+    public NdbReader Nodes { get; }
+
+    /// <summary>The header of the file.</summary>
+    public PstHeader Header => Nodes.Header;
+
+    /// <summary>The variant of the format.</summary>
+    public PstFormat Format => Nodes.Format;
+
+    /// <summary>How the data blocks of the file are encoded.</summary>
+    public BlockEncoding Encoding => Nodes.Encoding;
+
+    /// <summary>True for an OST file, false for a PST file.</summary>
+    public bool IsOst => Nodes.Header.IsOst;
+
+    /// <summary>
+    /// The names of the named properties of the file: what the property IDs from 0x8000 on stand for. Read once,
+    /// when first asked for.
+    /// </summary>
+    public NamedPropertyMap NamedProperties
+    {
+        get
+        {
+            var map = Volatile.Read(ref _namedProperties);
+            if (map == null)
+            {
+                map = Nodes.TryGetNode(Nid.NameToIdMap, out var node)
+                    ? NamedPropertyMap.Read(PropertyContext.Read(node))
+                    : NamedPropertyMap.Empty;
+                map = Interlocked.CompareExchange(ref _namedProperties, map, null) ?? map;
+            }
+            return map;
+        }
+    }
+
+    /// <summary>Gets a node by its ID.</summary>
+    /// <exception cref="System.Collections.Generic.KeyNotFoundException">The file has no such node.</exception>
+    public Node GetNode(Nid nid) => Nodes.GetNode(nid);
+
+    /// <summary>Reads the property context of a node: the properties of a store, folder, message or attachment.</summary>
+    public PropertyContext ReadPropertyContext(Nid nid) => PropertyContext.Read(Nodes.GetNode(nid));
+
+    /// <summary>Reads the table context of a node: the rows of a hierarchy, contents or associated contents table.</summary>
+    public TableContext ReadTableContext(Nid nid) => TableContext.Read(Nodes.GetNode(nid));
+
+    /// <summary>Closes the file.</summary>
+    public void Dispose() => _source.Dispose();
+}
