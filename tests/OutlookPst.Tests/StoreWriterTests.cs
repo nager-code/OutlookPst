@@ -2,6 +2,7 @@ using System.Text;
 using OutlookPst.Foundation;
 using OutlookPst.Ltp;
 using OutlookPst.Messaging;
+using OutlookPst.Ndb;
 using OutlookPst.Tests.Support;
 
 namespace OutlookPst.Tests;
@@ -129,6 +130,46 @@ public sealed class StoreWriterTests : IDisposable
         }
 
         public void LargeCell(Nid nid, byte[] data) => LargeCells.Add((nid, data));
+    }
+
+    [Fact]
+    public void The_index_of_the_blocks_and_nodes_is_written_page_by_page()
+    {
+        // Not in the order of their keys, as nodes are not added in the order of their IDs.
+        var blocks = Enumerable.Range(0, 30000).Select(i => new BbtLeafEntry(new Bid((ulong)((i * 7919L % 30011 + 1) * 4)), (ulong)i * 64, 40, 2)).ToList();
+        var nodes = Enumerable.Range(0, 30000).Select(i => new NbtLeafEntry(new Nid(NidType.NormalMessage, (uint)(i * 7919L % 30011 + 1)), new Bid((ulong)(i + 1) * 4), default, new Nid(NidType.NormalFolder, 5))).ToList();
+
+        AssertWrittenPageByPage(next => BTreeBuilder.BuildBbt(blocks, next), (next, write) => BTreeBuilder.WriteBbt(blocks.ToList(), next, write));
+        AssertWrittenPageByPage(next => BTreeBuilder.BuildNbt(nodes, next), (next, write) => BTreeBuilder.WriteNbt(nodes.ToList(), next, write));
+        AssertWrittenPageByPage(next => BTreeBuilder.BuildNbt(new List<NbtLeafEntry>(), next), (next, write) => BTreeBuilder.WriteNbt(new List<NbtLeafEntry>(), next, write));
+    }
+
+    private static void AssertWrittenPageByPage(Func<Func<Bid>, BTree> atOnce, Func<Func<Bid>, Action<BTreePageNode>, BTreePageNode> pageByPage)
+    {
+        ulong nextId = 1;
+        var tree = atOnce(() => new Bid(nextId++));
+        var expected = new List<byte[]>();
+        foreach (var page in tree.AllPages)
+        {
+            page.Ib = expected.Count * 512L;
+            expected.Add(BTreePageSerializer.Serialize(page));
+        }
+
+        nextId = 1;
+        int made = 0;
+        var written = new List<byte[]>();
+        var root = pageByPage(() => { made++; return new Bid(nextId++); }, page =>
+        {
+            Assert.Equal(written.Count + 1, made); // a page is written before the next one is made
+            page.Ib = written.Count * 512L;
+            written.Add(BTreePageSerializer.Serialize(page));
+        });
+
+        Assert.Equal(expected.Count, written.Count);
+        for (int i = 0; i < expected.Count; i++) Assert.Equal(expected[i], written[i]);
+        Assert.Equal(tree.Root.Bid, root.Bid);
+        Assert.Equal(tree.Root.Ib, root.Ib);
+        Assert.True(root.Children == null && root.BbtLeaves == null && root.NbtLeaves == null, "The root still holds the pages below it.");
     }
 
     [Fact]

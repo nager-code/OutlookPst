@@ -162,10 +162,10 @@ public sealed class NdbWriter : NdbOutput
         if (_finalized) throw new InvalidOperationException("Finalize has already been called.");
         _finalized = true;
 
-        BTree bbt = BTreeBuilder.BuildBbt(_bbtEntries, AllocPageBid);
-        BTree nbt = BTreeBuilder.BuildNbt(_nodes, AllocPageBid);
-        foreach (var page in bbt.AllPages) StreamPage(page);
-        foreach (var page in nbt.AllPages) StreamPage(page);
+        // The pages of the two trees are written as they are built: a file of millions of blocks has hundreds
+        // of thousands of them.
+        BTreePageNode bbtRoot = BTreeBuilder.WriteBbt(_bbtEntries, AllocPageBid, StreamPage);
+        BTreePageNode nbtRoot = BTreeBuilder.WriteNbt(_nodes, AllocPageBid, StreamPage);
 
         PatchAMap(_curAMapOffset, _output.Position);   // final region (records its free count too)
         PatchFMaps();                                  // now every region's free count is known
@@ -179,8 +179,8 @@ public sealed class NdbWriter : NdbOutput
             IbFileEof = (ulong)fileEof,
             IbAMapLast = (ulong)_lastAMapIb,
             CbAMapFree = (ulong)_cbAMapFree,
-            BrefNbt = new Bref(nbt.Root.Bid, (ulong)nbt.Root.Ib),
-            BrefBbt = new Bref(bbt.Root.Bid, (ulong)bbt.Root.Ib),
+            BrefNbt = new Bref(nbtRoot.Bid, (ulong)nbtRoot.Ib),
+            BrefBbt = new Bref(bbtRoot.Bid, (ulong)bbtRoot.Ib),
             Rgnid = BuildRgnid(),
         };
         _output.PatchAt(0, HeaderWriter.Serialize(header));

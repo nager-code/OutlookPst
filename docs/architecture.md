@@ -20,7 +20,7 @@ it, and each type names the section of the specification it implements, so the c
 The writer streams a new file from front to back:
 
 * `Ndb.NdbWriter` appends blocks as they are added and keeps only one small index entry per block and per node. At
-  the end it writes the node and block B-trees, fills in the allocation maps and writes the header.
+  the end it writes the node and block B-trees page by page, fills in the allocation maps and writes the header.
 * `Ltp.PropertyContextBuilder`, `TableContextBuilder`, `HeapOnNodeBuilder` and `BthBuilder` turn properties and
   rows into heap blocks; values too large for the heap go into subnodes. `TableContextWriter` lays a table out row
   by row and hands the blocks of its heap and of its rows on as they fill.
