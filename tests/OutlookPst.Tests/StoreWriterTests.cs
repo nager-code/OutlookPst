@@ -12,6 +12,20 @@ public sealed class StoreWriterTests : IDisposable
 
     public void Dispose() => _dir.Dispose();
 
+    /// <summary>A message with a message attached, that has a message attached, and so on.</summary>
+    internal static MessageItem Nested(int levels)
+    {
+        var item = new MessageItem { Subject = $"Level {levels}", Body = "Innermost" };
+        for (int level = levels - 1; level >= 0; level--)
+        {
+            var outer = new MessageItem { Subject = $"Level {level}", Body = $"Body {level}" };
+            outer.Attachments.Add(new AttachmentItem { FileName = $"Level {level + 1}.msg", EmbeddedMessage = item });
+            item = outer;
+        }
+
+        return item;
+    }
+
     [Fact]
     public void Folders_and_items_of_every_kind_are_in_the_file()
     {

@@ -21,6 +21,14 @@ public static class EmlMapper
     /// </summary>
     public const long DefaultStreamThreshold = 64 * 1024;
 
+    /// <summary>
+    /// How deep messages attached to messages are opened up. A message attached below that is kept as it arrived,
+    /// as a file attachment (<c>.eml</c>), with everything attached to it inside. Mail nests a forward or two; a
+    /// mail made to nest a thousand times would otherwise take a stack frame of the mapper, and later of the writer,
+    /// for every level.
+    /// </summary>
+    public const int MaxAttachedMessageDepth = 32;
+
     /// <summary>Parses an .eml byte buffer into a <see cref="MessageItem"/>.</summary>
     /// <param name="eml">Raw RFC822 message bytes.</param>
     /// <param name="receivedUtc">Override for delivery time; defaults to the message Date header.</param>
@@ -41,9 +49,14 @@ public static class EmlMapper
     public static MessageItem ToMessageItem(MimeMessage mime, DateTime? receivedUtc = null, DateTime? sentUtc = null, int? flags = null)
     {
         if (mime == null) throw new ArgumentNullException(nameof(mime));
+        return ToMessageItem(mime, receivedUtc, sentUtc, flags, depth: 0);
+    }
 
+    // depth: how many messages this one is attached below.
+    private static MessageItem ToMessageItem(MimeMessage mime, DateTime? receivedUtc, DateTime? sentUtc, int? flags, int depth)
+    {
         var msg = MapWithoutAttachments(mime, receivedUtc, sentUtc, flags);
-        AddAttachments(msg, mime, (part, inline, index) => ToAttachment(part, inline, Decode(part)));
+        AddAttachments(msg, mime, (part, inline, index) => ToAttachment(part, inline, Decode(part)), depth);
         return msg;
     }
 
@@ -51,7 +64,7 @@ public static class EmlMapper
     // thing, the protected content itself; otherwise each attached file, each attached message and
     // each picture the body shows becomes an attachment, and a TNEF part ("winmail.dat") is opened
     // up into the attachments it wraps.
-    private static void AddAttachments(MessageItem msg, MimeMessage mime, Func<MimePart, bool, int, AttachmentItem> mapFile)
+    private static void AddAttachments(MessageItem msg, MimeMessage mime, Func<MimePart, bool, int, AttachmentItem> mapFile, int depth = 0)
     {
         if (AddProtectedContent(msg, mime)) return;
 
@@ -60,7 +73,7 @@ public static class EmlMapper
         {
             var (entity, inline) = entities[i];
             if (entity is MessagePart attached)
-                msg.Attachments.Add(ToAttachment(attached));
+                msg.Attachments.Add(ToAttachment(attached, depth));
             else if (entity is MimeKit.Tnef.TnefPart tnef)
                 AddTnef(msg, tnef);
             else
@@ -384,9 +397,23 @@ public static class EmlMapper
     }
 
     // An attached message becomes a message inside the attachment, which Outlook opens as one.
-    private static AttachmentItem ToAttachment(MessagePart attached)
+    // Below MaxAttachedMessageDepth it stays the file it is, so nothing of it is lost and nothing recurses.
+    private static AttachmentItem ToAttachment(MessagePart attached, int depth)
     {
-        var inner = attached.Message != null ? ToMessageItem(attached.Message, null, null, null) : new MessageItem();
+        if (attached.Message != null && depth >= MaxAttachedMessageDepth)
+        {
+            using var ms = new MemoryStream();
+            attached.Message.WriteTo(ms);
+            string subject = (attached.Message.Subject ?? string.Empty).Trim();
+            return new AttachmentItem
+            {
+                FileName = (subject.Length > 0 ? subject : "Attached message") + ".eml",
+                Content = ms.ToArray(),
+                MimeType = "message/rfc822",
+            };
+        }
+
+        var inner = attached.Message != null ? ToMessageItem(attached.Message, null, null, null, depth + 1) : new MessageItem();
         return new AttachmentItem
         {
             FileName = inner.Subject.Trim().Length > 0 ? inner.Subject.Trim() : "Attached message",

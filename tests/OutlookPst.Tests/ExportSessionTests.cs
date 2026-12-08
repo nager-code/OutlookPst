@@ -75,6 +75,34 @@ public sealed class ExportSessionTests : IDisposable
     }
 
     [Fact]
+    public void An_item_nested_deeper_than_the_writer_goes_is_reported_and_the_others_are_kept()
+    {
+        var path = _dir.File("nested.pst");
+        PstExportResult result;
+        using (var session = Pst.Create(path))
+        {
+            session.AddMessage("Inbox", StoreWriterTests.Nested(5000), "IPF.Note");
+            session.AddMessage("Inbox", StoreWriterTests.Nested(StoreWriter.MaxAttachedMessageDepth), "IPF.Note");
+            result = session.Complete();
+        }
+
+        var failure = Assert.Single(result.Failures);
+        Assert.IsType<NotSupportedException>(failure.Error);
+
+        using var pst = PstFile.Open(path);
+        var top = pst.Store.RootFolder.GetFolders().Single(f => f.Name == "Top of Personal Folders");
+        var summary = Assert.Single(top.GetFolders().Single(f => f.Name == "Inbox").EnumerateMessages());
+        int depth = 0;
+        for (var current = summary.Open(); current.GetAttachments().Count > 0; depth++)
+        {
+            Assert.Equal($"Level {depth}", current.Subject);
+            current = Assert.Single(current.GetAttachments()).OpenMessage();
+        }
+
+        Assert.Equal(StoreWriter.MaxAttachedMessageDepth, depth);
+    }
+
+    [Fact]
     public void A_checkpoint_seals_a_part_that_opens_on_its_own()
     {
         var path = _dir.File("resumable.pst");

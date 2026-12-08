@@ -1,6 +1,7 @@
 using System.Text;
 using MimeKit.Tnef;
 using OutlookPst.Eml;
+using OutlookPst.Messaging;
 
 namespace OutlookPst.Tests;
 
@@ -99,6 +100,56 @@ public sealed class EmlMapperTests
         var attachment = Assert.Single(mail.Attachments);
         Assert.Equal("offer.txt", attachment.FileName);
         Assert.StartsWith("Price: 100", Encoding.ASCII.GetString(attachment.Content), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_mail_attached_to_a_mail_many_times_over_is_opened_up_to_a_depth_and_kept_as_a_file_below()
+    {
+        const int levels = 400;
+        var eml = Nested(levels);
+
+        // On a small stack, as a worker of a host may have: each level opened up costs frames of the mapper.
+        MessageItem? item = null;
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            try { item = EmlMapper.ToMessageItem(eml); }
+            catch (Exception ex) { failure = ex; }
+        }, 512 * 1024);
+        thread.Start();
+        thread.Join();
+
+        Assert.Null(failure);
+        var current = item!;
+        for (int depth = 0; depth < EmlMapper.MaxAttachedMessageDepth; depth++)
+        {
+            Assert.Equal($"Level {depth}", current.Subject);
+            current = Assert.Single(current.Attachments).EmbeddedMessage!;
+            Assert.NotNull(current);
+        }
+
+        Assert.Equal($"Level {EmlMapper.MaxAttachedMessageDepth}", current.Subject);
+        var kept = Assert.Single(current.Attachments);
+        Assert.Null(kept.EmbeddedMessage);
+        Assert.Equal($"Level {EmlMapper.MaxAttachedMessageDepth + 1}.eml", kept.FileName);
+        Assert.Equal("message/rfc822", kept.MimeType);
+        var text = Encoding.ASCII.GetString(kept.Content!);
+        Assert.Contains($"Subject: Level {levels}", text);
+        Assert.Contains("Innermost", text);
+    }
+
+    /// <summary>A mail that has a mail attached, that has a mail attached, and so on.</summary>
+    private static byte[] Nested(int levels)
+    {
+        var text = new StringBuilder($"From: a@example.com\r\nSubject: Level {levels}\r\nMIME-Version: 1.0\r\nContent-Type: text/plain\r\n\r\nInnermost\r\n");
+        for (int level = levels - 1; level >= 0; level--)
+        {
+            text.Insert(0, $"From: a@example.com\r\nSubject: Level {level}\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"b{level:D4}\"\r\n\r\n"
+                + $"--b{level:D4}\r\nContent-Type: text/plain\r\n\r\nBody {level}\r\n--b{level:D4}\r\nContent-Type: message/rfc822\r\n\r\n");
+            text.Append($"\r\n--b{level:D4}--\r\n");
+        }
+
+        return Encoding.ASCII.GetBytes(text.ToString());
     }
 
     private static byte[] Mime(string text) => Encoding.ASCII.GetBytes(text.ReplaceLineEndings("\r\n"));

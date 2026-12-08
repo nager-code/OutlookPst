@@ -60,6 +60,9 @@ public sealed partial class StoreWriter : IDisposable
     /// </summary>
     public const long MaxItemBytes = int.MaxValue - (1 << 20);
 
+    /// <summary>How deep messages attached to messages may nest in one item; an item nested deeper is refused.</summary>
+    public const int MaxAttachedMessageDepth = 64;
+
     private RowSpool? _rowSpool;
     private int _rowsInMemory;
 
@@ -231,6 +234,7 @@ public sealed partial class StoreWriter : IDisposable
         if (m == null) throw new ArgumentNullException(nameof(m));
         if (IsDamaged) throw new InvalidOperationException("The store is damaged by an earlier failure and cannot take more items.");
         ValidateSize(m);
+        ValidateDepth(m);
 
         var mark = _ndb.CreateMark();
         uint recipientRowId = _nextRecipientRowId;
@@ -267,6 +271,26 @@ public sealed partial class StoreWriter : IDisposable
         }
         if (total > MaxItemBytes)
             throw new NotSupportedException($"The attachments of '{m.Subject}' are {total:N0} bytes in all; the largest message an Outlook data file can hold is {MaxItemBytes:N0} bytes.");
+    }
+
+    // A message attached to a message is written from within the writing of that message, one level of the stack
+    // for each. An item nested deeper than any mail is, by a mistake or by intent, is refused before any of it is
+    // written, instead of ending the process with a stack overflow.
+    private static void ValidateDepth(MessageItem m)
+    {
+        var pending = new Stack<(MessageItem Item, int Depth)>();
+        pending.Push((m, 0));
+        while (pending.Count > 0)
+        {
+            var (item, depth) = pending.Pop();
+            foreach (var attachment in item.Attachments)
+            {
+                if (attachment.EmbeddedMessage == null) continue;
+                if (depth >= MaxAttachedMessageDepth)
+                    throw new NotSupportedException($"'{m.Subject}' holds messages attached to messages more than {MaxAttachedMessageDepth} deep.");
+                pending.Push((attachment.EmbeddedMessage, depth + 1));
+            }
+        }
     }
 
     private void AddMessageCore(FolderState folder, MessageItem m)
