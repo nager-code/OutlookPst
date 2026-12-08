@@ -89,8 +89,9 @@ internal sealed class NdbUpdater : NdbOutput
     private ulong _nextPageBid;
     private uint _unique;
     private Phase _phase;
-    // How far a commit got: the header marked, the space taken written, the new header written.
-    private bool _marked, _taken, _switched;
+    // How far a commit got: the header marked as having maps that are not valid, the maps changed, the new header
+    // begun, the new header on the disk. The first three are set before their step begins.
+    private bool _marked, _taken, _switching, _switched;
 
     internal NdbUpdater(NdbReader reader, UpdateTarget target)
     {
@@ -105,7 +106,7 @@ internal sealed class NdbUpdater : NdbOutput
         _headerImage = new byte[PstConstants.HeaderSize];
         reader.ReadRaw(0, _headerImage);
         _rgnid = (uint[])_header.Rgnid.Clone();
-        _nextBlockBid = _header.BidNextB;
+        _nextBlockBid = NextBlockBid(reader, _header);
         _nextPageBid = _header.BidNextP;
         _unique = _header.DwUnique;
 
@@ -115,6 +116,23 @@ internal sealed class NdbUpdater : NdbOutput
         if (_initialLength < (long)_header.IbFileEof)
             throw new PstFormatException($"The file is damaged: it is {_initialLength:N0} bytes long, its header says {_header.IbFileEof:N0}.");
         _space = new SpaceMap(reader);
+    }
+
+    // The header counts the block IDs given out (bidNextB), but a counter that lags behind the blocks of the file,
+    // in a file that is damaged or was written by a program that does not keep it, would give a new block the ID of
+    // one the file has, and the new block would take its place in the block B-tree. So the IDs go on after the
+    // largest the tree holds. The two lowest bits of an ID are flags, not part of the count.
+    private static ulong NextBlockBid(NdbReader reader, PstHeader header)
+    {
+        const ulong flags = 0x3;
+        ulong next = header.BidNextB & ~flags;
+        if (reader.LastKey(header.BrefBbt, PageType.Bbt) is { } last)
+        {
+            if (last >= ulong.MaxValue - 0xFFFF)
+                throw new PstFormatException($"The file is damaged: it has a block with the ID 0x{last:X}, after which none is left.");
+            next = Math.Max(next, (last & ~flags) + 4);
+        }
+        return next;
     }
 
     /// <summary>True when the allocation maps of the file were not valid and are made anew from its B-trees.</summary>
@@ -142,7 +160,16 @@ internal sealed class NdbUpdater : NdbOutput
         int span = NdbFormat.TotalBlockSize(stored.Length);
         long offset = _space.Allocate(span, page: false);
         var block = new Block(bid, stored) { Ib = offset };
-        _target.Write(offset, BlockSerializer.Serialize(block));
+        try
+        {
+            _target.Write(offset, BlockSerializer.Serialize(block));
+        }
+        catch
+        {
+            // The block is not in the file, and nothing knows of it yet: its space is free again.
+            _space.ReleaseNow(offset, span);
+            throw;
+        }
         _newBlocks[Key(bid)] = new NewBlock(bid, offset, stored.Length, span, isInternal ? (byte[])data.Clone() : null);
         _undo.Add(new Undo(UndoKind.Block, Key(bid)));
         return bid;
@@ -333,7 +360,20 @@ internal sealed class NdbUpdater : NdbOutput
         if (_switched) return; // the new header is written: the change is in the file, only the maps lag behind
         try
         {
-            if (_marked && !_taken) _target.Write(0, _headerImage);
+            if (_switching)
+            {
+                // The new header may be in the file, in whole or in part, and it names pages beyond the old end of
+                // the file. The old header goes back first, and only when it is on the disk is the file cut; when it
+                // cannot be written, the file keeps its length, with which the old and the new header both hold.
+                // The maps have changed, so a header that called them valid says so no longer.
+                if (_header.AMapValid != 0) WriteHeader(_header.BrefNbt, _header.BrefBbt, valid: false, old: true);
+                else _target.Write(0, _headerImage);
+                _target.Flush();
+            }
+            else if (_marked && !_taken)
+            {
+                _target.Write(0, _headerImage);
+            }
             _target.SetLength(_initialLength);
             _target.Flush();
         }
@@ -383,20 +423,22 @@ internal sealed class NdbUpdater : NdbOutput
             .Update(_header.BrefBbt, ToList(blockChanges));
 
         // 1. The maps are about to change: the header says they cannot be trusted until the change is done.
+        // Each step is noted before it begins: a step that fails half way has touched the file, and Abort must know.
         if (_header.AMapValid != 0)
         {
+            _marked = true;
             WriteHeader(_header.BrefNbt, _header.BrefBbt, valid: false, old: true);
             _target.Flush();
-            _marked = true;
         }
         // 2. The space taken is marked as used, and the file is as long as its regions. The density list no longer
         // matches the maps; Outlook makes it anew.
+        _taken = true;
         _space.WriteTaken(_target);
         InvalidateDensityList();
         _target.SetLength(_space.FileEnd);
         _target.Flush();
-        _taken = true;
         // 3. The new header: from here on the file is the changed one.
+        _switching = true;
         WriteHeader(nbt, bbt, valid: false, old: false);
         _target.Flush();
         _switched = true;

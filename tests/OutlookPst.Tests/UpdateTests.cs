@@ -644,6 +644,144 @@ public sealed class UpdateTests : IDisposable
         }
     }
 
+    // A disk that is full for a moment, a network drive that drops one request: the operation fails, the next ones
+    // work again. Unlike a crash, the change then cleans up after itself, and that must not harm the file either.
+    [Fact]
+    public void A_change_whose_write_fails_once_leaves_the_file_as_it_was_or_as_it_would_be()
+    {
+        var path = Mixed();
+        void Change(PstUpdateOptions o)
+        {
+            o.LeaveOut.Add(MessageNid(path, "Invoice März"));
+            o.RenameFolder(FolderNid(path, "Archive"), "Archiv");
+        }
+        // Enough new mail that the file grows: the new B-tree pages then lie beyond its old end.
+        static void Add(PstExportSession session)
+        {
+            for (int i = 0; i < 120; i++)
+            {
+                var mail = StoreWriterTests.Mail($"Grown {i:D3}", read: false);
+                mail.Body = new string((char)('a' + i % 26), 3000);
+                session.AddMessage("Inbox", mail);
+            }
+        }
+
+        var done = _dir.File("done.pst");
+        File.Copy(path, done);
+        var options = new PstUpdateOptions();
+        Change(options);
+        FailingOnceTarget? counter = null;
+        using (var session = PstExportSession.Update(done, options, h => counter = new FailingOnceTarget(h, -1)))
+        {
+            Add(session);
+            session.Complete();
+        }
+        Assert.True(new FileInfo(done).Length > new FileInfo(path).Length, "The change makes the file longer.");
+
+        // Every flush, length change and header write, and some of the writes between them.
+        var failAt = new SortedSet<int>(counter!.Marks);
+        for (int i = 0; i < counter.Operations; i += 37) failAt.Add(i);
+        Assert.True(counter.Marks.Count >= 8, $"The change took {counter.Marks.Count} flushes, length changes and header writes only.");
+
+        using var original = PstFile.Open(path);
+        var originalProblems = NdbConsistency.Problems(original).ToHashSet();
+        foreach (int fail in failAt)
+        {
+            var work = _dir.File($"failed-{fail}.pst");
+            File.Copy(path, work);
+            options = new PstUpdateOptions();
+            Change(options);
+            FailingOnceTarget? target = null;
+            int leftOut = 0;
+            string thrown = "nothing";
+            try
+            {
+                using var session = PstExportSession.Update(work, options, h => target = new FailingOnceTarget(h, fail));
+                Add(session);
+                leftOut = session.Complete().Failures.Count;
+            }
+            catch (Exception ex) when (ex is IOException or InvalidOperationException)
+            {
+                thrown = ex.GetType().Name + ": " + ex.Message + " / " + ex.InnerException?.Message;
+            }
+            Assert.True(target!.Failed, $"Operation {fail} was not reached.");
+
+            using (var pst = PstFile.Open(work))
+            {
+                // A failure of the commit leaves the old file or the new one. A write that fails while a mail is
+                // added leaves that mail out, and the session says so; the rest of the change goes through. (The new
+                // mails get the time they were added at, so the new file is told by what it holds, not by its bytes.)
+                var top = pst.Store.IpmSubtree!;
+                int grown = top.GetFolders().Single(f => f.Name == "Inbox").EnumerateMessages().Count(m => m.Subject!.StartsWith("Grown"));
+                if (grown == 0)
+                {
+                    Assert.Empty(NodeComparison.Differences(original, pst));
+                }
+                else
+                {
+                    Assert.True(grown == 120 - leftOut && leftOut <= 1, $"Operation {fail} failed ({thrown}): the file holds {grown} of the new mails, {leftOut} left out.");
+                    Assert.Contains(top.GetFolders(), f => f.Name == "Archiv");
+                    Assert.DoesNotContain(top.GetFolders().SelectMany(f => f.EnumerateMessages()), m => m.Subject == "Invoice März");
+                }
+                Assert.Empty(StoreConsistency.Problems(pst));
+                Assert.DoesNotContain(NdbConsistency.Problems(pst), p => !originalProblems.Contains(p));
+            }
+
+            using (var session = PstExportSession.Update(work))
+            {
+                session.AddMessage("Inbox", StoreWriterTests.Mail("After the failure", read: true));
+                session.Complete();
+            }
+            using (var pst = PstFile.Open(work))
+            {
+                Assert.Equal(0x02, pst.Header.AMapValid);
+                Assert.DoesNotContain(NdbConsistency.Problems(pst), p => !originalProblems.Contains(p));
+                Assert.Empty(StoreConsistency.Problems(pst));
+            }
+            File.Delete(work);
+        }
+    }
+
+    // A file one of whose operations fails, after which it works again. Marks are the operations a commit depends
+    // on: flushes, length changes and writes of the header.
+    private sealed class FailingOnceTarget(SafeFileHandle handle, int failAt) : UpdateTarget(handle, ownsHandle: false)
+    {
+        public int Operations { get; private set; }
+
+        public List<int> Marks { get; } = new();
+
+        public bool Failed { get; private set; }
+
+        public override void Write(long offset, ReadOnlySpan<byte> data)
+        {
+            Step(mark: offset == 0);
+            base.Write(offset, data);
+        }
+
+        public override void SetLength(long length)
+        {
+            Step(mark: true);
+            base.SetLength(length);
+        }
+
+        public override void Flush()
+        {
+            Step(mark: true);
+            base.Flush();
+        }
+
+        private void Step(bool mark)
+        {
+            int operation = Operations++;
+            if (mark) Marks.Add(operation);
+            if (operation == failAt)
+            {
+                Failed = true;
+                throw new IOException("The test failed this operation.");
+            }
+        }
+    }
+
     // A file that stops taking writes at a chosen operation, as when the process or the machine stops there. Writes
     // not yet flushed are lost, or land, as the test asks.
     private sealed class CrashingTarget(SafeFileHandle handle, int stopAt, bool unflushedWritesLand) : UpdateTarget(handle, ownsHandle: false)
@@ -689,6 +827,64 @@ public sealed class UpdateTests : IDisposable
             }
             Operations++;
         }
+    }
+
+    // ----- a file whose own bookkeeping cannot be trusted -----
+
+    [Fact]
+    public void A_block_counter_that_lags_behind_does_not_make_new_blocks_take_the_place_of_old_ones()
+    {
+        var path = Mixed();
+        var work = _dir.File("lagging.pst");
+        var bytes = File.ReadAllBytes(path);
+        ulong counter = System.Buffers.Binary.BinaryPrimitives.ReadUInt64LittleEndian(bytes.AsSpan(516));
+        Assert.True(counter > 0x100);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(516), 4); // bidNextB
+        FixHeaderChecksums(bytes);
+        File.WriteAllBytes(work, bytes);
+
+        using (var session = PstExportSession.Update(work))
+        {
+            session.AddMessage("Archive", StoreWriterTests.Mail("After the counter", read: true));
+            session.Complete();
+        }
+
+        using var original = PstFile.Open(path);
+        using var updated = PstFile.Open(work);
+        // Every message the file had reads as before; only the folder that got the mail, and its tables, changed.
+        Assert.Empty(NodeComparison.Differences(original, updated, nid => nid.Type != NidType.NormalMessage || !original.Nodes.TryFindNode(nid, out _)));
+        Assert.Empty(NewProblems(original, updated));
+        Assert.Empty(StoreConsistency.Problems(updated));
+        Assert.True(updated.Header.BidNextB > counter, "The counter is past every block of the file again.");
+    }
+
+    [Fact]
+    public void A_block_that_claims_to_lie_beyond_any_file_is_reported_when_the_maps_are_rebuilt()
+    {
+        var path = Mixed();
+        var work = _dir.File("beyond.pst");
+        var bytes = File.ReadAllBytes(path);
+        var span = bytes.AsSpan();
+        // Down the block B-tree to its first leaf (cLevel at 491), whose last entry (BID, IB, cb, cRef) gets an
+        // offset that, with the size of the block added, is no number any more.
+        long page = (long)System.Buffers.Binary.BinaryPrimitives.ReadUInt64LittleEndian(span.Slice(240));
+        while (bytes[page + 491] != 0)
+            page = (long)System.Buffers.Binary.BinaryPrimitives.ReadUInt64LittleEndian(span.Slice((int)page + 16));
+        int entry = (int)page + (bytes[page + 488] - 1) * 24;
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(span.Slice(entry + 8), 0x7FFFFFFFFFFFFFC0);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(span.Slice((int)page + 500), Crc.Compute(span.Slice((int)page, 496)));
+        bytes[248] = 0; // fAMapValid: the maps are made anew from the B-trees
+        FixHeaderChecksums(bytes);
+        File.WriteAllBytes(work, bytes);
+
+        Assert.Throws<PstFormatException>(() => PstExportSession.Update(work).Dispose());
+        Assert.Equal(bytes, File.ReadAllBytes(work));
+    }
+
+    private static void FixHeaderChecksums(byte[] file)
+    {
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(file.AsSpan(4), Crc.Compute(file.AsSpan(8, 471)));
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(file.AsSpan(524), Crc.Compute(file.AsSpan(8, 516)));
     }
 
     // ----- helpers -----

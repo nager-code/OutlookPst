@@ -171,7 +171,7 @@ internal sealed class SpaceMap
 
     private (int Region, int Bit, int Units) Locate(long offset, int size)
     {
-        if (offset < PstConstants.FirstAMapOffset || size <= 0 || offset % Unit != 0 || offset + size > FileEnd)
+        if (offset < PstConstants.FirstAMapOffset || size <= 0 || offset % Unit != 0 || offset > FileEnd - size)
             throw new PstFormatException($"The file is damaged: {size} bytes at 0x{offset:X} lie outside the space the allocation maps cover.");
         int region = (int)((offset - PstConstants.FirstAMapOffset) / PstConstants.AMapSpan);
         int bit = (int)((offset - RegionStart(region)) / Unit);
@@ -332,7 +332,7 @@ internal sealed class SpaceMap
 
         void Use(long offset, int size, string what)
         {
-            if (offset < PstConstants.FirstAMapOffset || offset % Unit != 0 || offset + size > InitialFileEnd)
+            if (offset < PstConstants.FirstAMapOffset || offset % Unit != 0 || size < 0 || offset > InitialFileEnd - size)
                 throw new PstFormatException($"The file is damaged: {what} at 0x{offset:X} lies outside the file.", offset);
             int region = (int)((offset - PstConstants.FirstAMapOffset) / PstConstants.AMapSpan);
             int bit = (int)((offset - RegionStart(region)) / Unit);

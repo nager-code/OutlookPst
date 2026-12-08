@@ -253,6 +253,28 @@ public sealed class NdbReader
         }
     }
 
+    /// <summary>
+    /// The largest key of a B-tree: the last entry of the rightmost page of each level. Null for an empty tree.
+    /// </summary>
+    internal ulong? LastKey(Bref root, PageType type)
+    {
+        var bref = root;
+        int expectedLevel = -1;
+        for (int depth = 0; depth <= MaxTreeDepth; depth++)
+        {
+            var page = ReadPage(bref, type);
+            var info = ParsePage(page, bref, type, expectedLevel);
+            if (info.Count == 0)
+                return null;
+            int last = (info.Count - 1) * info.EntrySize;
+            if (info.Level == 0)
+                return ReadKey(page, last, type);
+            bref = Layout.ReadBref(page.AsSpan(last + Layout.BidSize));
+            expectedLevel = info.Level - 1;
+        }
+        throw new PstFormatException($"The file is damaged: a {type} B-tree is deeper than {MaxTreeDepth} levels.");
+    }
+
     /// <summary>Reads bytes of the file that no structure describes, such as an allocation map page.</summary>
     internal void ReadRaw(long offset, Span<byte> buffer) => _source.ReadExactly(offset, buffer);
 
