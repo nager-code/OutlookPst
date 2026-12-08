@@ -382,6 +382,10 @@ public static class EmlMapper
             result.Add((entity, entity.ContentDisposition?.Disposition == ContentDisposition.Inline));
         }
 
+        // What is left are the parts without an attachment disposition. Of those only the text that is the body
+        // is no attachment: everything else is something the sender put into the mail, and is kept.
+        string? text = null, html = null;
+        bool bodiesRead = false;
         foreach (var entity in mime.BodyParts)
         {
             if (seen.Contains(entity)) continue;
@@ -393,12 +397,28 @@ public static class EmlMapper
                 continue;
             }
 
-            // Inline linked resources (e.g. images referenced by cid: in the HTML body) live in
-            // BodyParts, not Attachments. Collect non-text parts that carry a Content-Id.
             if (!(entity is MimePart part)) continue;
-            if (string.IsNullOrEmpty(part.ContentId)) continue;
-            if (part.ContentType.MediaType.Equals("text", StringComparison.OrdinalIgnoreCase)) continue;
-            result.Add((entity, true));
+            if (part is TextPart textPart)
+            {
+                // Text is the body or a part of it, unless it comes with the name of a file ("notes.txt",
+                // "invite.ics") and is not the text the body was taken from.
+                if (string.IsNullOrEmpty(part.FileName)) continue;
+                if (!bodiesRead)
+                {
+                    text = mime.TextBody;
+                    html = mime.HtmlBody;
+                    bodiesRead = true;
+                }
+                string content = textPart.Text;
+                if (content == text || content == html) continue;
+                result.Add((entity, false));
+                continue;
+            }
+
+            // A file: a scan sent without a disposition, a photo a phone marked as inline, the encrypted part of
+            // a PGP mail. One the HTML body refers to by its Content-ID is a picture of the body; any other is
+            // listed, since nothing else would show it.
+            result.Add((entity, !string.IsNullOrEmpty(part.ContentId)));
         }
         return result;
     }
