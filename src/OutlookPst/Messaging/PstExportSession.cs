@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Threading;
-using System.Threading.Channels;
 using System.Threading.Tasks;
 using OutlookPst.Foundation;
 using OutlookPst.Ndb;
@@ -134,8 +133,9 @@ public sealed class PstExportSession : IDisposable
     private readonly List<Task> _compressionTasks = new List<Task>();
     private readonly long _maxBytes; // 0 = never split
     private readonly string _displayName;
-    private readonly Channel<WorkItem> _queue;               // bounded → backpressure (sync + async)
-    private readonly Task _consumer;                         // single ordered writer
+    private readonly WorkQueue<WorkItem> _queue;             // bounded → backpressure (sync + async)
+    // The single ordered writer runs on a thread of its own and completes this when it has stopped.
+    private readonly TaskCompletionSource<bool> _consumerDone = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly List<PstPart> _parts = new List<PstPart>();
     private readonly IProgress<ExportProgress>? _progress;   // optional progress sink
     private readonly int _progressInterval;                  // report every N items
@@ -181,15 +181,10 @@ public sealed class PstExportSession : IDisposable
         _output = _openOutput(_partIndex);
         _store = new StoreWriter { StoreDisplayName = _displayName };
         _store.Begin(_output);
-        _queue = Channel.CreateBounded<WorkItem>(new BoundedChannelOptions(queueCapacity)
-        {
-            SingleReader = true,      // exactly one consumer
-            SingleWriter = false,     // any number of producer threads
-            FullMode = BoundedChannelFullMode.Wait,  // producers wait when full (the backpressure)
-        });
-        // The consumer does synchronous, potentially long block writes, so give it a dedicated thread.
-        _consumer = Task.Factory.StartNew(ConsumeLoopAsync, CancellationToken.None,
-            TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap();
+        _queue = new WorkQueue<WorkItem>(queueCapacity);
+        // The consumer does synchronous, potentially long block writes and waits for items without the thread
+        // pool, so producers that block pool threads on a full queue cannot starve it.
+        new Thread(ConsumeLoop) { IsBackground = true, Name = "OutlookPst writer" }.Start();
     }
 
     /// <summary>Creates a session that writes a PST file at <paramref name="path"/>. Stays a single
@@ -422,19 +417,29 @@ public sealed class PstExportSession : IDisposable
     /// <see cref="Resume"/>) — otherwise throws. Thread-safe; blocks until the write completes. Items
     /// enqueued on other threads concurrently with this call may land in either part.
     /// </summary>
-    public PstPart? Checkpoint() =>
-        CheckpointAsync().ConfigureAwait(false).GetAwaiter().GetResult();
+    public PstPart? Checkpoint()
+    {
+        var barrier = NewCheckpointBarrier();
+        Enqueue(new WorkItem { Checkpoint = barrier });
+        // Waiting on the task blocks this thread only; the writer completes it from its own thread.
+        return barrier.Task.GetAwaiter().GetResult();
+    }
 
     /// <summary>Awaitable counterpart to <see cref="Checkpoint"/>. The token guards the enqueue only;
     /// once the barrier is accepted, the checkpoint runs to completion.</summary>
     public async Task<PstPart?> CheckpointAsync(CancellationToken cancellationToken = default)
     {
+        var barrier = NewCheckpointBarrier();
+        await EnqueueAsync(new WorkItem { Checkpoint = barrier }, cancellationToken).ConfigureAwait(false);
+        return await barrier.Task.ConfigureAwait(false);
+    }
+
+    private TaskCompletionSource<PstPart?> NewCheckpointBarrier()
+    {
         if (!_supportsCheckpoint)
             throw new InvalidOperationException(
                 "Checkpoint requires a split or resumable session (CreateSplit / CreateResumable / Resume).");
-        var barrier = new TaskCompletionSource<PstPart?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        await EnqueueAsync(new WorkItem { Checkpoint = barrier }, cancellationToken).ConfigureAwait(false);
-        return await barrier.Task.ConfigureAwait(false);
+        return new TaskCompletionSource<PstPart?>(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
     private void ThrowIfFaulted()
@@ -443,82 +448,85 @@ public sealed class PstExportSession : IDisposable
         if (fault != null) throw new InvalidOperationException("Export failed; see inner exception.", fault);
     }
 
+    // Blocks while the queue is full (the backpressure). The queue refuses items once the session is completed or
+    // the writer has failed.
     private void Enqueue(WorkItem work)
     {
         ThrowIfFaulted();
-        // Block until there is room (backpressure). WaitToWriteAsync returns false once writing is
-        // completed (i.e. after Complete()), at which point TryWrite also fails.
-        while (!_queue.Writer.TryWrite(work))
-        {
-            if (!_queue.Writer.WaitToWriteAsync().AsTask().ConfigureAwait(false).GetAwaiter().GetResult())
-                throw new InvalidOperationException("Cannot add items after Complete().");
-            ThrowIfFaulted();
-        }
+        if (!_queue.TryAdd(work)) ThrowRefused();
     }
 
     private async Task EnqueueAsync(WorkItem work, CancellationToken cancellationToken)
     {
         ThrowIfFaulted();
-        try { await _queue.Writer.WriteAsync(work, cancellationToken).ConfigureAwait(false); }
-        catch (ChannelClosedException) { throw new InvalidOperationException("Cannot add items after Complete()."); }
+        if (!await _queue.TryAddAsync(work, cancellationToken).ConfigureAwait(false)) ThrowRefused();
         ThrowIfFaulted();
     }
 
-    private async Task ConsumeLoopAsync()
+    private void ThrowRefused()
+    {
+        ThrowIfFaulted();
+        throw new InvalidOperationException("Cannot add items after Complete().");
+    }
+
+    private void ConsumeLoop()
     {
         try
         {
-            var reader = _queue.Reader;
-            while (await reader.WaitToReadAsync().ConfigureAwait(false))
+            while (_queue.TryTake(out var work))
             {
-                while (reader.TryRead(out var work))
+                if (work.Checkpoint != null)
                 {
-                    if (work.Checkpoint != null)
+                    // Seal the current part in order; skip (return null) if nothing new to make durable.
+                    try { work.Checkpoint.TrySetResult(_itemsInCurrentPart > 0 ? RollToNextPart() : null); }
+                    catch (Exception ex) { work.Checkpoint.TrySetException(ex); throw; }
+                    continue;
+                }
+
+                // A full part is sealed only when another item comes, so the last part is never left empty.
+                if (work.Item != null && _canRoll && _itemsInCurrentPart > 0 && _output.Position >= _rollThreshold)
+                    RollToNextPart();
+
+                var folder = _store.GetOrCreateFolder(work.FolderPath, work.ContainerClass);
+                if (work.Special.HasValue)
+                {
+                    // Remembered so that every later part gives the same folder the same role.
+                    _specialFolders.RemoveAll(s => s.Kind == work.Special.Value);
+                    _specialFolders.Add((work.FolderPath, work.Special.Value));
+                    _store.SetSpecialFolder(folder, work.Special.Value);
+                    SaveRolesFile();
+                }
+                if (work.Item != null)
+                {
+                    try
                     {
-                        // Seal the current part in order; skip (return null) if nothing new to make durable.
-                        try { work.Checkpoint.TrySetResult(_itemsInCurrentPart > 0 ? RollToNextPart() : null); }
-                        catch (Exception ex) { work.Checkpoint.TrySetException(ex); throw; }
+                        _store.AddMessage(folder, work.Item);
+                    }
+                    catch (Exception ex) when (!StopOnItemError && !_store.IsDamaged)
+                    {
+                        // The store undid what it had written of the item, so the export can go on.
+                        lock (_failures)
+                            _failures.Add(new ExportItemError(work.FolderPath, work.Item.Subject, work.Item.MessageClass, ex));
                         continue;
                     }
-
-                    var folder = _store.GetOrCreateFolder(work.FolderPath, work.ContainerClass);
-                    if (work.Special.HasValue)
-                    {
-                        // Remembered so that every later part gives the same folder the same role.
-                        _specialFolders.RemoveAll(s => s.Kind == work.Special.Value);
-                        _specialFolders.Add((work.FolderPath, work.Special.Value));
-                        _store.SetSpecialFolder(folder, work.Special.Value);
-                        SaveRolesFile();
-                    }
-                    if (work.Item != null)
-                    {
-                        try
-                        {
-                            _store.AddMessage(folder, work.Item);
-                        }
-                        catch (Exception ex) when (!StopOnItemError && !_store.IsDamaged)
-                        {
-                            // The store undid what it had written of the item, so the export can go on.
-                            lock (_failures)
-                                _failures.Add(new ExportItemError(work.FolderPath, work.Item.Subject, work.Item.MessageClass, ex));
-                            continue;
-                        }
-                        _itemsWritten++;
-                        _itemsInCurrentPart++;
-                        if (_progress != null && _itemsWritten % _progressInterval == 0)
-                            _progress.Report(new ExportProgress(_itemsWritten, _output.Position, _partIndex, false));
-                    }
-                    if (_canRoll && _output.Position >= _rollThreshold) RollToNextPart();
+                    _itemsWritten++;
+                    _itemsInCurrentPart++;
+                    if (_progress != null && _itemsWritten % _progressInterval == 0)
+                        _progress.Report(new ExportProgress(_itemsWritten, _output.Position, _partIndex, false));
                 }
             }
         }
         catch (Exception ex)
         {
             _fault = ex;
-            // Don't leave a queued checkpoint's awaiter hanging on the fault.
-            while (_queue.Reader.TryRead(out var pending))
+            // Don't leave a queued checkpoint's awaiter hanging on the fault, nor a producer waiting for space.
+            foreach (var pending in _queue.CloseAndDrain())
                 pending.Checkpoint?.TrySetException(
                     new InvalidOperationException("Export failed; see inner exception.", ex));
+        }
+        finally
+        {
+            _consumerDone.TrySetResult(true);
         }
     }
 
@@ -579,8 +587,8 @@ public sealed class PstExportSession : IDisposable
         if (Interlocked.Exchange(ref _completed, 1) == 1)
             throw new InvalidOperationException("Complete() has already been called.");
 
-        _queue.Writer.Complete();
-        _consumer.GetAwaiter().GetResult();   // drain (the consumer captures faults; it never throws here)
+        _queue.Close();
+        _consumerDone.Task.GetAwaiter().GetResult();   // drain (the consumer captures faults; it never throws here)
         ThrowIfFaulted();
 
         FinalizeCurrentPart();
@@ -600,8 +608,8 @@ public sealed class PstExportSession : IDisposable
         if (Interlocked.Exchange(ref _completed, 1) == 1)
             throw new InvalidOperationException("Complete() has already been called.");
 
-        _queue.Writer.Complete();
-        await _consumer.ConfigureAwait(false);   // drain
+        _queue.Close();
+        await _consumerDone.Task.ConfigureAwait(false);   // drain
         ThrowIfFaulted();
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -621,8 +629,8 @@ public sealed class PstExportSession : IDisposable
         if (Interlocked.CompareExchange(ref _completed, 1, 0) == 0)
         {
             // Abandoned without Complete(): stop the consumer without finalizing the (partial) file.
-            _queue.Writer.TryComplete();
-            try { _consumer.GetAwaiter().GetResult(); } catch { /* ignore faults on abandon */ }
+            _queue.Close();
+            _consumerDone.Task.GetAwaiter().GetResult();   // the consumer captures faults; it never throws here
             _store.Dispose();
             if (_ownsOutputs) _output.Dispose();
         }
