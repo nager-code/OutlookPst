@@ -134,12 +134,54 @@ original node by node, byte for byte; leave out and add messages and folders and
 that counts, tables, roles, search lists and named properties agree as scanpst checks them; and read every copy
 with XstReader.
 
-## Later: changing files in place
+## Changing a file in place
 
-New and changed nodes are written to space that was free before the change started, the node and block B-trees are
-written anew, and the header is written last. Until the header is written the file still describes its old state,
-so a crash loses the change but not the file. This makes small changes (a read flag, one deleted mail) cheap on
-large files, where a copy reads and writes the whole file. See the [roadmap](roadmap.md).
+`PstExportSession.Update` (and `StoreWriter.BeginUpdate` below it) changes a Unicode PST where it lies. It does what
+a copy does, with the same code in `StoreWriter`: the folders that change get new tables, everything else stays. The
+difference is below it: the store writes to an `NdbUpdater` instead of an `NdbWriter`, and a node that does not
+change is kept (`NodeKeeper`) instead of copied (`NodeCopier`). Both implement `INodeCarrier`; `NdbOutput` is what
+`NdbWriter` and `NdbUpdater` have in common. Nodes of the file that the store neither keeps nor writes are deleted,
+so leaving out works as in a copy.
+
+`PstChangeOptions` holds what can change, for a copy (`PstCopyOptions`) and in place (`PstUpdateOptions`) alike:
+messages and folders left out, messages and folders moved, folders renamed, messages marked as read or unread, and
+properties set or removed, named ones included. Moves come before deletions, so what moves out of a folder that is
+deleted stays. A message whose properties change gets a new property context; its recipients, attachments and the
+values in subnodes that stay are kept. A moved message takes its row of the old contents table to the new one, a
+moved folder its row of the old hierarchy table.
+
+* **Nothing the file uses is written over.** `SpaceMap` reads the allocation maps (one bit per 64 bytes, one map per
+  region of 248 KB, MS-PST 2.2.2.7.2) and hands out only space that was free when the change began, first fit, with
+  regions added at the end when none is left. Blocks given up are freed only after the new header is in the file.
+  Until then the file still is what it was, so a reader that has it open keeps reading it.
+* **Allocation maps that are not valid are rebuilt.** Outlook clears `fAMapValid` in the header while it has a file
+  open; the Enron files all have it cleared. Their maps are rebuilt from the B-trees: every page of the node and
+  block B-trees, every block the block B-tree lists, and the map pages. The PMaps (deprecated) are left as they are;
+  the FMaps get, for each region from region 128 on, the longest run of free units, capped at 255, which is what
+  MS-PST says and what the 357 MB Enron mailbox has.
+* **B-trees are written copy-on-write.** `BTreeUpdater` writes only the pages on the path to an entry that changes,
+  splits full pages evenly, drops empty ones and lets a root with one child go. The old pages are given up with the
+  blocks.
+* **Reference counts follow MS-PST 2.6.1.1.7.** A block referred to once counts 2. A node, a subnode list entry, an
+  XBLOCK or XXBLOCK entry and an SIBLOCK entry are references; a block whose count drops below 2 is given up, and the
+  blocks it lists lose a reference. The Enron files keep to this without exception.
+* **The header is written last.** `NdbUpdater.Commit` writes, waiting for the disk after each step: the header with
+  the maps marked as not valid; the maps with the space taken, the map pages of new regions, the density list
+  cleared (Outlook rebuilds it) and the new length; the header with the new B-trees, still marked as not valid; the
+  maps with the space given up; the header marked valid. A change that stops at any point leaves the old or the new
+  file, at most with maps marked as not valid, which the next change rebuilds. A change given up before the new
+  header writes the old header back and cuts the file to its old length.
+* **What it cannot do.** ANSI files and OST files are refused, as for a copy. Messages that do not change are not
+  read, so a damaged one is not noticed (a copy reports it). The file never gets shorter: space given up is reused
+  by later changes, and a copy compacts the file. The file is opened for writing for the whole session, so Outlook
+  cannot have it open at the same time.
+
+The tests make every change once in place and once as a copy with the same options, and compare the two files node
+by node; check with `NdbConsistency` that no blocks or pages overlap, that the allocation maps, the free maps and the
+free space in the header agree with the B-trees, and that every block counts its references; run on the Enron
+mailboxes up to 357 MB and on the Outlook file of java-libpst with a valid density list; read the results with
+XstReader; and stop a change at every write, flush and length change, once with the unflushed writes lost and once
+with them on the disk, checking that the file is as it was or as it would be and that the next change leaves it whole.
 
 ## Threading
 

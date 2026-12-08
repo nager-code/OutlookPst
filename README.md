@@ -4,11 +4,11 @@ A .NET library for Outlook data files (PST, [MS-PST]) that runs without Outlook 
 It is meant to read, write and change PST files, so that applications such as MailViewer and MailExporter share
 one implementation instead of a reader from one project and a writer from another.
 
-> **Status:** early development. Writing new PST files, reading PST and OST files of every format and copying a PST
-> with messages and folders left out and added work and are tested, also against real mailboxes. MailViewer reads
-> and writes its PST files with OutlookPst and removes duplicates by copying, so calendars, contacts, tasks and notes
-> stay; MailExporter adds new mails to its PST by copying it instead of writing it anew. Changing files in place is
-> next, see the [roadmap](docs/roadmap.md).
+> **Status:** early development. Writing new PST files, reading PST and OST files of every format, copying a PST
+> with messages and folders left out and added, and changing a PST in place (moving, renaming, marking as read,
+> changing properties, deleting and adding) work and are tested, also against real mailboxes. MailViewer reads and
+> writes its PST files with OutlookPst and removes duplicates without losing calendars, contacts, tasks and notes;
+> MailExporter adds new mails to its PST in place. Next is wider validation, see the [roadmap](docs/roadmap.md).
 
 ## Packages
 
@@ -94,34 +94,60 @@ A damaged file is reported as `PstFormatException`, a value larger than `PstRead
 default) as `PstValueTooLargeException`; both are `IOException`s. Checksums are verified unless
 `PstReadOptions.VerifyChecksums` is turned off, which lets more of a damaged file be read.
 
-## Updating a PST
+## Changing a PST
 
-A PST is updated by copying it: everything in it is taken over as it is, block by block, apart from what is left out,
-and new items are added on the way. Only the folders that change get new tables. The copy is written to another file,
-which replaces the original once it is complete.
+A PST is changed in place: messages and folders are moved, renamed, marked as read or unread, given or relieved of
+properties, deleted and added, and everything else stays where it is in the file. Messages and folders are named by
+their node IDs (`PstMessageSummary.Nid`, `PstFolder.Nid`), which stay the same from one opening to the next.
 
 ```csharp
 using OutlookPst;
+using OutlookPst.Ltp;
 using OutlookPst.Messaging;
 
+var options = new PstUpdateOptions();
+using (var pst = PstFile.Open("mailbox.pst"))
+{
+    var inbox = pst.Store.GetSpecialFolder(SpecialFolder.Inbox)!;
+    var archive = pst.Store.IpmSubtree!.GetFolders().Single(f => f.Name == "Archive");
+    foreach (var mail in inbox.EnumerateMessages())
+    {
+        if (IsDuplicate(mail)) options.LeaveOut.Add(mail.Nid);          // deleted
+        else if (IsOld(mail)) options.Move(mail.Nid, archive.Nid);     // moved, with its attachments
+        else if (!mail.IsRead) options.MarkAsRead(mail.Nid);            // the folder counts anew
+        else options.SetProperty(mail.Nid, Property.Unicode(PropertyTags.Subject, "[Seen] " + mail.Subject));
+    }
+    options.RenameFolder(archive.Nid, "Archive 2026");
+}
+
+using var session = PstExportSession.Update("mailbox.pst", options);
+session.AddMessage("Inbox", newMail); // folders are found by their names
+session.Complete();                    // the change goes into the file here
+```
+
+Nothing the file uses is written over: what changes goes to space that is free, and `Complete` switches the file
+over to it by writing its header last, waiting for the disk after each step. If the process or the machine stops
+before that, the file is what it was; a session disposed without `Complete` leaves it so as well. The allocation maps
+that Outlook leaves marked as not valid are rebuilt. The file is open for writing for the whole session, so Outlook
+must not have it open; other readers can read it, and see it as it was until they open it again.
+
+A copy does the same changes into a new file, with `PstCopyOptions`, which also takes a `Progress` reporter and a
+`DamagedMessage` callback: a copy reads every message, so it can leave out one it cannot read, and it compacts the
+file, which a change in place does not (space given up is reused by later changes).
+
+```csharp
 using (var source = PstFile.Open("mailbox.pst"))
 {
     var options = new PstCopyOptions();
-    foreach (var duplicate in FindDuplicates(source)) // the PstMessageSummary.Nid of each message to drop
+    foreach (var duplicate in FindDuplicates(source))
         options.LeaveOut.Add(duplicate);
-
     using var session = PstExportSession.CreateCopy(source, "mailbox.new.pst", options);
-    session.AddMessage("Inbox", newMail); // folders are found by their names in the source
     session.Complete();
 }
 File.Replace("mailbox.new.pst", "mailbox.pst", "mailbox.bak.pst");
 ```
 
-`PstCopyOptions` also takes a `Progress` reporter (nodes copied of all nodes), a `CancellationToken` and a
-`DamagedMessage` callback: with it set, a message that cannot be read is left out as if it had been named in
-`LeaveOut` and reported, instead of failing the copy.
-
-Only Unicode PST files (Outlook 2003 and later) can be copied; ANSI files and OST files are refused with a
+Only Unicode PST files (Outlook 2003 and later) can be changed or copied; ANSI files and OST files are refused with a
 `NotSupportedException` before anything is written.
 
 ## Design
