@@ -156,6 +156,16 @@ public static class DataTreeBuilder
         return BuildTree(ndb, bids, lens);
     }
 
+    /// <summary>
+    /// Stages the list blocks over data blocks that are already written: none for one block, an XBLOCK for up to
+    /// 1021, an XXBLOCK above that. <paramref name="leafLens"/> gives the size of each block, in order.
+    /// </summary>
+    internal static Bid BuildFromWrittenBlocks(NdbWriter ndb, List<Bid> leafBids, List<int> leafLens)
+    {
+        if (leafBids.Count == 0) throw new ArgumentException("No blocks.", nameof(leafBids));
+        return leafBids.Count == 1 ? leafBids[0] : BuildTree(ndb, leafBids, leafLens);
+    }
+
     private static Bid BuildTree(NdbWriter ndb, List<Bid> leafBids, List<int> leafLens)
     {
         long total = 0;

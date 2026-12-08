@@ -20,6 +20,7 @@ public sealed class NdbWriter
     private readonly List<BbtLeafEntry> _bbtEntries = new List<BbtLeafEntry>();
     private readonly List<NbtLeafEntry> _nodes = new List<NbtLeafEntry>();
     private readonly Dictionary<uint, uint> _maxNidIndexByType = new Dictionary<uint, uint>();
+    private readonly uint[] _nidFloor = PstHeader.CreateDefaultRgnid();
 
     private ulong _nextBlockBidRaw = FirstBlockBidRaw;
     private ulong _nextPageBid = FirstPageBid;
@@ -142,6 +143,17 @@ public sealed class NdbWriter
             _maxNidIndexByType[type] = nid.Index;
     }
 
+    /// <summary>
+    /// Makes the header's next-NID counters (<c>rgnid</c>) at least <paramref name="rgnid"/>, as when the nodes come
+    /// from another file: IDs that file handed out before stay unused, even those of nodes it has deleted since.
+    /// </summary>
+    public void ReserveNids(IReadOnlyList<uint> rgnid)
+    {
+        if (rgnid == null) throw new ArgumentNullException(nameof(rgnid));
+        for (int type = 0; type < Math.Min(32, rgnid.Count); type++)
+            _nidFloor[type] = Math.Max(_nidFloor[type], rgnid[type]);
+    }
+
     /// <summary>Packs the NBT/BBT, streams their pages, patches the final AMap, and writes the header.</summary>
     public PstHeader Finalize()
     {
@@ -252,7 +264,7 @@ public sealed class NdbWriter
 
     private uint[] BuildRgnid()
     {
-        var rgnid = PstHeader.CreateDefaultRgnid();
+        var rgnid = (uint[])_nidFloor.Clone();
         foreach (var kv in _maxNidIndexByType)
             if (kv.Key < 32 && kv.Value + 1 > rgnid[kv.Key])
                 rgnid[kv.Key] = kv.Value + 1;

@@ -23,6 +23,7 @@ public sealed class NamedPropertyRegistry
         public uint BucketKey;    // Bucket hash key: numeric id, or CRC32 of the name when IsString
         public ushort GuidIndex;  // 1=PS_MAPI, 2=PS_PUBLIC_STRINGS, >=3 -> GUID stream
         public bool IsString;
+        public ushort PropIdx;    // wPropIdx: the property ID is 0x8000 + PropIdx
     }
 
     private readonly List<Entry> _entries = new List<Entry>();
@@ -30,6 +31,39 @@ public sealed class NamedPropertyRegistry
     private readonly List<byte> _stringStream = new List<byte>();
     private readonly Dictionary<(Guid, uint), ushort> _numericCache = new Dictionary<(Guid, uint), ushort>();
     private readonly Dictionary<(Guid, string), ushort> _stringCache = new Dictionary<(Guid, string), ushort>();
+    private int _nextPropIdx;
+    private int _takenOver;
+
+    /// <summary>Creates an empty registry, for a new store.</summary>
+    public NamedPropertyRegistry()
+    {
+    }
+
+    /// <summary>
+    /// Creates a registry that holds the names of an existing file under the IDs that file gives them, so that
+    /// properties copied from it keep their meaning. Names added later get IDs after the highest one taken over.
+    /// </summary>
+    public static NamedPropertyRegistry From(NamedPropertyMap map)
+    {
+        if (map == null) throw new ArgumentNullException(nameof(map));
+        var registry = new NamedPropertyRegistry();
+        var entries = new List<KeyValuePair<ushort, PropertyName>>(map.Entries);
+        entries.Sort(static (a, b) => a.Key.CompareTo(b.Key));
+        foreach (var (id, name) in entries)
+        {
+            ushort index = (ushort)(id - FirstNpid);
+            if (name.IsString) registry.AddString(name.PropertySet, name.Name!, index);
+            else registry.AddNumeric(name.PropertySet, name.Lid, index);
+        }
+        registry._takenOver = registry._entries.Count;
+        return registry;
+    }
+
+    /// <summary>The number of names the registry holds.</summary>
+    public int Count => _entries.Count;
+
+    /// <summary>True when names were added to those taken over with <see cref="From"/>, or to an empty registry.</summary>
+    public bool HasNewNames => _entries.Count > _takenOver;
 
     /// <summary>Resolves a named property to its NPID, assigning a new one on first use.</summary>
     public ushort Resolve(NamedProperty named)
@@ -41,35 +75,56 @@ public sealed class NamedPropertyRegistry
     private ushort ResolveNumeric(Guid set, uint lid)
     {
         if (_numericCache.TryGetValue((set, lid), out var existing)) return existing;
-        ushort npid = (ushort)(FirstNpid + _entries.Count);
-        _entries.Add(new Entry { DwPropertyId = lid, BucketKey = lid, GuidIndex = GuidIndex(set), IsString = false });
-        _numericCache[(set, lid)] = npid;
-        return npid;
+        return AddNumeric(set, lid, NextIndex());
     }
 
     private ushort ResolveString(Guid set, string name)
     {
         if (_stringCache.TryGetValue((set, name), out var existing)) return existing;
+        return AddString(set, name, NextIndex());
+    }
+
+    private ushort NextIndex()
+    {
+        if (_nextPropIdx >= FirstNpid)
+            throw new NotSupportedException("The store has no property IDs left for another named property.");
+        return (ushort)_nextPropIdx;
+    }
+
+    private ushort AddNumeric(Guid set, uint lid, ushort index)
+    {
+        ushort npid = (ushort)(FirstNpid + index);
+        _entries.Add(new Entry { DwPropertyId = lid, BucketKey = lid, GuidIndex = GuidIndex(set), IsString = false, PropIdx = index });
+        _numericCache.TryAdd((set, lid), npid);
+        _nextPropIdx = Math.Max(_nextPropIdx, index + 1);
+        return npid;
+    }
+
+    private ushort AddString(Guid set, string name, ushort index)
+    {
         uint offset = (uint)_stringStream.Count;
         byte[] nameBytes = Encoding.Unicode.GetBytes(name);
         AppendUInt32(_stringStream, (uint)nameBytes.Length);
         _stringStream.AddRange(nameBytes);
         while (_stringStream.Count % 4 != 0) _stringStream.Add(0); // 4-byte alignment
 
-        ushort npid = (ushort)(FirstNpid + _entries.Count);
+        ushort npid = (ushort)(FirstNpid + index);
         _entries.Add(new Entry
         {
             DwPropertyId = offset,                 // Entry stream points at the string
             BucketKey = Crc.Compute(nameBytes),    // bucket hashes by CRC32 of the name
             GuidIndex = GuidIndex(set),
             IsString = true,
+            PropIdx = index,
         });
-        _stringCache[(set, name)] = npid;
+        _stringCache.TryAdd((set, name), npid);
+        _nextPropIdx = Math.Max(_nextPropIdx, index + 1);
         return npid;
     }
 
     private ushort GuidIndex(Guid set)
     {
+        if (set == Guid.Empty) return 0; // wGuid 0: no property set
         if (set == PropertySets.Mapi) return 1;
         if (set == PropertySets.PublicStrings) return 2;
         int pos = _guids.IndexOf(set);
@@ -96,7 +151,7 @@ public sealed class NamedPropertyRegistry
             var e = _entries[i];
             w.WriteUInt32(e.DwPropertyId);
             w.WriteUInt16((ushort)((e.GuidIndex << 1) | (e.IsString ? 1 : 0)));
-            w.WriteUInt16((ushort)i); // wPropIdx (NPID = 0x8000 + i)
+            w.WriteUInt16(e.PropIdx); // wPropIdx (NPID = 0x8000 + wPropIdx)
         }
         return buffer;
     }
@@ -119,7 +174,7 @@ public sealed class NamedPropertyRegistry
             if (!map.TryGetValue(bucket, out var list)) { list = new List<byte>(); map[bucket] = list; }
             AppendUInt32(list, e.BucketKey);
             list.Add((byte)guidField); list.Add((byte)(guidField >> 8));
-            list.Add((byte)i); list.Add((byte)(i >> 8)); // wPropIdx
+            list.Add((byte)e.PropIdx); list.Add((byte)(e.PropIdx >> 8)); // wPropIdx
         }
         foreach (var kv in map)
             yield return new KeyValuePair<int, byte[]>(kv.Key, kv.Value.ToArray());

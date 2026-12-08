@@ -94,20 +94,46 @@ OutlookPst writes neither ANSI files nor encoded blocks, so the tests make them:
 database of a file anew in the other format or encoding, and both OutlookPst and XstReader must read the result as
 they read the original.
 
-## Later: copying and changing files
+## Copying a file
 
-Changing a PST builds on reading and writing:
+`PstExportSession.CreateCopy` (and `StoreWriter.BeginCopy` below it) writes a new file that holds everything of
+another one, apart from the messages and folders `PstCopyOptions.LeaveOut` names, and takes new items like any
+export. This is how MailViewer removes duplicates and MailExporter adds new mails to the file it wrote before.
 
-1. **Lossless copy.** Unchanged nodes are taken over with their node ID and their block content; only the folder
-   tables are written anew. Every property survives, also those OutlookPst does not know, entry IDs stay valid, and
-   the copy is compacted on the way. Removing duplicates, merging and appending new mails become a copy with
-   changes, which replaces the original file once it is complete and checked.
-2. **Changing in place.** New and changed nodes are written to space that was free before the change started, the
-   node and block B-trees are written anew, and the header is written last. Until the header is written the file
-   still describes its old state, so a crash loses the change but not the file. This makes small changes (a read
-   flag, one deleted mail) cheap on large files.
+* **Nodes are copied, not understood.** `NodeCopier` reads the data blocks of a node and of its subnodes, checked
+  and decoded, writes them again and builds the lists above them (XBLOCK, XXBLOCK, SLBLOCK, SIBLOCK) anew. What a
+  node holds is not looked at, so every property survives, also those OutlookPst does not know: views, rules,
+  categories, the named properties of other programs, calendars with their exceptions, contact photos. Nodes keep
+  their IDs, so entry IDs and the references between objects stay valid. The free space of the source is left
+  behind; the copy is compacted on the way.
+* **Only what changes is written anew.** The folders are copied last, when it is known which of them changed. A
+  folder that loses or gets messages gets a new contents table (the rows of the old one without those left out,
+  then the rows of the new messages) and new counts; a folder that loses or gets subfolders, or whose subfolders'
+  counts change, gets a new hierarchy table, with the rows of the old one. A search folder that lists a message left
+  out gets a new search contents table. The tables of type 0xAC that Outlook writes for search folders are written
+  as table contexts of type 0x7C, which hold up to 255 columns. Every other node, the associated contents (views)
+  included, is copied.
+* **The store stays the same store.** Its record key, and with it every entry ID, its name-to-ID map (new names are
+  added after the old ones, which keep their IDs), its roles and its search folders are taken over. When a role
+  moves to another folder, the store's properties, the root folder, the Inbox and the receive folder table are
+  written anew. Folders left out are taken off the search activity list (node 0x201) and the search domain
+  (node 0x261).
+* **What cannot be copied is refused before anything is written**: ANSI files, whose blocks can be larger than
+  those of a Unicode file, files with 4 KB pages, OST files, and a source that cannot be read to the end. The folders
+  Outlook needs (root, top of the folders, search root, the folders with a role and those above them) cannot be
+  left out.
 
-See the [roadmap](roadmap.md) for the order and the state of these steps.
+The tests copy the Enron mailboxes and the Outlook files of java-libpst unchanged and compare the copy with the
+original node by node, byte for byte; leave out and add messages and folders and check with `StoreConsistency`
+that counts, tables, roles, search lists and named properties agree as scanpst checks them; and read every copy
+with XstReader.
+
+## Later: changing files in place
+
+New and changed nodes are written to space that was free before the change started, the node and block B-trees are
+written anew, and the header is written last. Until the header is written the file still describes its old state,
+so a crash loses the change but not the file. This makes small changes (a read flag, one deleted mail) cheap on
+large files, where a copy reads and writes the whole file. See the [roadmap](roadmap.md).
 
 ## Threading
 

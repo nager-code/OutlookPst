@@ -66,6 +66,9 @@ public sealed class PstFile : IDisposable
     public static PstFile Open(Stream stream, bool leaveOpen = false, PstReadOptions? options = null) =>
         new PstFile(PstSource.FromStream(stream, leaveOpen), options ?? PstReadOptions.Default);
 
+    /// <summary>The full path of the file, or null when it was read from a stream.</summary>
+    internal string? FilePath => _source.FilePath;
+
     /// <summary>The node database: nodes, blocks and their data.</summary>
     public NdbReader Nodes { get; }
 

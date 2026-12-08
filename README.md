@@ -4,9 +4,9 @@ A .NET library for Outlook data files (PST, [MS-PST]) that runs without Outlook 
 It is meant to read, write and change PST files, so that applications such as MailViewer and MailExporter share
 one implementation instead of a reader from one project and a writer from another.
 
-> **Status:** early development. Writing new PST files and reading PST and OST files of every format work and are
-> tested, also against real mailboxes; MailViewer reads and writes its PST files with OutlookPst. Lossless copying
-> and changing existing files are being built, see the [roadmap](docs/roadmap.md).
+> **Status:** early development. Writing new PST files, reading PST and OST files of every format and copying a PST
+> with messages and folders left out and added work and are tested, also against real mailboxes. MailViewer reads
+> and writes its PST files with OutlookPst. Changing files in place is next, see the [roadmap](docs/roadmap.md).
 
 ## Packages
 
@@ -91,6 +91,32 @@ properties the API does not name.
 A damaged file is reported as `PstFormatException`, a value larger than `PstReadOptions.MaxValueLength` (256 MB by
 default) as `PstValueTooLargeException`; both are `IOException`s. Checksums are verified unless
 `PstReadOptions.VerifyChecksums` is turned off, which lets more of a damaged file be read.
+
+## Updating a PST
+
+A PST is updated by copying it: everything in it is taken over as it is, block by block, apart from what is left out,
+and new items are added on the way. Only the folders that change get new tables. The copy is written to another file,
+which replaces the original once it is complete.
+
+```csharp
+using OutlookPst;
+using OutlookPst.Messaging;
+
+using (var source = PstFile.Open("mailbox.pst"))
+{
+    var options = new PstCopyOptions();
+    foreach (var duplicate in FindDuplicates(source)) // the PstMessageSummary.Nid of each message to drop
+        options.LeaveOut.Add(duplicate);
+
+    using var session = PstExportSession.CreateCopy(source, "mailbox.new.pst", options);
+    session.AddMessage("Inbox", newMail); // folders are found by their names in the source
+    session.Complete();
+}
+File.Replace("mailbox.new.pst", "mailbox.pst", "mailbox.bak.pst");
+```
+
+Only Unicode PST files (Outlook 2003 and later) can be copied; ANSI files and OST files are refused with a
+`NotSupportedException` before anything is written.
 
 ## Design
 

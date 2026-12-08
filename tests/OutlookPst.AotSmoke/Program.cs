@@ -76,6 +76,33 @@ try
             return Fail("the attachment does not read back through the API");
     }
 
+    // A copy of the file with the contact left out and a mail added: the rest is taken over as it is.
+    var copy = Path.ChangeExtension(path, ".copy.pst");
+    try
+    {
+        using (var source = PstFile.Open(path))
+        {
+            var options = new PstCopyOptions();
+            var contacts = source.Store.IpmSubtree?.GetFolders().SingleOrDefault(f => f.Name == "Contacts");
+            foreach (var contact in contacts?.EnumerateMessages() ?? [])
+                options.LeaveOut.Add(contact.Nid);
+            using var session = PstExportSession.CreateCopy(source, copy, options);
+            session.AddMessage("Inbox", new MessageItem { Subject = "Added to the copy", Body = "copied" });
+            if (session.Complete().Failures.Count > 0) return Fail("the mail added to the copy failed");
+        }
+        using var pst = PstFile.Open(copy);
+        var subjects = Assert(pst.Store.GetSpecialFolder(SpecialFolder.Inbox), "the copy names no Inbox")
+            .EnumerateMessages().Select(m => m.Subject).Order().ToList();
+        if (!subjects.SequenceEqual(["Added to the copy", "Native AOT"]))
+            return Fail("the copy does not hold the mails: " + string.Join(", ", subjects));
+        if (pst.Store.IpmSubtree?.GetFolders().Single(f => f.Name == "Contacts").ContentCount != 0)
+            return Fail("the contact left out is still in the copy");
+    }
+    finally
+    {
+        File.Delete(copy);
+    }
+
     // Compressed RTF (an uncompressed one, MS-OXRTFCP 2.1.3.1) with HTML in it, in a code page from the provider.
     var rtf = Encoding.ASCII.GetBytes(@"{\rtf1\ansi\ansicpg1251\fromhtml1 {\*\htmltag <p>}\'cf\'f0\'e8\'e2\'e5\'f2{\*\htmltag </p>}}");
     var compressed = new byte[16 + rtf.Length];

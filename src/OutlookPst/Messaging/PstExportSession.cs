@@ -161,7 +161,7 @@ public sealed class PstExportSession : IDisposable
         bool ownsOutputs, long maxBytes, string storeDisplayName, int queueCapacity,
         IProgress<ExportProgress>? progress, int progressInterval,
         bool supportsCheckpoint = false, int startPartIndex = 1, long autoRollBytes = 0,
-        bool compress = false)
+        bool compress = false, Action<StoreWriter, PstOutputStream>? begin = null)
     {
         _openOutput = openOutput;
         _partName = partName;
@@ -180,7 +180,27 @@ public sealed class PstExportSession : IDisposable
         _partIndex = startPartIndex;
         _output = _openOutput(_partIndex);
         _store = new StoreWriter { StoreDisplayName = _displayName };
-        _store.Begin(_output);
+        try
+        {
+            if (begin != null)
+            {
+                begin(_store, _output);
+                // A copy is named as its source unless told otherwise, and later parts are new stores that get
+                // the roles of the source as the first part has them.
+                _displayName = _store.StoreDisplayName;
+                _specialFolders.AddRange(_store.CopiedRolePaths());
+            }
+            else
+            {
+                _store.Begin(_output);
+            }
+        }
+        catch
+        {
+            _store.Dispose();
+            if (_ownsOutputs) _output.Dispose();
+            throw;
+        }
         _queue = new WorkQueue<WorkItem>(queueCapacity);
         // The consumer does synchronous, potentially long block writes and waits for items without the thread
         // pool, so producers that block pool threads on a full queue cannot starve it.
@@ -212,6 +232,49 @@ public sealed class PstExportSession : IDisposable
             i => new PstOutputStream(new FileStream(PartPath(path, i), FileMode.Create, FileAccess.ReadWrite)),
             i => PartPath(path, i), ownsOutputs: true, maxBytes: 0, storeDisplayName, queueCapacity,
             progress: null, progressInterval: 256, autoRollBytes: autoRollBytes, compress: compress);
+    }
+
+    /// <summary>
+    /// Creates a session that writes a copy of <paramref name="source"/> to <paramref name="path"/> and adds the
+    /// items given to it, as an update of the file: everything the source holds is taken over as it is (mails,
+    /// calendars, contacts, tasks, notes, views, search folders, named properties), except what
+    /// <see cref="PstCopyOptions.LeaveOut"/> names. Folder paths name the folders of the source by their names from
+    /// the top of its folders; the folders keep their roles. Only the folders that change are written anew.
+    /// </summary>
+    /// <remarks>
+    /// The copy is made here, before this returns; it reads every block of the source once. The source is only
+    /// read, and must stay open until <see cref="Complete"/> returns. <paramref name="path"/> must be another file.
+    /// When the items added make the file grow past the size at which an export rolls into a new part, that part
+    /// is a new store, as with <see cref="Create(string,string,int,IProgress{ExportProgress},int,bool)"/>; the
+    /// roles of the source go with it.
+    /// </remarks>
+    /// <exception cref="NotSupportedException">The source is an OST file, or an ANSI PST of Outlook 97 to 2002.</exception>
+    /// <exception cref="ArgumentException">
+    /// <see cref="PstCopyOptions.LeaveOut"/> names something the source does not have, or a folder that cannot be left out.
+    /// </exception>
+    /// <exception cref="PstFormatException">The source is damaged. The file at <paramref name="path"/> is removed again.</exception>
+    public static PstExportSession CreateCopy(PstFile source, string path, PstCopyOptions? options = null,
+        int queueCapacity = 1024, IProgress<ExportProgress>? progress = null, int progressInterval = 256)
+    {
+        if (source == null) throw new ArgumentNullException(nameof(source));
+        if (path == null) throw new ArgumentNullException(nameof(path));
+        // Writing the copy over the file it is read from would destroy both.
+        if (source.FilePath is { } sourcePath && string.Equals(sourcePath, Path.GetFullPath(path),
+                OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("The copy has to be written to another file than the one it is made from.", nameof(path));
+        try
+        {
+            return new PstExportSession(
+                i => new PstOutputStream(new FileStream(PartPath(path, i), FileMode.Create, FileAccess.ReadWrite)),
+                i => PartPath(path, i), ownsOutputs: true, maxBytes: 0, options?.StoreDisplayName ?? string.Empty,
+                queueCapacity, progress, progressInterval,
+                begin: (store, output) => store.BeginCopy(output, source, options));
+        }
+        catch
+        {
+            if (File.Exists(path)) File.Delete(path);
+            throw;
+        }
     }
 
     /// <summary>Creates a session that writes to <paramref name="output"/> (caller keeps ownership; no splitting).</summary>

@@ -21,6 +21,8 @@ public sealed class FolderState
     internal readonly List<ContentsRow> Rows = new List<ContentsRow>();
     // The runs of rows that were moved to the row spool, oldest first; they come before Rows.
     internal readonly List<(long Offset, int Count)> SpooledRows = new List<(long, int)>();
+    // For a folder taken over from the file being copied: what that file holds of it. Null for a new folder.
+    internal CopiedFolder? Source;
 }
 
 internal struct ContentsRow
@@ -50,7 +52,7 @@ internal struct ContentsRow
 /// message bodies are written to disk as they arrive and only lightweight per-folder/per-node metadata
 /// is retained in memory.
 /// </summary>
-public sealed class StoreWriter : IDisposable
+public sealed partial class StoreWriter : IDisposable
 {
     /// <summary>
     /// The largest value a single attachment, or a whole message, may have: MAPI states sizes as
@@ -341,6 +343,11 @@ public sealed class StoreWriter : IDisposable
     public PstHeader Complete()
     {
         if (IsDamaged) throw new InvalidOperationException("The store is damaged by an earlier failure and cannot be completed.");
+        if (_copy != null)
+        {
+            CompleteCopy();
+            return _ndb.Finalize();
+        }
         ResolveDeletedItems();
         foreach (var folder in _allFolders) BuildFolderObject(folder);
         Dispose(); // the folder listings are written; the temporary file is no longer needed
@@ -391,71 +398,65 @@ public sealed class StoreWriter : IDisposable
         var (pcBid, pcSub) = Stage(pc.Build());
         _ndb.AddNode(f.Nid, pcBid, pcSub, f.ParentNid);
 
-        var hier = new TableContextBuilder()
-            .AddColumn(PropertyTags.DisplayName, PropertyType.String)
-            .AddColumn(PropertyTags.ContentCount, PropertyType.Integer32)
-            .AddColumn(PropertyTags.ContentUnreadCount, PropertyType.Integer32)
-            .AddColumn(PropertyTags.Subfolders, PropertyType.Boolean);
-        AddHierarchyTemplateColumns(hier);
+        var hier = AddColumns(new TableContextBuilder(), HierarchyColumns);
         foreach (var sub in f.Children)
-        {
-            var row = new Dictionary<uint, byte[]>
-            {
-                [Col(PropertyTags.DisplayName, PropertyType.String)] = Utf16(sub.Name),
-                [Col(PropertyTags.ContentCount, PropertyType.Integer32)] = BitConverter.GetBytes(sub.MessageCount),
-                [Col(PropertyTags.ContentUnreadCount, PropertyType.Integer32)] = BitConverter.GetBytes(sub.UnreadCount),
-                [Col(PropertyTags.Subfolders, PropertyType.Boolean)] = new[] { (byte)(sub.Children.Count > 0 ? 1 : 0) },
-                [Col(PropertyTags.PstHiddenCount, PropertyType.Integer32)] = BitConverter.GetBytes(0),
-                [Col(PropertyTags.PstHiddenUnread, PropertyType.Integer32)] = BitConverter.GetBytes(0),
-            };
-            if (!string.IsNullOrEmpty(sub.ContainerClass))
-                row[Col(PropertyTags.ContainerClass, PropertyType.String)] = Utf16(sub.ContainerClass!);
-            hier.AddRow(sub.Nid.Value, row);
-        }
+            hier.AddRow(sub.Nid.Value, HierarchyCells(sub));
         var (hierBid, hierSub) = Stage(hier.Build());
         _ndb.AddNode(new Nid(NidType.HierarchyTable, f.Nid.Index), hierBid, hierSub, NoNid);
 
-        var contents = new TableContextBuilder()
-            .AddColumn(PropertyTags.MessageClass, PropertyType.String)
-            .AddColumn(PropertyTags.Subject, PropertyType.String)
-            .AddColumn(PropertyTags.SentRepresentingName, PropertyType.String)
-            .AddColumn(PropertyTags.MessageFlags, PropertyType.Integer32)
-            .AddColumn(PropertyTags.MessageDeliveryTime, PropertyType.Time)
-            .AddColumn(PropertyTags.MessageSize, PropertyType.Integer32)
-            .AddColumn(PropertyTags.DisplayTo, PropertyType.String);
-        AddContentsTemplateColumns(contents);
+        var contents = AddColumns(new TableContextBuilder(), ContentsColumns);
         foreach (var row in RowsOf(f))
-        {
-            var cells = new Dictionary<uint, byte[]>
-            {
-                [Col(PropertyTags.MessageClass, PropertyType.String)] = Utf16(row.MessageClass),
-                [Col(PropertyTags.Subject, PropertyType.String)] = Utf16(row.Subject),
-                [Col(PropertyTags.SentRepresentingName, PropertyType.String)] = Utf16(row.Sender),
-                [Col(PropertyTags.MessageFlags, PropertyType.Integer32)] = BitConverter.GetBytes(row.Flags),
-                [Col(PropertyTags.MessageDeliveryTime, PropertyType.Time)] = BitConverter.GetBytes(row.DeliveryFileTime),
-                [Col(PropertyTags.MessageSize, PropertyType.Integer32)] = BitConverter.GetBytes(row.Size),
-                [Col(PropertyTags.Importance, PropertyType.Integer32)] = BitConverter.GetBytes(row.Importance),
-                [Col(PropertyTags.Sensitivity, PropertyType.Integer32)] = BitConverter.GetBytes(row.Sensitivity),
-                [Col(PropertyTags.MessageStatus, PropertyType.Integer32)] = BitConverter.GetBytes(0),
-                [Col(PropertyTags.ClientSubmitTime, PropertyType.Time)] = BitConverter.GetBytes(row.SubmitFileTime),
-                [Col(PropertyTags.LastModificationTime, PropertyType.Time)] = BitConverter.GetBytes(row.LastModFileTime),
-                [Col(PropertyTags.ConversationTopic, PropertyType.String)] = Utf16(row.ConversationTopic),
-            };
-            if (row.ConversationIndex != null && row.ConversationIndex.Length > 0)
-                cells[Col(PropertyTags.ConversationIndex, PropertyType.Binary)] = row.ConversationIndex;
-            if (!string.IsNullOrEmpty(row.DisplayTo))
-                cells[Col(PropertyTags.DisplayTo, PropertyType.String)] = Utf16(row.DisplayTo);
-            if (!string.IsNullOrEmpty(row.DisplayCc))
-                cells[Col(PropertyTags.DisplayCc, PropertyType.String)] = Utf16(row.DisplayCc);
-            contents.AddRow(row.RowId, cells);
-        }
+            contents.AddRow(row.RowId, ContentsCells(row));
         var (contBid, contSub) = Stage(contents.Build());
         _ndb.AddNode(new Nid(NidType.ContentsTable, f.Nid.Index), contBid, contSub, NoNid);
 
-        var fai = new TableContextBuilder().AddColumn(PropertyTags.MessageClass, PropertyType.String);
-        AddFaiTemplateColumns(fai);
+        var fai = AddColumns(new TableContextBuilder(), AssocContentsColumns);
         var (faiBid, faiSub) = Stage(fai.Build());
         _ndb.AddNode(new Nid(NidType.AssocContentsTable, f.Nid.Index), faiBid, faiSub, NoNid);
+    }
+
+    // The row of a folder in its parent's hierarchy table.
+    private static Dictionary<uint, byte[]> HierarchyCells(FolderState sub)
+    {
+        var row = new Dictionary<uint, byte[]>
+        {
+            [Col(PropertyTags.DisplayName, PropertyType.String)] = Utf16(sub.Name),
+            [Col(PropertyTags.ContentCount, PropertyType.Integer32)] = BitConverter.GetBytes(sub.MessageCount),
+            [Col(PropertyTags.ContentUnreadCount, PropertyType.Integer32)] = BitConverter.GetBytes(sub.UnreadCount),
+            [Col(PropertyTags.Subfolders, PropertyType.Boolean)] = new[] { (byte)(HasSubfolders(sub) ? 1 : 0) },
+            [Col(PropertyTags.PstHiddenCount, PropertyType.Integer32)] = BitConverter.GetBytes(0),
+            [Col(PropertyTags.PstHiddenUnread, PropertyType.Integer32)] = BitConverter.GetBytes(0),
+        };
+        if (!string.IsNullOrEmpty(sub.ContainerClass))
+            row[Col(PropertyTags.ContainerClass, PropertyType.String)] = Utf16(sub.ContainerClass!);
+        return row;
+    }
+
+    // The row of a message in its folder's contents table.
+    private static Dictionary<uint, byte[]> ContentsCells(ContentsRow row)
+    {
+        var cells = new Dictionary<uint, byte[]>
+        {
+            [Col(PropertyTags.MessageClass, PropertyType.String)] = Utf16(row.MessageClass),
+            [Col(PropertyTags.Subject, PropertyType.String)] = Utf16(row.Subject),
+            [Col(PropertyTags.SentRepresentingName, PropertyType.String)] = Utf16(row.Sender),
+            [Col(PropertyTags.MessageFlags, PropertyType.Integer32)] = BitConverter.GetBytes(row.Flags),
+            [Col(PropertyTags.MessageDeliveryTime, PropertyType.Time)] = BitConverter.GetBytes(row.DeliveryFileTime),
+            [Col(PropertyTags.MessageSize, PropertyType.Integer32)] = BitConverter.GetBytes(row.Size),
+            [Col(PropertyTags.Importance, PropertyType.Integer32)] = BitConverter.GetBytes(row.Importance),
+            [Col(PropertyTags.Sensitivity, PropertyType.Integer32)] = BitConverter.GetBytes(row.Sensitivity),
+            [Col(PropertyTags.MessageStatus, PropertyType.Integer32)] = BitConverter.GetBytes(0),
+            [Col(PropertyTags.ClientSubmitTime, PropertyType.Time)] = BitConverter.GetBytes(row.SubmitFileTime),
+            [Col(PropertyTags.LastModificationTime, PropertyType.Time)] = BitConverter.GetBytes(row.LastModFileTime),
+            [Col(PropertyTags.ConversationTopic, PropertyType.String)] = Utf16(row.ConversationTopic),
+        };
+        if (row.ConversationIndex != null && row.ConversationIndex.Length > 0)
+            cells[Col(PropertyTags.ConversationIndex, PropertyType.Binary)] = row.ConversationIndex;
+        if (!string.IsNullOrEmpty(row.DisplayTo))
+            cells[Col(PropertyTags.DisplayTo, PropertyType.String)] = Utf16(row.DisplayTo);
+        if (!string.IsNullOrEmpty(row.DisplayCc))
+            cells[Col(PropertyTags.DisplayCc, PropertyType.String)] = Utf16(row.DisplayCc);
+        return cells;
     }
 
     // ----- Messages (streamed on arrival) -----
@@ -831,29 +832,9 @@ public sealed class StoreWriter : IDisposable
     private void BuildStoreSkeleton()
     {
         // Hierarchy / contents / FAI / search-contents folder-table templates (NIDs 0x60D-0x610).
-        var hierCols = new TableContextBuilder();
-        hierCols.AddColumn(PropertyTags.DisplayName, PropertyType.String)
-            .AddColumn(PropertyTags.ContentCount, PropertyType.Integer32)
-            .AddColumn(PropertyTags.ContentUnreadCount, PropertyType.Integer32)
-            .AddColumn(PropertyTags.Subfolders, PropertyType.Boolean);
-        AddHierarchyTemplateColumns(hierCols);
-        StageStoreNode(new Nid(0x60D), hierCols.Build());
-
-        var contentsCols = new TableContextBuilder();
-        contentsCols.AddColumn(PropertyTags.MessageClass, PropertyType.String)
-            .AddColumn(PropertyTags.Subject, PropertyType.String)
-            .AddColumn(PropertyTags.SentRepresentingName, PropertyType.String)
-            .AddColumn(PropertyTags.MessageFlags, PropertyType.Integer32)
-            .AddColumn(PropertyTags.MessageDeliveryTime, PropertyType.Time)
-            .AddColumn(PropertyTags.MessageSize, PropertyType.Integer32)
-            .AddColumn(PropertyTags.DisplayTo, PropertyType.String);
-        AddContentsTemplateColumns(contentsCols);
-        StageStoreNode(new Nid(0x60E), contentsCols.Build());
-
-        var faiCols = new TableContextBuilder();
-        faiCols.AddColumn(PropertyTags.MessageClass, PropertyType.String);
-        AddFaiTemplateColumns(faiCols);
-        StageStoreNode(new Nid(0x60F), faiCols.Build());
+        StageStoreNode(new Nid(0x60D), AddColumns(new TableContextBuilder(), HierarchyColumns).Build());
+        StageStoreNode(new Nid(0x60E), AddColumns(new TableContextBuilder(), ContentsColumns).Build());
+        StageStoreNode(new Nid(0x60F), AddColumns(new TableContextBuilder(), AssocContentsColumns).Build());
 
         // Search-contents template (NID 0x610).
         StageStoreNode(new Nid(0x610), Tc(
@@ -1016,57 +997,77 @@ public sealed class StoreWriter : IDisposable
         return (dataBid, subBid);
     }
 
-    // Table "template" columns Outlook requires in every folder hierarchy/contents/FAI table
-    // (MS-PST 2.4.4.x). The columns must exist in the schema even when a row leaves them absent; a
-    // missing column makes Outlook misread the row layout. Obscure replication/view tags use literals.
-    private static void AddHierarchyTemplateColumns(TableContextBuilder tc)
+    // The columns of every folder's hierarchy, contents and FAI table: the ones this writer fills and the "template"
+    // columns Outlook requires (MS-PST 2.4.4.x). The columns must exist in the schema even when a row leaves them
+    // absent; a missing column makes Outlook misread the row layout. Obscure replication/view tags use literals.
+    private static readonly (ushort Id, PropertyType Type)[] HierarchyColumns =
     {
-        tc.AddColumn(PropertyTags.ContainerClass, PropertyType.String);   // 0x3613
-        tc.AddColumn(0x0E30, PropertyType.Binary);        // PidTagReplItemid
-        tc.AddColumn(0x0E33, PropertyType.Integer64);     // PidTagReplChangenum
-        tc.AddColumn(0x0E34, PropertyType.Binary);        // PidTagReplVersionHistory
-        tc.AddColumn(0x0E38, PropertyType.Integer32);     // PidTagReplFlags
-        tc.AddColumn(PropertyTags.PstHiddenCount, PropertyType.Integer32);  // 0x6635
-        tc.AddColumn(PropertyTags.PstHiddenUnread, PropertyType.Integer32); // 0x6636
-    }
+        (PropertyTags.DisplayName, PropertyType.String),
+        (PropertyTags.ContentCount, PropertyType.Integer32),
+        (PropertyTags.ContentUnreadCount, PropertyType.Integer32),
+        (PropertyTags.Subfolders, PropertyType.Boolean),
+        (PropertyTags.ContainerClass, PropertyType.String),   // 0x3613
+        (0x0E30, PropertyType.Binary),        // PidTagReplItemid
+        (0x0E33, PropertyType.Integer64),     // PidTagReplChangenum
+        (0x0E34, PropertyType.Binary),        // PidTagReplVersionHistory
+        (0x0E38, PropertyType.Integer32),     // PidTagReplFlags
+        (PropertyTags.PstHiddenCount, PropertyType.Integer32),  // 0x6635
+        (PropertyTags.PstHiddenUnread, PropertyType.Integer32), // 0x6636
+    };
 
-    private static void AddContentsTemplateColumns(TableContextBuilder tc)
+    private static readonly (ushort Id, PropertyType Type)[] ContentsColumns =
     {
-        tc.AddColumn(PropertyTags.Importance, PropertyType.Integer32);      // 0x0017
-        tc.AddColumn(PropertyTags.Sensitivity, PropertyType.Integer32);     // 0x0036
-        tc.AddColumn(PropertyTags.ClientSubmitTime, PropertyType.Time);     // 0x0039
-        tc.AddColumn(0x0057, PropertyType.Boolean);       // PidTagMessageToMe
-        tc.AddColumn(0x0058, PropertyType.Boolean);       // PidTagMessageCcMe
-        tc.AddColumn(PropertyTags.ConversationTopic, PropertyType.String);  // 0x0070
-        tc.AddColumn(0x0071, PropertyType.Binary);        // PidTagConversationIndex
-        tc.AddColumn(0x0E03, PropertyType.String);        // PidTagDisplayCc
-        tc.AddColumn(PropertyTags.MessageStatus, PropertyType.Integer32);   // 0x0E17
-        tc.AddColumn(0x1097, PropertyType.Integer32);     // PidTagItemTemporaryFlags
-        tc.AddColumn(PropertyTags.LastModificationTime, PropertyType.Time); // 0x3008
-        tc.AddColumn(0x3013, PropertyType.Binary);        // PidTagConversationId
-        tc.AddColumn(0x65C6, PropertyType.Integer32);     // PidTagSecureSubmitFlags
-        tc.AddColumn(0x0E30, PropertyType.Binary);        // PidTagReplItemid
-        tc.AddColumn(0x0E33, PropertyType.Integer64);     // PidTagReplChangenum
-        tc.AddColumn(0x0E34, PropertyType.Binary);        // PidTagReplVersionHistory
-        tc.AddColumn(0x0E38, PropertyType.Integer32);     // PidTagReplFlags
-        tc.AddColumn(0x0E3C, PropertyType.Binary);        // replication
-        tc.AddColumn(0x0E3D, PropertyType.Binary);        // replication
-    }
+        (PropertyTags.MessageClass, PropertyType.String),
+        (PropertyTags.Subject, PropertyType.String),
+        (PropertyTags.SentRepresentingName, PropertyType.String),
+        (PropertyTags.MessageFlags, PropertyType.Integer32),
+        (PropertyTags.MessageDeliveryTime, PropertyType.Time),
+        (PropertyTags.MessageSize, PropertyType.Integer32),
+        (PropertyTags.DisplayTo, PropertyType.String),
+        (PropertyTags.Importance, PropertyType.Integer32),      // 0x0017
+        (PropertyTags.Sensitivity, PropertyType.Integer32),     // 0x0036
+        (PropertyTags.ClientSubmitTime, PropertyType.Time),     // 0x0039
+        (0x0057, PropertyType.Boolean),       // PidTagMessageToMe
+        (0x0058, PropertyType.Boolean),       // PidTagMessageCcMe
+        (PropertyTags.ConversationTopic, PropertyType.String),  // 0x0070
+        (0x0071, PropertyType.Binary),        // PidTagConversationIndex
+        (0x0E03, PropertyType.String),        // PidTagDisplayCc
+        (PropertyTags.MessageStatus, PropertyType.Integer32),   // 0x0E17
+        (0x1097, PropertyType.Integer32),     // PidTagItemTemporaryFlags
+        (PropertyTags.LastModificationTime, PropertyType.Time), // 0x3008
+        (0x3013, PropertyType.Binary),        // PidTagConversationId
+        (0x65C6, PropertyType.Integer32),     // PidTagSecureSubmitFlags
+        (0x0E30, PropertyType.Binary),        // PidTagReplItemid
+        (0x0E33, PropertyType.Integer64),     // PidTagReplChangenum
+        (0x0E34, PropertyType.Binary),        // PidTagReplVersionHistory
+        (0x0E38, PropertyType.Integer32),     // PidTagReplFlags
+        (0x0E3C, PropertyType.Binary),        // replication
+        (0x0E3D, PropertyType.Binary),        // replication
+    };
 
-    private static void AddFaiTemplateColumns(TableContextBuilder tc)
+    private static readonly (ushort Id, PropertyType Type)[] AssocContentsColumns =
     {
-        tc.AddColumn(PropertyTags.MessageFlags, PropertyType.Integer32);    // 0x0E07
-        tc.AddColumn(PropertyTags.MessageStatus, PropertyType.Integer32);   // 0x0E17
-        tc.AddColumn(PropertyTags.DisplayName, PropertyType.String);   // 0x3001
-        tc.AddColumn(0x7003, PropertyType.Integer32);     // view descriptor flags
-        tc.AddColumn(0x7004, PropertyType.Binary);        // view descriptor link
-        tc.AddColumn(0x7005, PropertyType.Binary);        // view descriptor view folder
-        tc.AddColumn(0x7006, PropertyType.String);        // view descriptor name
-        tc.AddColumn(0x7007, PropertyType.Integer32);     // view descriptor version
-        tc.AddColumn(0x6800, PropertyType.String);        // user-config
-        tc.AddColumn(0x6803, PropertyType.Boolean);       // user-config
-        tc.AddColumn(0x6805, PropertyType.MultipleInteger32);
-        tc.AddColumn(0x682F, PropertyType.String);        // user-config (roaming dictionary)
+        (PropertyTags.MessageClass, PropertyType.String),
+        (PropertyTags.MessageFlags, PropertyType.Integer32),    // 0x0E07
+        (PropertyTags.MessageStatus, PropertyType.Integer32),   // 0x0E17
+        (PropertyTags.DisplayName, PropertyType.String),        // 0x3001
+        (0x7003, PropertyType.Integer32),     // view descriptor flags
+        (0x7004, PropertyType.Binary),        // view descriptor link
+        (0x7005, PropertyType.Binary),        // view descriptor view folder
+        (0x7006, PropertyType.String),        // view descriptor name
+        (0x7007, PropertyType.Integer32),     // view descriptor version
+        (0x6800, PropertyType.String),        // user-config
+        (0x6803, PropertyType.Boolean),       // user-config
+        (0x6805, PropertyType.MultipleInteger32),
+        (0x682F, PropertyType.String),        // user-config (roaming dictionary)
+    };
+
+    // Adds the columns the table does not have yet.
+    private static TableContextBuilder AddColumns(TableContextBuilder tc, (ushort Id, PropertyType Type)[] columns)
+    {
+        foreach (var (id, type) in columns)
+            if (!tc.HasColumn(Col(id, type))) tc.AddColumn(id, type);
+        return tc;
     }
 
     private static uint Col(ushort propId, PropertyType type) => TableContextBuilder.Tag(propId, type);

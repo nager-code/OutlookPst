@@ -13,6 +13,9 @@ internal abstract class PstSource : IDisposable
     /// <summary>The length of the file when it was opened.</summary>
     public abstract long Length { get; }
 
+    /// <summary>The full path of the file read, or null when the data comes from a stream.</summary>
+    public virtual string? FilePath => null;
+
     /// <summary>Opens the file at <paramref name="path"/> for reading; other programs may go on writing it.</summary>
     public static PstSource OpenFile(string path) => new FileSource(path);
 
@@ -62,6 +65,7 @@ internal abstract class PstSource : IDisposable
 
         public FileSource(string path)
         {
+            FilePath = Path.GetFullPath(path);
             _handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete,
                 FileOptions.RandomAccess);
             try
@@ -76,6 +80,8 @@ internal abstract class PstSource : IDisposable
         }
 
         public override long Length { get; }
+
+        public override string? FilePath { get; }
 
         protected override int ReadAt(long offset, Span<byte> buffer) => RandomAccess.Read(_handle, buffer, offset);
 

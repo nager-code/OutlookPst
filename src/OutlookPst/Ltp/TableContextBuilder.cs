@@ -49,12 +49,27 @@ public sealed class TableContextBuilder
         _columns.Add(new Column { Tag = TagLtpRowVer, Type = PropertyType.Integer32, CbData = 4, IBit = 1 });
     }
 
+    /// <summary>The most columns a table context can have, the two required ones included (<c>cCols</c> is a byte).</summary>
+    public const int MaxColumns = 255;
+
+    /// <summary>True when the table has a column with this property tag.</summary>
+    public bool HasColumn(uint tag)
+    {
+        foreach (var column in _columns)
+            if (column.Tag == tag) return true;
+        return false;
+    }
+
     /// <summary>Builds a property tag from a property id and type.</summary>
     public static uint Tag(ushort propId, PropertyType type) => ((uint)propId << 16) | (ushort)type;
 
     /// <summary>Adds a data column. iBit is assigned in addition order (after the two required columns).</summary>
     public TableContextBuilder AddColumn(ushort propId, PropertyType type)
     {
+        if (HasColumn(Tag(propId, type)))
+            throw new ArgumentException($"The table already has a column 0x{Tag(propId, type):X8}.", nameof(propId));
+        if (_columns.Count >= MaxColumns)
+            throw new NotSupportedException($"A table context holds at most {MaxColumns} columns.");
         byte cb = CellWidth(type);
         _columns.Add(new Column { Tag = Tag(propId, type), Type = type, CbData = cb, IBit = (byte)_columns.Count });
         return this;
@@ -63,6 +78,7 @@ public sealed class TableContextBuilder
     /// <summary>
     /// Adds a row keyed by <paramref name="rowId"/> (its PidTagLtpRowId). <paramref name="cells"/> maps
     /// each column's property tag to its raw value bytes; omitted columns are marked absent in the CEB.
+    /// A cell for <see cref="TagLtpRowVer"/> gives the row's version; without one the row's position is used.
     /// </summary>
     public TableContextBuilder AddRow(uint rowId, IEnumerable<KeyValuePair<uint, byte[]>> cells)
     {
@@ -173,7 +189,11 @@ public sealed class TableContextBuilder
             var w = new SpanWriter(buffer.AsSpan(baseOff, rowSize));
             // dwRowID at offset 0 (also the LtpRowId cell).
             w.Seek(0); w.WriteUInt32(row.RowId);
-            w.Seek(4); w.WriteUInt32((uint)row.RowIndex); // LtpRowVer carries a row version; row index is fine
+            // LtpRowVer carries a row version: the one given (a row taken over from another table), else the index.
+            w.Seek(4);
+            w.WriteUInt32(row.Cells.TryGetValue(TagLtpRowVer, out var version) && version.Length >= 4
+                ? BitConverter.ToUInt32(version, 0)
+                : (uint)row.RowIndex);
 
             int cebOff = rowSize - cebSize;
             foreach (var col in _columns)
