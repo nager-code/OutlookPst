@@ -326,6 +326,59 @@ public sealed class EmlMapperTests
     }
 
     [Fact]
+    public void An_attachment_streamed_from_a_file_is_read_from_its_place_in_the_file()
+    {
+        // 300 attachments in the three ways a mail carries one. Each used to be read by parsing the whole file
+        // again: 300 times a file of 300 parts.
+        const int count = 300;
+        var text = new StringBuilder("From: a@example.com\r\nSubject: Many files\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"b\"\r\n\r\n--b\r\nContent-Type: text/plain\r\n\r\nSee attached.\r\n");
+        for (int i = 0; i < count; i++)
+        {
+            text.Append($"--b\r\nContent-Type: application/octet-stream; name=\"file{i:D3}.bin\"\r\nContent-Disposition: attachment; filename=\"file{i:D3}.bin\"\r\n");
+            switch (i % 3)
+            {
+                case 0:
+                    text.Append("Content-Transfer-Encoding: base64\r\n\r\n")
+                        .Append(Convert.ToBase64String(Enumerable.Range(0, 2000 + i).Select(n => (byte)(n * 7 + i)).ToArray(), Base64FormattingOptions.InsertLineBreaks)).Append("\r\n");
+                    break;
+                case 1:
+                    text.Append("Content-Transfer-Encoding: quoted-printable\r\n\r\n")
+                        .Append(string.Concat(Enumerable.Repeat($"Line {i} with =C3=A4 and a soft break=\r\n that goes on.\r\n", 40)));
+                    break;
+                default:
+                    text.Append("\r\n").Append(string.Concat(Enumerable.Repeat($"Plain line {i}.\r\n", 100)));
+                    break;
+            }
+        }
+        text.Append("--b--\r\n");
+        var eml = Encoding.ASCII.GetBytes(text.ToString());
+        using var dir = new Support.TempDirectory();
+        var file = dir.File("many.eml");
+        File.WriteAllBytes(file, eml);
+
+        var expected = EmlMapper.ToMessageItem(eml).Attachments;
+        var streamed = EmlMapper.ToMessageItemFromFile(file, null, null, null, streamAttachmentsOver: 0).Attachments;
+
+        Assert.Equal(count, streamed.Count);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < count; i++)
+        {
+            Assert.Equal(expected[i].FileName, streamed[i].FileName);
+            Assert.Equal(expected[i].Content!.Length, streamed[i].ContentLength);
+            using var content = streamed[i].OpenContent!();
+            using var read = new MemoryStream();
+            content.CopyTo(read);
+            Assert.True(expected[i].Content.AsSpan().SequenceEqual(read.GetBuffer().AsSpan(0, (int)read.Length)), $"file {i} differs");
+        }
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.True(allocated < 30L * 1024 * 1024, $"reading the attachments allocated {allocated / (1024 * 1024)} MB");
+
+        // The places are those of the file as it was: from a changed file nothing is read.
+        File.AppendAllText(file, "\r\n");
+        Assert.Throws<InvalidDataException>(() => streamed[0].OpenContent!());
+    }
+
+    [Fact]
     public void Text_after_the_body_is_kept_as_a_file()
     {
         // A mailing list adds its footer as a second text; a phone puts text before and after a photo.
