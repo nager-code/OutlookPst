@@ -91,6 +91,28 @@ public sealed class PropertyValue
         return Type == PropertyType.Time ? ToFileTime(span) : ToAppTime(span);
     }
 
+    /// <summary>
+    /// The value of a <see cref="PropertyType.Time"/> or <see cref="PropertyType.AppTime"/> property, or null where
+    /// it is no time: a value of another size, or a number outside the times a <see cref="DateTime"/> can hold.
+    /// </summary>
+    internal DateTime? TryGetDateTime()
+    {
+        if (Type is not (PropertyType.Time or PropertyType.AppTime)) return null;
+        ReadOnlySpan<byte> span;
+        try
+        {
+            span = IsInSubnode ? External.ToArray() : _data.Span;
+        }
+        catch (PstFormatException)
+        {
+            return null;
+        }
+        if (span.Length != 8) return null;
+        return Type == PropertyType.Time
+            ? TryFileTime(span, out var fileTime) ? fileTime : null
+            : TryAppTime(span, out var appTime) ? appTime : null;
+    }
+
     /// <summary>The value of a <see cref="PropertyType.Guid"/> property.</summary>
     public Guid GetGuid() => new Guid(Fixed(16, PropertyType.Guid));
 
@@ -289,20 +311,32 @@ public sealed class PropertyValue
 
     private static decimal ToCurrency(ReadOnlySpan<byte> span) => BinaryPrimitives.ReadInt64LittleEndian(span) / 10000m;
 
-    private static DateTime ToFileTime(ReadOnlySpan<byte> span)
+    private static DateTime ToFileTime(ReadOnlySpan<byte> span) =>
+        TryFileTime(span, out var time)
+            ? time
+            : throw new PstFormatException($"The file is damaged: 0x{BinaryPrimitives.ReadInt64LittleEndian(span):X16} is not a time.");
+
+    private static bool TryFileTime(ReadOnlySpan<byte> span, out DateTime time)
     {
         long ticks = BinaryPrimitives.ReadInt64LittleEndian(span);
-        if (ticks < 0 || ticks > DateTime.MaxValue.ToFileTimeUtc())
-            throw new PstFormatException($"The file is damaged: 0x{ticks:X16} is not a time.");
-        return DateTime.FromFileTimeUtc(ticks);
+        bool valid = ticks >= 0 && ticks <= MaxFileTime;
+        time = valid ? DateTime.FromFileTimeUtc(ticks) : default;
+        return valid;
     }
 
-    private static DateTime ToAppTime(ReadOnlySpan<byte> span)
+    private static readonly long MaxFileTime = DateTime.MaxValue.ToFileTimeUtc();
+
+    private static DateTime ToAppTime(ReadOnlySpan<byte> span) =>
+        TryAppTime(span, out var time)
+            ? time
+            : throw new PstFormatException($"The file is damaged: {BinaryPrimitives.ReadDoubleLittleEndian(span)} is not a time.");
+
+    private static bool TryAppTime(ReadOnlySpan<byte> span, out DateTime time)
     {
         double days = BinaryPrimitives.ReadDoubleLittleEndian(span);
         // DateTime.FromOADate takes days from about -657435 (year 100) to 2958465 (year 9999).
-        if (!(days > -657435.0 && days < 2958466.0))
-            throw new PstFormatException($"The file is damaged: {days} is not a time.");
-        return DateTime.FromOADate(days);
+        bool valid = days > -657435.0 && days < 2958466.0;
+        time = valid ? DateTime.FromOADate(days) : default;
+        return valid;
     }
 }

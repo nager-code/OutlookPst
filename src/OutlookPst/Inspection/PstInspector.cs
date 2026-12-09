@@ -898,17 +898,32 @@ internal sealed class PstInspector
         var tableNid = new Nid(search ? NidType.SearchContentsTable : NidType.ContentsTable, nid.Index);
         if (nodes.TryGetValue(tableNid.Value, out var tableNode))
         {
+            // A row whose values cannot be read still names its message: it is counted, and the message is listed.
+            int rowsDamaged = 0;
+            string? rowDamage = null;
             try
             {
                 foreach (var row in TableContext.Read(_reader.OpenNode(tableNode)).Rows)
                 {
                     uint id = row.RowId;
                     report.MessageCount++;
-                    int flags = ValueReader.Int32(Cell(row, PropertyTags.MessageFlags)) ?? PropertyTags.MsgFlagRead;
+                    int flags = PropertyTags.MsgFlagRead;
+                    long size = 0;
+                    DateTime? time = null;
+                    string messageClass = "(none)";
+                    try
+                    {
+                        flags = ValueReader.Int32(Cell(row, PropertyTags.MessageFlags)) ?? PropertyTags.MsgFlagRead;
+                        size = ValueReader.Int64(Cell(row, PropertyTags.MessageSize)) ?? 0;
+                        time = ValueReader.Time(Cell(row, PropertyTags.MessageDeliveryTime)) ?? ValueReader.Time(Cell(row, PropertyTags.ClientSubmitTime));
+                        if (!search) messageClass = ValueReader.String(Cell(row, PropertyTags.MessageClass), encoding) ?? "(none)";
+                    }
+                    catch (Exception ex) when (IsDamage(ex))
+                    {
+                        if (rowsDamaged++ == 0) rowDamage = $"message 0x{id:X}: {ex.Message}";
+                    }
                     if ((flags & PropertyTags.MsgFlagRead) == 0) report.UnreadCount++;
-                    long size = ValueReader.Int64(Cell(row, PropertyTags.MessageSize)) ?? 0;
                     report.MessageBytes += Math.Max(0, size);
-                    var time = ValueReader.Time(Cell(row, PropertyTags.MessageDeliveryTime)) ?? ValueReader.Time(Cell(row, PropertyTags.ClientSubmitTime));
                     if (time is { } t && t.Year > 1601)
                     {
                         if (report.Earliest == null || t < report.Earliest) report.Earliest = t;
@@ -932,7 +947,6 @@ internal sealed class PstInspector
                         Add("message-in-other-folder", PstFindingSeverity.Warning, PstFindingArea.Content,
                             $"The folder {name} lists message 0x{id:X}, which belongs to folder 0x{message.ParentNid.Value:X}.");
                     if ((flags & PropertyTags.MsgFlagHasAttach) != 0) content.MessagesWithAttachments++;
-                    string messageClass = ValueReader.String(Cell(row, PropertyTags.MessageClass), encoding) ?? "(none)";
                     var byClass = (Dictionary<string, int>)content.MessagesByClass;
                     byClass[messageClass] = byClass.GetValueOrDefault(messageClass) + 1;
                 }
@@ -942,6 +956,10 @@ internal sealed class PstInspector
                 Add("table-unreadable", PstFindingSeverity.Error, PstFindingArea.Content,
                     $"The list of the messages of the folder {name} cannot be read to its end: {ex.Message}");
             }
+            if (rowsDamaged > 0)
+                Add("row-unreadable", PstFindingSeverity.Warning, PstFindingArea.Content,
+                    $"The list of the messages of the folder {name} has {rowsDamaged:N0} " + (rowsDamaged == 1 ? "row" : "rows") +
+                    $" whose values cannot be read, first {rowDamage}");
 
             if (folder.Read && report.MessageCount != folder.Count)
                 Add("folder-count", PstFindingSeverity.Warning, PstFindingArea.Content,
@@ -1113,6 +1131,7 @@ internal sealed class PstInspector
             ["table-unreadable"] = "A table of the folder is damaged. Outlook shows the folder empty or incomplete; the items themselves may still be in the file.",
             ["folder-count"] = "The folder and its list are written together. They differ after a crash, or when items were added to or taken from one of them by other means.",
             ["folder-unread-count"] = "The count of unread messages was not kept in step with the list: harmless, and a sign of a file not closed in order or written by other software.",
+            ["row-unreadable"] = "A row of the list of a folder is damaged: Outlook shows the line without some of its columns, or not at all. The message itself may be whole.",
             ["row-without-message"] = "The list names a message that is gone: it was removed from the file without its row, so Outlook shows a line it cannot open.",
             ["search-folder-stale"] = "Outlook fills a search folder in the background and brings it up to date when it is opened: a row for a message that is gone is what is left of a deleted message, until then.",
             ["message-in-other-folder"] = "A message shown in a folder it does not belong to: the list or the message was changed without the other.",

@@ -37,3 +37,4 @@ Sie setzen das Regionslimit über den internen Test-Seam der Session. `ScaledLim
 `R11` in `WriterRepro.cs.txt` ist umgedreht als `RecurrenceBuilderTests` übernommen.
 `R17` in `ConverterRepro.cs.txt` (1.7) ist umgedreht als die beiden Content-ID-Tests in `EmlMapperTests` übernommen,
 `TnefRepro.cs.txt` (1.9) als die beiden `winmail.dat`-Tests dort.
+`F21` in `ReaderRepro.cs.txt` (2.1) ist umgedreht als `DamagedValueTests` übernommen.
