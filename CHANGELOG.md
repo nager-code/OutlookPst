@@ -64,3 +64,12 @@ The findings of the security review in `docs/security-review-2026-12.md`:
 - A recurring series caps a changed occurrence's subject and location at 255 characters and keeps at most 65,535
   changed occurrences, so none of the 16-bit lengths in the PidLidAppointmentRecur value can overflow and have a
   reader take the rest of the value as a structure of its own.
+- The text report escapes every control character, line separator and bidirectional override that comes from the
+  file (as `\uXXXX`) and quotes names and paths, so a store name, folder name or message class can no longer forge
+  a line of the report or steer the terminal of someone reading it; the JSON form already escaped them.
+- The report reads a message class and the store name bounded to 256 characters and keeps at most 1,000 distinct
+  message classes apart, with the rest under `(other)`, so a file can no longer blow up the report's memory with a
+  flood of distinct classes or a single huge one.
+- Reading a folder's subfolders stops with a format error past 256 levels of nesting, so a folder whose hierarchy
+  table lists itself or a folder above it no longer lets a walk descend without end (or overflow a recursive
+  caller's stack).

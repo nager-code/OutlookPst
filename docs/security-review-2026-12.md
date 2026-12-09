@@ -62,6 +62,9 @@ Jeder Befund unten ist **mit einem lauffähigen Proof of Concept auf `f770f2d` b
 | S4 | 🟢 behoben: `SpaceMap` prüft jede Stelle, die eine gültige Map zur Vergabe anbietet, gegen die Blöcke und Seiten der B-Bäume (`GuardLive`/`LiveExtents`, aus den B-Bäumen aufgebaut, ohne Map-Seiten zu lesen) und lehnt eine Stelle mit `PstFormatException` ab, die ein lebender Block oder eine Seite noch belegt. Die Prüfung läuft bei jeder Vergabe, nicht nur einmal, sodass eine Map, die über eine Stelle lügt, keine spätere Vergabe durchschlüpfen lässt. Eine neu aufgebaute Map stammt aus denselben B-Bäumen und bietet nie lebenden Platz an. | `UpdateTests.A_valid_map_that_offers_live_space_is_refused_so_a_change_never_writes_over_it` (präparierte, als gültig markierte Map; alter Code: `Complete()` meldet Erfolg und die Datei ist zerstört – neuer Code: jede Nachricht als Fehlschlag abgewiesen, Datei Byte für Byte unverändert) |
 | S5 | 🟢 behoben: `EntryId.OneOff` entfernt eingebettete U+0000 aus Anzeigename, Adresstyp und Adresse, sodass die Terminatoren die echten Grenzen markieren und ein NUL im Namen die Adresse nicht mehr verschiebt. | `EmlMapperTests.A_NUL_in_a_one_off_display_name_does_not_shift_the_address`, `EmlMapperTests.A_NUL_in_an_address_display_name_does_not_rewrite_the_one_off_entry_ids_in_the_store` (alter Code: Absender, Reply-To und Empfänger trugen die hinter dem NUL geschmuggelte Adresse) |
 | S6 | 🟢 behoben: `RecurrenceBuilder` kürzt Betreff und Ort einer Ausnahme auf 255 Zeichen (`Cap`) und begrenzt die Zahl der Ausnahmen auf 65.535 (`Take(MaxExceptions)`), sodass kein 16-Bit-Feld überläuft und Zähler und geschriebene Blöcke übereinstimmen. | `RecurrenceBuilderTests.An_exception_subject_longer_than_a_16_bit_length_is_capped_in_the_blob`, `RecurrenceBuilderTests.More_exceptions_than_a_16_bit_count_can_name_are_capped_to_what_is_written` (alter Code: die Länge lief auf 9 über und erfand eine zweite Ausnahme, bzw. `ExceptionCount` 0 bei 65.536 geschriebenen Blöcken) |
+| S7 | 🟢 behoben: Der Text-Report maskiert jede Zeichenkette aus der Datei (C0/C1-Steuerzeichen, DEL, U+2028/2029, Bidi-Steuerzeichen U+202A–202E und U+2066–2069) über `Esc` als `\uXXXX` und setzt Namen und Pfade mit `Q` in Anführungszeichen; das JSON maskiert ohnehin. So kann kein Name, keine Klasse und kein Pfad eine Zeile oder ein Terminal fälschen. | `ReportTests.Control_characters_and_terminal_escapes_from_the_file_are_escaped_in_the_text_report` (alter Code: rohes ESC, U+202E, NUL und die aus einem Ordnernamen gefälschte Befundzeile standen im Text) |
+| S8 | 🟢 behoben: `PstInspector` liest Nachrichtenklasse und Speichername über `NameOf` (auf 256 Zeichen gekürzt) und hält höchstens `MaxClasses` (1.000) verschiedene Klassen auseinander; alle weiteren fallen unter „(other)“. So sprengt weder eine Flut verschiedener Klassen noch eine einzelne riesige Klasse den Speicher des Reports. | `ReportTests.The_report_bounds_how_many_message_classes_it_keeps_and_how_long_each_is` (alter Code: jede der 1.100 Klassen einzeln gehalten, die Klasse selbst ungekürzt) |
+| S11 | 🟢 behoben: `PstFolder` trägt eine Tiefe; `ReadFolders()` wirft ab `PstConstants.MaxFolderDepth` (256) `PstFormatException`, sodass ein Ordner, der sich selbst oder einen Ordner über ihm als Unterordner listet, den Abstieg nach endlich vielen Schritten beendet statt endlos (bzw. im StackOverflow eines rekursiven Aufrufers). Echte Bäume bleiben weit darunter. | `DamagedFileTests.A_folder_whose_hierarchy_table_lists_itself_stops_with_a_format_error_instead_of_descending_without_end` (alter Code: der Abstieg kam 100.000 Ebenen tief ohne Eingriff) |
 
 ## Hoch
 
@@ -251,6 +254,7 @@ Jeder Befund unten ist **mit einem lauffähigen Proof of Concept auf `f770f2d` b
   * Namen in Anführungszeichen setzen und die NID neben Pfaden zeigen.
   * Das JSON ist korrekt maskiert.
 * **Probe:** `SecProbeReport`: `ProbeA_text_report_passes_newlines_and_terminal_escapes_of_the_file_through`.
+* 🟢 **Behoben:** `WriteTo` maskiert jede Zeichenkette aus der Datei über die lokale Funktion `Esc` (C0/C1-Steuerzeichen, DEL, U+2028/2029, Bidi U+202A–202E und U+2066–2069) als `\uXXXX` und setzt Namen und Pfade mit `Q` in Anführungszeichen. Das JSON war schon korrekt maskiert.
 
 ### S8 Der Report hält Nachrichtenklassen ungekürzt
 
@@ -275,6 +279,7 @@ Jeder Befund unten ist **mit einem lauffähigen Proof of Concept auf `f770f2d` b
   * Die Zahl verschiedener Klassen begrenzen (z. B. 1.000, danach „(other)“).
   * Den Speichernamen ebenso kürzen.
 * **Probe:** `SecProbeReport`: `ProbeB_message_classes_made_of_shared_blocks_multiply_the_memory_of_the_report`.
+* 🟢 **Behoben:** Nachrichtenklasse und Speichername werden über `NameOf` auf 256 Zeichen gekürzt; `byClass` hält höchstens `MaxClasses` (1.000) Klassen auseinander, der Rest fällt unter „(other)“. Damit ist die gehaltene Zeichenmenge unabhängig davon, wie viele und wie lange Klassen die Datei nennt.
 
 ### S9 Nebendateien mit festem Namen folgen einem vorab angelegten Symlink
 
@@ -334,6 +339,7 @@ Jeder Befund unten ist **mit einem lauffähigen Proof of Concept auf `f770f2d` b
 * **Fix:** Nur Zeilen als Unterordner liefern, deren Knoten diesen Ordner als `ParentNid` nennt, oder `PstFolder` eine
   Tiefe geben und ab einer Grenze `PstFormatException` werfen.
 * **Probe:** `SecProbeFolderCycle`: `A_folder_whose_hierarchy_table_is_its_parents_lists_itself_without_end`.
+* 🟢 **Behoben:** `PstFolder` bekommt eine Tiefe; `ReadFolders()` wirft ab `PstConstants.MaxFolderDepth` (256) `PstFormatException`. Gewählt wurde Variante B (eine Tiefengrenze) statt der `ParentNid`-Prüfung, da `ParentNid` nicht von jedem Writer verlässlich gesetzt wird; 256 liegt weit über jedem echten Baum und tief genug unter dem StackOverflow eines naiven rekursiven Aufrufers.
 
 ### S12 Dependency Confusion bei der Installation
 

@@ -510,4 +510,55 @@ public sealed class DamagedFileTests : IDisposable
         Assert.Equal(block.StoredSize, BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan((int)trailer)));
         BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan((int)trailer + 4), Crc.Compute(bytes.AsSpan((int)block.Offset, block.StoredSize)));
     }
+
+    [Fact]
+    public void A_folder_whose_hierarchy_table_lists_itself_stops_with_a_format_error_instead_of_descending_without_end()
+    {
+        var path = _dir.File("folder-cycle.pst");
+        Pst.Write(path, top => top.AddFolder("A").AddFolder("Sub"));
+
+        // Point folder A's hierarchy table at its parent's, so A lists A as a subfolder: a walk that follows
+        // subfolders would otherwise go round for ever (a recursive one until it overflows the stack).
+        var bytes = File.ReadAllBytes(path);
+        uint a, parentTable, aTable;
+        using (var pst = PstFile.Open(new MemoryStream(bytes)))
+        {
+            var top = pst.Store.IpmSubtree!;
+            a = top.GetFolders().Single(f => f.Name == "A").Nid.Value;
+            parentTable = new Nid(NidType.HierarchyTable, top.Nid.Index).Value;
+            aTable = new Nid(NidType.HierarchyTable, new Nid(a).Index).Value;
+        }
+        ulong parentData = 0;
+        var entries = new List<(int Page, int Offset)>();
+        for (int page = 0x4400; page + 512 <= bytes.Length; page += 512)
+        {
+            if (bytes[page + 496] != (byte)PageType.Nbt || bytes[page + 497] != (byte)PageType.Nbt || bytes[page + 491] != 0) continue;
+            for (int i = 0; i < bytes[page + 488]; i++)
+            {
+                uint nid = BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(page + i * 32));
+                if (nid == parentTable) parentData = BinaryPrimitives.ReadUInt64LittleEndian(bytes.AsSpan(page + i * 32 + 8));
+                if (nid == aTable) entries.Add((page, page + i * 32));
+            }
+        }
+        Assert.NotEqual(0UL, parentData);
+        var (p, o) = Assert.Single(entries);
+        BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(o + 8), parentData);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(p + 500), Crc.Compute(bytes.AsSpan(p, 496)));
+        File.WriteAllBytes(path, bytes);
+
+        using var file = PstFile.Open(path);
+        var folder = file.Store.IpmSubtree!.GetFolders().Single(f => f.Name == "A");
+        int depth = 0;
+        Assert.Throws<PstFormatException>(() =>
+        {
+            while (depth < 100_000)
+            {
+                folder = folder.GetFolders().Single(f => f.Name == "A");
+                depth++;
+            }
+        });
+        // It stopped at the depth limit, after descending into A again and again, not after an unbounded walk.
+        Assert.True(depth > 200 && depth <= PstConstants.MaxFolderDepth, $"the walk went {depth} deep before it stopped");
+    }
+
 }

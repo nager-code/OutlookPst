@@ -476,6 +476,26 @@ public sealed class PstReport
         string N(long value) => value.ToString("N0", inv);
         string Time(DateTime? value) => value is { } t ? t.ToString("yyyy-MM-dd HH:mm:ss 'UTC'", inv) : "-";
         string Bytes(long? value) => value is { } v ? $"{N(v)} bytes" : "not checked";
+        // Escapes a string that comes from the file, so a name or class with a newline, a NUL, an ANSI escape or a
+        // bidi override cannot forge a line or steer the terminal of someone reading the report (the JSON form escapes
+        // on its own). Q also puts it in quotes, so where it belongs is plain even when it is empty or has trailing space.
+        string Esc(string? value)
+        {
+            if (string.IsNullOrEmpty(value)) return value ?? "";
+            StringBuilder? sb = null;
+            for (int i = 0; i < value.Length; i++)
+            {
+                char c = value[i];
+                bool bad = c < 0x20 || c == 0x7F || (c >= 0x80 && c <= 0x9F)       // C0, DEL and C1 controls
+                    || c == 0x2028 || c == 0x2029                                   // line and paragraph separators
+                    || (c >= 0x202A && c <= 0x202E) || (c >= 0x2066 && c <= 0x2069); // bidirectional overrides
+                if (!bad) { sb?.Append(c); continue; }
+                sb ??= new StringBuilder(value.Length + 8).Append(value, 0, i);
+                sb.Append("\\u").Append(((int)c).ToString("X4", inv));
+            }
+            return sb?.ToString() ?? value;
+        }
+        string Q(string? value) => "\"" + Esc(value) + "\"";
 
         writer.WriteLine("PST REPORT");
         Line("Verdict", Verdict switch
@@ -537,7 +557,7 @@ public sealed class PstReport
         if (Content is { } c)
         {
             writer.WriteLine("CONTENT");
-            Line("Store", c.StoreName);
+            Line("Store", Q(c.StoreName));
             Line("Store key", c.StoreKey);
             Line("Password", c.HasPassword ? "set (protects nothing)" : "none");
             Line("Folders", $"{N(c.FolderCount)}, and {N(c.SearchFolderCount)} search folders");
@@ -555,13 +575,13 @@ public sealed class PstReport
             {
                 writer.WriteLine("  By class:");
                 foreach (var (name, count) in c.MessagesByClass.OrderByDescending(p => p.Value).ThenBy(p => p.Key, StringComparer.Ordinal))
-                    writer.WriteLine($"    {N(count),12}  {name}");
+                    writer.WriteLine($"    {N(count),12}  {Q(name)}");
             }
             if (c.Folders.Count > 0)
             {
                 writer.WriteLine("  Folders (messages, unread, bytes, path):");
                 foreach (var f in c.Folders)
-                    writer.WriteLine($"    {N(f.MessageCount),10} {N(f.UnreadCount),8} {N(f.MessageBytes),14}  {(f.Path.Length == 0 ? "(root)" : f.Path)}{(f.IsSearchFolder ? " [search]" : "")}");
+                    writer.WriteLine($"    {N(f.MessageCount),10} {N(f.UnreadCount),8} {N(f.MessageBytes),14}  {(f.Path.Length == 0 ? "(root)" : Q(f.Path))}{(f.IsSearchFolder ? " [search]" : "")}");
             }
             writer.WriteLine();
         }
@@ -571,7 +591,7 @@ public sealed class PstReport
         foreach (var kind in Findings.GroupBy(f => f.Code, StringComparer.Ordinal))
         {
             foreach (var f in kind)
-                writer.WriteLine($"  [{Label(f.Severity)}] {f.Code}: {f.Message}" + (f.Offset is { } at ? $" (at 0x{at:X})" : ""));
+                writer.WriteLine($"  [{Label(f.Severity)}] {f.Code}: {Esc(f.Message)}" + (f.Offset is { } at ? $" (at 0x{at:X})" : ""));
             int more = FindingCounts.GetValueOrDefault(kind.Key) - kind.Count();
             if (more > 0) writer.WriteLine($"      ... and {N(more)} more of this kind");
             writer.WriteLine("      Meaning: " + kind.First().Meaning);

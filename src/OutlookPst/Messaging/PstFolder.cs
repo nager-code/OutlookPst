@@ -21,12 +21,14 @@ public sealed class PstFolder
     private PropertyContext? _properties;
     private PstFolder? _parent;
     private IReadOnlyList<PstFolder>? _folders;
+    private readonly int _depth;
 
-    internal PstFolder(PstStore store, Nid nid, PstFolder? parent)
+    internal PstFolder(PstStore store, Nid nid, PstFolder? parent, int depth = 0)
     {
         Store = store;
         Nid = nid;
         _parent = parent;
+        _depth = depth;
     }
 
     /// <summary>The store the folder is in.</summary>
@@ -112,6 +114,12 @@ public sealed class PstFolder
 
     private IReadOnlyList<PstFolder> ReadFolders()
     {
+        // A folder cannot be nested past this depth: a hierarchy table that lists the folder itself, or one above it,
+        // would make a walk that follows subfolders go round for ever (a recursive one until it overflows the stack).
+        // Below this, the subfolders a damaged file reaches lead back on themselves, so the descent stops here.
+        if (_depth >= PstConstants.MaxFolderDepth)
+            throw new PstFormatException(
+                $"The file is damaged: folders are nested more than {PstConstants.MaxFolderDepth} deep, so a folder lists itself or one above it as a subfolder.");
         // A folder without a hierarchy table has no subfolders: some writers leave the table out then.
         var tableNid = new Nid(NidType.HierarchyTable, Nid.Index);
         if (!Store.File.Nodes.TryGetNode(tableNid, out var node)) return new List<PstFolder>();
@@ -121,7 +129,7 @@ public sealed class PstFolder
         // ask for gigabytes before a single row is read.
         var folders = new List<PstFolder>();
         foreach (var row in table.Rows)
-            folders.Add(new PstFolder(Store, new Nid(row.RowId), this));
+            folders.Add(new PstFolder(Store, new Nid(row.RowId), this, _depth + 1));
         return folders;
     }
 

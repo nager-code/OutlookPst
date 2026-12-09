@@ -155,4 +155,11 @@ internal static class PstConstants
     /// would follow for ever.
     /// </summary>
     public const int MaxAttachedMessageDepth = 64;
+
+    /// <summary>
+    /// How deep the subfolders of a folder may go: the reader refuses to descend deeper. Real stores nest a handful
+    /// of levels; deeper than this only a damaged or made-up file goes, one whose hierarchy table lists the folder
+    /// itself or a folder above it, which a walk that follows subfolders would follow for ever.
+    /// </summary>
+    public const int MaxFolderDepth = 256;
 }

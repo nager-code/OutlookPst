@@ -33,6 +33,9 @@ internal sealed class PstInspector
     // names. A longer name is cut at its end, a longer path at its start, each marked with an ellipsis.
     private const int MaxNameLength = 256;
     private const int MaxPathLength = 1024;
+    // The most distinct message classes the report keeps apart; the rest fall under "(other)". A file can give each
+    // message its own class made of shared blocks, so without a cap the count of classes it holds has no bound.
+    private const int MaxClasses = 1000;
 
     private readonly PstFile _pst;
     private readonly NdbReader _reader;
@@ -954,7 +957,7 @@ internal sealed class PstInspector
         try
         {
             var store = _pst.Store;
-            content.StoreName = store.DisplayName;
+            content.StoreName = NameOf(Find(store.Properties, PropertyTags.DisplayName), store.AnsiEncoding);
             if (ValueReader.Binary(Find(store.Properties, PropertyTags.RecordKey)) is { } key)
                 content.StoreKey = Convert.ToHexString(key);
             content.HasPassword = (ValueReader.Int32(Find(store.Properties, PropertyTags.PstPassword)) ?? 0) != 0;
@@ -1030,7 +1033,11 @@ internal sealed class PstInspector
                         flags = ValueReader.Int32(Cell(row, PropertyTags.MessageFlags)) ?? PropertyTags.MsgFlagRead;
                         size = ValueReader.Int64(Cell(row, PropertyTags.MessageSize)) ?? 0;
                         time = ValueReader.Time(Cell(row, PropertyTags.MessageDeliveryTime)) ?? ValueReader.Time(Cell(row, PropertyTags.ClientSubmitTime));
-                        if (!search) messageClass = ValueReader.String(Cell(row, PropertyTags.MessageClass), encoding) ?? "(none)";
+                        if (!search)
+                        {
+                            messageClass = NameOf(Cell(row, PropertyTags.MessageClass), encoding);
+                            if (messageClass.Length == 0) messageClass = "(none)";
+                        }
                     }
                     catch (Exception ex) when (IsDamage(ex))
                     {
@@ -1062,6 +1069,7 @@ internal sealed class PstInspector
                             $"The folder {name} lists message 0x{id:X}, which belongs to folder 0x{message.ParentNid.Value:X}.");
                     if ((flags & PropertyTags.MsgFlagHasAttach) != 0) content.MessagesWithAttachments++;
                     var byClass = (Dictionary<string, int>)content.MessagesByClass;
+                    if (!byClass.ContainsKey(messageClass) && byClass.Count >= MaxClasses) messageClass = "(other)";
                     byClass[messageClass] = byClass.GetValueOrDefault(messageClass) + 1;
                 }
             }

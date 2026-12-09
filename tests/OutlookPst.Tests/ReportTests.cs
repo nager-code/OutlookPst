@@ -387,6 +387,74 @@ public sealed class ReportTests : IDisposable
         return File.ReadAllBytes(path);
     }
 
+    [Fact]
+    public void Control_characters_and_terminal_escapes_from_the_file_are_escaped_in_the_text_report()
+    {
+        var path = _dir.File("inject.pst");
+        const string esc = "\u001b";
+        // Hostile strings the file can carry: a store name with a terminal escape and a right-to-left override, a
+        // folder name that tries to forge its own line, and a message class that tries to forge another.
+        string storeName = "Personal" + esc + "[2JFolders‮exe";
+        string folderName = "Inbox\n  [error] forged-finding: a line made of a folder name\u0000NUL";
+        string messageClass = "IPM.Note\n  [forged] a line made of a message class";
+
+        Pst.Write(path, top =>
+        {
+            var m = SampleStores.Mail("x", read: true);
+            m.MessageClass = messageClass;
+            top.AddFolder(folderName).AddMessage(m);
+        }, storeName);
+
+        var report = PstReport.Create(path);
+        string text = report.ToString();
+
+        // No raw control character of the file reaches the text, so nothing in it can forge a line or steer a terminal.
+        Assert.DoesNotContain(esc, text, StringComparison.Ordinal);
+        Assert.DoesNotContain("‮", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("\0", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("\n  [error] forged-finding", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("\n  [forged] a line made", text, StringComparison.Ordinal);
+        // The hostile characters are still shown, but as their escapes, so the value is not lost.
+        Assert.Contains("\\u001B", text, StringComparison.Ordinal);
+        Assert.Contains("\\u202E", text, StringComparison.Ordinal);
+        Assert.Contains("\\u000A", text, StringComparison.Ordinal);
+        Assert.Contains("\\u0000", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void The_report_bounds_how_many_message_classes_it_keeps_and_how_long_each_is()
+    {
+        var path = _dir.File("many-classes.pst");
+        const int maxClasses = 1000;   // PstInspector.MaxClasses
+        const int maxNameLength = 256; // PstInspector.MaxNameLength
+        const int distinct = 1100;     // more than the cap
+
+        Pst.Write(path, top =>
+        {
+            var folder = top.AddFolder("F");
+            // A class far longer than a name may be, written first so it is one of the classes the report keeps.
+            var big = SampleStores.Mail("big", read: true);
+            big.MessageClass = "IPM.Long." + new string('Q', 4096);
+            folder.AddMessage(big);
+            for (int i = 0; i < distinct; i++)
+            {
+                var m = SampleStores.Mail($"m{i}", read: true);
+                m.MessageClass = "IPM.Class." + i.ToString("D5");
+                folder.AddMessage(m);
+            }
+        });
+
+        var report = PstReport.Create(path, new PstReportOptions { CheckSpace = false, ScanFreeSpace = false });
+        var classes = report.Content!.MessagesByClass;
+
+        // However many distinct classes the file names, the report keeps at most the cap and one "(other)" bucket,
+        // so a flood of distinct classes cannot blow up the report's memory.
+        Assert.True(classes.Count <= maxClasses + 1, $"the report kept {classes.Count} classes");
+        Assert.Contains("(other)", classes.Keys);
+        // No kept class is longer than the name limit, so one giant class cannot blow it up either.
+        Assert.All(classes.Keys, k => Assert.True(k.Length <= maxNameLength, $"a class is {k.Length} chars long"));
+    }
+
     // As PstReport.Create(path) reads a file: without the reader's own checks, so that the report makes them.
     private static PstReport Report(byte[] bytes, PstReportOptions? options = null)
     {
