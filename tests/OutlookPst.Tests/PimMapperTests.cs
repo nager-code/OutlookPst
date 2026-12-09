@@ -287,6 +287,63 @@ public sealed class PimMapperTests : IDisposable
         Assert.Equal(RecurrenceFrequency.Weekly, appointment.Recurrence.Frequency);
     }
 
+    private static Recurrence? Rule(string rule, string start = "DTSTART:20260302T100000Z") =>
+        IcalMapper.ToAppointmentItem(Event($"{start}\r\nDTEND:20260302T110000Z\r\nRRULE:{rule}")).Recurrence;
+
+    [Theory]
+    [InlineData("FREQ=HOURLY;INTERVAL=2")]
+    [InlineData("FREQ=SECONDLY")]
+    [InlineData("INTERVAL=2;COUNT=5")] // no frequency
+    [InlineData("FREQ=MONTHLY;BYDAY=1MO,3MO")]
+    [InlineData("FREQ=MONTHLY;BYDAY=MO;BYSETPOS=1,-1")]
+    public void A_rule_a_calendar_cannot_hold_leaves_one_occurrence_and_does_not_become_another_rule(string rule)
+    {
+        var appointment = IcalMapper.ToAppointmentItem(Event($"DTSTART:20260302T100000Z\r\nDTEND:20260302T110000Z\r\nRRULE:{rule}\r\nEXDATE:20260303T100000Z"));
+
+        Assert.Null(appointment.Recurrence);
+        Assert.Equal(new DateTime(2026, 3, 2, 10, 0, 0, DateTimeKind.Utc), appointment.StartUtc);
+    }
+
+    [Fact]
+    public void The_end_of_a_rule_is_read_where_it_can_be_and_never_made_up()
+    {
+        Assert.Equal(RecurrenceEnd.Never, Rule("FREQ=DAILY;UNTIL=garbage")!.End); // not the day of the import
+        var dashed = Rule("FREQ=DAILY;UNTIL=2026-12-31")!;
+        Assert.Equal((RecurrenceEnd.ByDate, new DateTime(2026, 12, 31, 0, 0, 0, DateTimeKind.Utc)), (dashed.End, dashed.UntilUtc));
+        // a floating end is in the zone of the start
+        var floating = Rule("FREQ=DAILY;UNTIL=20261231T235959", "DTSTART;TZID=Europe/Berlin:20260302T100000")!;
+        Assert.Equal(new DateTime(2026, 12, 31, 22, 59, 59, DateTimeKind.Utc), floating.UntilUtc);
+        // a count of none is no count
+        Assert.Equal(RecurrenceEnd.Never, Rule("FREQ=DAILY;COUNT=0")!.End);
+        Assert.Equal(RecurrenceEnd.Never, Rule("FREQ=DAILY;COUNT=-5")!.End);
+        // a position that cannot be read does not take the one of BYDAY away
+        Assert.Equal(2, Rule("FREQ=MONTHLY;BYDAY=2TU;BYSETPOS=x")!.WeekOfMonth);
+        // the same position for several weekdays: the last weekday of the month
+        var lastWeekday = Rule("FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1")!;
+        Assert.Equal(5, lastWeekday.WeekOfMonth);
+        Assert.Equal(RecurrenceDays.Monday | RecurrenceDays.Tuesday | RecurrenceDays.Wednesday | RecurrenceDays.Thursday | RecurrenceDays.Friday, lastWeekday.Days);
+    }
+
+    [Fact]
+    public void The_numbers_of_a_rule_are_read_alike_in_every_culture()
+    {
+        var saved = System.Globalization.CultureInfo.CurrentCulture;
+        try
+        {
+            // Hebrew writes a left-to-right mark before the minus sign, Arabic another mark, so "-1" is no
+            // number there.
+            var culture = (System.Globalization.CultureInfo)System.Globalization.CultureInfo.InvariantCulture.Clone();
+            culture.NumberFormat.NegativeSign = "\u200E-";
+            System.Globalization.CultureInfo.CurrentCulture = culture;
+            Assert.False(int.TryParse("-1", out _));
+
+            Assert.Equal(5, Rule("FREQ=MONTHLY;BYDAY=FR;BYSETPOS=-1")!.WeekOfMonth); // the last Friday
+            Assert.Equal(5, Rule("FREQ=MONTHLY;BYDAY=-1FR")!.WeekOfMonth);
+            Assert.Equal(PropertyTags.ImportanceHigh, IcalMapper.ToAppointmentItem(Event("DTSTART:20260302T100000Z\r\nPRIORITY:+1")).Importance);
+        }
+        finally { System.Globalization.CultureInfo.CurrentCulture = saved; }
+    }
+
     [Theory]
     [InlineData("DTSTART;TZID=Europe/Berlin:99990101T090000")]
     [InlineData("DTSTART;VALUE=DATE:99991231")]

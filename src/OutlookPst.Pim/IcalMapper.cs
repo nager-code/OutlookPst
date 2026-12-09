@@ -44,6 +44,12 @@ public sealed class IcalContent
 /// becomes that day. A time that cannot be read is left out; an event whose start is left out is
 /// no event.
 /// </para>
+/// <para>
+/// A recurrence rule that a PST cannot hold is left out rather than turned into another one: a rule by
+/// the hour, minute or second, one without a frequency, and one that picks weekdays at more than one
+/// position of the month (BYDAY=1MO,3MO or BYSETPOS=1,-1). The event then keeps its first occurrence.
+/// An end of the rule that cannot be read is left out too, so the series does not end.
+/// </para>
 /// </remarks>
 public static class IcalMapper
 {
@@ -175,9 +181,9 @@ public static class IcalMapper
         if (html != null) a.BodyHtml = html.Text(e.Legacy);
 
         var rule = e.Value("RRULE");
-        if (rule != null)
+        a.Recurrence = rule != null ? ParseRRule(rule, start.Param("TZID")) : null;
+        if (a.Recurrence != null)
         {
-            a.Recurrence = ParseRRule(rule);
             foreach (var excluded in e.Lines.Where(l => l.Name == "EXDATE"))
                 foreach (var value in excluded.ListValues(',', e.Legacy))
                     if (TryParseTime(value, excluded.Param("TZID"), out var deleted, out _)) a.Recurrence.DeletedOccurrencesUtc.Add(deleted);
@@ -248,7 +254,7 @@ public static class IcalMapper
         if (due != null && TryParseTime(due, out var dueUtc, out _)) t.DueUtc = dueUtc;
         if (start != null && TryParseTime(start, out var startUtc, out _)) t.StartUtc = startUtc;
         if (completed != null && TryParseTime(completed, out var completedUtc, out _)) t.CompletedUtc = completedUtc;
-        if (int.TryParse(e.Value("PERCENT-COMPLETE"), out int pct)) t.PercentComplete = pct / 100.0;
+        if (TryParseInt(e.Value("PERCENT-COMPLETE"), out int pct)) t.PercentComplete = Math.Clamp(pct, 0, 100) / 100.0;
 
         switch (e.Value("STATUS")?.Trim().ToUpperInvariant())
         {
@@ -263,7 +269,7 @@ public static class IcalMapper
         AddCategories(t.Categories, e);
 
         var rule = e.Value("RRULE");
-        if (rule != null) t.Recurrence = ParseRRule(rule);
+        if (rule != null) t.Recurrence = ParseRRule(rule, (start ?? due)?.Param("TZID"));
 
         // A reminder is a point in time, or a time before the due date (or the start, when there is no due date).
         var trigger = e.Children.FirstOrDefault(c => c.Name == "VALARM")?.First("TRIGGER");
@@ -277,10 +283,14 @@ public static class IcalMapper
         return t;
     }
 
-    private static Recurrence ParseRRule(string value)
+    // Null for a rule a PST cannot hold, so that it does not become another one: a rule by the hour, minute
+    // or second, one without a frequency, and one that picks weekdays at more than one position of the
+    // month ("the first and third Monday"). The event then keeps its first occurrence.
+    private static Recurrence? ParseRRule(string value, string? zoneId)
     {
         var r = new Recurrence();
-        int position = 0;
+        bool hasFrequency = false;
+        int? position = null;
         foreach (var part in value.Split(';'))
         {
             int eq = part.IndexOf('=');
@@ -290,46 +300,63 @@ public static class IcalMapper
             switch (key)
             {
                 case "FREQ":
-                    r.Frequency = val.ToUpperInvariant() switch
+                    switch (val.ToUpperInvariant())
                     {
-                        "DAILY" => RecurrenceFrequency.Daily,
-                        "WEEKLY" => RecurrenceFrequency.Weekly,
-                        "MONTHLY" => RecurrenceFrequency.Monthly,
-                        "YEARLY" => RecurrenceFrequency.Yearly,
-                        _ => r.Frequency,
-                    };
+                        case "DAILY": r.Frequency = RecurrenceFrequency.Daily; break;
+                        case "WEEKLY": r.Frequency = RecurrenceFrequency.Weekly; break;
+                        case "MONTHLY": r.Frequency = RecurrenceFrequency.Monthly; break;
+                        case "YEARLY": r.Frequency = RecurrenceFrequency.Yearly; break;
+                        default: return null; // HOURLY, MINUTELY, SECONDLY or no frequency at all
+                    }
+                    hasFrequency = true;
                     break;
                 case "INTERVAL":
-                    if (int.TryParse(val, out int interval) && interval > 0) r.Interval = interval;
+                    if (TryParseInt(val, out int interval) && interval > 0) r.Interval = interval;
                     break;
                 case "COUNT":
-                    if (int.TryParse(val, out int count)) { r.End = RecurrenceEnd.AfterCount; r.Count = count; }
+                    if (TryParseInt(val, out int count) && count > 0) { r.End = RecurrenceEnd.AfterCount; r.Count = count; }
                     break;
                 case "UNTIL":
-                    r.End = RecurrenceEnd.ByDate;
-                    r.UntilUtc = TryParseTime(val, null, out var until, out _) ? until : DateTime.UtcNow;
+                    // A floating end is in the zone of the start. An end that cannot be read ends nothing:
+                    // the series goes on rather than stop on the day it was imported.
+                    if (TryParseTime(val, zoneId, out var until, out _)
+                        || TryParseTime(val.Replace("-", string.Empty).Replace(":", string.Empty), zoneId, out until, out _))
+                    {
+                        r.End = RecurrenceEnd.ByDate;
+                        r.UntilUtc = until;
+                    }
                     break;
                 case "BYDAY":
-                    r.Days = ParseByDay(val, ref position);
+                    if (!ParseByDay(val, out var days, out int? dayPosition)) return null;
+                    r.Days = days;
+                    if (dayPosition.HasValue) position = dayPosition;
                     break;
                 case "BYSETPOS":
-                    int.TryParse(val, out position);
+                    // One position, which BYDAY then needs no number for. Several ("the first and the last")
+                    // are more than a PST can say.
+                    if (val.IndexOf(',') >= 0) return null;
+                    if (TryParseInt(val, out int setPosition) && setPosition != 0) position = setPosition;
                     break;
                 case "WKST":
                     r.FirstDayOfWeek = ParseDay(val) ?? r.FirstDayOfWeek;
                     break;
             }
         }
+        if (!hasFrequency) return null;
 
         // "The second Tuesday" is written as BYDAY=2TU, or as BYDAY=TU with BYSETPOS=2; -1 is the last.
-        if (position != 0 && (r.Frequency == RecurrenceFrequency.Monthly || r.Frequency == RecurrenceFrequency.Yearly))
-            r.WeekOfMonth = position < 0 || position > 4 ? 5 : position;
+        if (position.HasValue && (r.Frequency == RecurrenceFrequency.Monthly || r.Frequency == RecurrenceFrequency.Yearly))
+            r.WeekOfMonth = position.Value < 0 || position.Value > 4 ? 5 : position.Value;
         return r;
     }
 
-    private static RecurrenceDays ParseByDay(string value, ref int position)
+    // The weekdays of BYDAY, and the position they share ("2TU" is the second Tuesday). False when they
+    // have different positions: BYDAY=1MO,3MO.
+    private static bool ParseByDay(string value, out RecurrenceDays days, out int? position)
     {
-        RecurrenceDays days = RecurrenceDays.None;
+        days = RecurrenceDays.None;
+        position = null;
+        bool first = true;
         foreach (var token in value.Split(','))
         {
             string t = token.Trim().ToUpperInvariant();
@@ -337,10 +364,18 @@ public static class IcalMapper
             var day = ParseDay(t.Substring(t.Length - 2));
             if (day == null) continue;
             days |= (RecurrenceDays)(1 << (int)day.Value);
-            if (t.Length > 2 && int.TryParse(t.Substring(0, t.Length - 2), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int n)) position = n;
+            int? n = t.Length > 2 && TryParseInt(t.Substring(0, t.Length - 2), out int number) ? number : null;
+            if (first) position = n;
+            else if (n != position) return false;
+            first = false;
         }
-        return days;
+        return true;
     }
+
+    // A number as the formats write it, whatever the culture: "-1" is minus one also where the minus
+    // sign is another character.
+    private static bool TryParseInt(string? value, out int number) =>
+        int.TryParse(value?.Trim(), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out number);
 
     private static DayOfWeek? ParseDay(string value)
     {
@@ -466,7 +501,7 @@ public static class IcalMapper
         {
             if (char.IsDigit(c)) { number.Append(c); continue; }
             if (c == 'T') continue;
-            if (number.Length == 0 || !int.TryParse(number.ToString(), out int n)) return null;
+            if (number.Length == 0 || !TryParseInt(number.ToString(), out int n)) return null;
             number.Clear();
             switch (c)
             {
@@ -517,7 +552,7 @@ public static class IcalMapper
     // PRIORITY runs from 1 (highest) to 9 (lowest); 0 means none was given.
     private static int ToImportance(string? value)
     {
-        if (!int.TryParse(value, out int priority) || priority == 0) return PropertyTags.ImportanceNormal;
+        if (!TryParseInt(value, out int priority) || priority == 0) return PropertyTags.ImportanceNormal;
         return priority < 5 ? PropertyTags.ImportanceHigh : priority > 5 ? PropertyTags.ImportanceLow : PropertyTags.ImportanceNormal;
     }
 
