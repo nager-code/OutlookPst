@@ -11,38 +11,96 @@ namespace OutlookPst.Pim;
 internal sealed class ContentLine
 {
     public string Name { get; }
-    public string Value { get; }
     private readonly Dictionary<string, string> _params;
 
-    /// <summary>The value as written, with its escapes; needed to split a list on unescaped commas.</summary>
+    // The value as the line has it: its escapes, and quoted-printable or the bytes of a codepage when the line
+    // is in one, not yet undone. A list is split here, so that an encoded separator ("=3B") stays text.
+    private readonly string _encoded;
+    private readonly Encoding? _charset;
+    private readonly bool _quotedPrintable;
+    private readonly bool _bytesAsCharacters;
+
+    /// <summary>
+    /// The value decoded (quoted-printable, codepage) but with its escapes: needed to split a list on
+    /// unescaped commas, and what a vCard 2.1 value is, which has no escapes.
+    /// </summary>
     public string RawValue { get; }
 
-    private ContentLine(string name, string rawValue, Dictionary<string, string> parameters)
+    /// <summary>The value with the escapes of iCalendar and vCard 3.0 and 4.0 undone: \n, \, and \; and \\.</summary>
+    public string Value { get; }
+
+    private ContentLine(string name, string encoded, Dictionary<string, string> parameters, Encoding? charset, bool quotedPrintable, bool bytesAsCharacters)
     {
         Name = name;
-        RawValue = rawValue;
-        Value = Unescape(rawValue);
         _params = parameters;
+        _encoded = encoded;
+        _charset = charset;
+        _quotedPrintable = quotedPrintable;
+        _bytesAsCharacters = bytesAsCharacters;
+        RawValue = Decode(encoded);
+        Value = Unescape(RawValue);
     }
 
-    /// <summary>The items of a list value: split on the commas (or semicolons) that are not escaped.</summary>
-    public List<string> ListValues(char separator)
+    /// <summary>
+    /// The value of a line of a vCard 2.1 (<paramref name="legacy"/>), which knows no escapes but the one
+    /// for a semicolon in a list, or of any other version.
+    /// </summary>
+    public string Text(bool legacy) => legacy ? RawValue : Value;
+
+    /// <summary>
+    /// The items of a list value: split on the separators that are not escaped, each item then decoded
+    /// and unescaped. In a vCard 2.1 (<paramref name="legacy"/>) a backslash only escapes the separator;
+    /// "C:\new" stays as it is.
+    /// </summary>
+    public List<string> ListValues(char separator, bool legacy = false)
     {
         var items = new List<string>();
         var sb = new StringBuilder();
-        for (int i = 0; i < RawValue.Length; i++)
+        for (int i = 0; i < _encoded.Length; i++)
         {
-            char c = RawValue[i];
-            if (c == '\\' && i + 1 < RawValue.Length) { sb.Append(c).Append(RawValue[++i]); }
-            else if (c == separator) { items.Add(Unescape(sb.ToString()).Trim()); sb.Clear(); }
+            char c = _encoded[i];
+            if (c == '\\' && i + 1 < _encoded.Length && (!legacy || _encoded[i + 1] == separator)) { sb.Append(c).Append(_encoded[++i]); }
+            else if (c == separator) { items.Add(Item(sb.ToString())); sb.Clear(); }
             else sb.Append(c);
         }
-        items.Add(Unescape(sb.ToString()).Trim());
+        items.Add(Item(sb.ToString()));
         return items;
+
+        string Item(string encoded)
+        {
+            string text = Decode(encoded);
+            return (legacy ? text.Replace("\\" + separator, separator.ToString()) : Unescape(text)).Trim();
+        }
     }
 
-    /// <summary>Gets a parameter value (case-insensitive), or null.</summary>
-    public string? Param(string key) => _params.TryGetValue(key, out var v) ? v.Trim('"') : null;
+    private string Decode(string encoded) =>
+        _quotedPrintable ? DecodeQuotedPrintable(encoded, _charset, _bytesAsCharacters)
+        : _bytesAsCharacters ? FromBytes(encoded, _charset)
+        : encoded;
+
+    /// <summary>
+    /// Gets a parameter value (case-insensitive), or null: without its quotes, and with the escapes of
+    /// RFC 6868 undone (^' is a quote, ^n a line break, ^^ a caret).
+    /// </summary>
+    public string? Param(string key) => _params.TryGetValue(key, out var v) ? DecodeParameter(v.Trim('"')) : null;
+
+    private static string DecodeParameter(string value)
+    {
+        if (value.IndexOf('^') < 0) return value;
+        var sb = new StringBuilder(value.Length);
+        for (int i = 0; i < value.Length; i++)
+        {
+            char c = value[i];
+            if (c == '^' && i + 1 < value.Length)
+            {
+                char next = value[i + 1];
+                string? decoded = next == 'n' || next == 'N' ? "\n" : next == '\'' ? "\"" : next == '^' ? "^" : null;
+                if (decoded != null) { sb.Append(decoded); i++; continue; }
+            }
+            sb.Append(c); // a caret before anything else is a caret
+        }
+        return sb.ToString();
+    }
 
     /// <summary>True when a parameter contains the given token (e.g. TYPE contains "CELL").</summary>
     public bool TypeContains(string token)
@@ -97,14 +155,14 @@ internal sealed class ContentLine
             string head = raw.Substring(0, colon);
             string value = raw.Substring(colon + 1);
 
-            var pieces = head.Split(';');
+            var pieces = SplitParameters(head);
             string name = pieces[0].Trim().ToUpperInvariant();
             // "item1.EMAIL" is a grouped property; the group name is not part of the property name.
             int dot = name.IndexOf('.');
             if (dot >= 0) name = name.Substring(dot + 1);
             var parameters = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             Dictionary<string, StringBuilder>? repeated = null;
-            for (int i = 1; i < pieces.Length; i++)
+            for (int i = 1; i < pieces.Count; i++)
             {
                 int eq = pieces[i].IndexOf('=');
                 string key = eq > 0 ? pieces[i].Substring(0, eq).Trim() : "TYPE"; // "TEL;WORK:" is the old way to write TYPE=WORK
@@ -123,10 +181,25 @@ internal sealed class ContentLine
             if (bytesAsCharacters && !IsAscii(head))
                 foreach (var key in new List<string>(parameters.Keys))
                     parameters[key] = FromBytes(parameters[key], charset);
-            if (IsQuotedPrintable(parameters)) value = DecodeQuotedPrintable(value, charset, bytesAsCharacters);
-            else if (bytesAsCharacters) value = FromBytes(value, charset);
-            yield return new ContentLine(name, value, parameters);
+            yield return new ContentLine(name, value, parameters, charset, IsQuotedPrintable(parameters), bytesAsCharacters);
         }
+    }
+
+    // The name and the parameters of a line, split on the semicolons that are not inside a quoted value:
+    // CN="Doe; John" is one parameter.
+    private static List<string> SplitParameters(string head)
+    {
+        var pieces = new List<string>();
+        bool inQuotes = false;
+        int start = 0;
+        for (int i = 0; i < head.Length; i++)
+        {
+            char c = head[i];
+            if (c == '"') inQuotes = !inQuotes;
+            else if (c == ';' && !inQuotes) { pieces.Add(head.Substring(start, i - start)); start = i + 1; }
+        }
+        pieces.Add(head.Substring(start));
+        return pieces;
     }
 
     // Lines folded per RFC: a CRLF followed by a space or tab continues the previous line. A value in

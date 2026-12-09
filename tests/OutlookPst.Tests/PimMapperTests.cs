@@ -165,6 +165,78 @@ public sealed class PimMapperTests : IDisposable
     }
 
     [Fact]
+    public void A_backslash_is_an_escape_from_vcard_3_0_on_and_text_before()
+    {
+        // vCard 2.1 escapes only a semicolon in a list, wherever in the card its VERSION stands
+        var plain = VcardMapper.ToContactItem("""
+            BEGIN:VCARD
+            FN:Bob
+            N:Doe\;Smith;Bob
+            NOTE:C:\new\Bob
+            VERSION:2.1
+            END:VCARD
+            """);
+        Assert.Equal(@"C:\new\Bob", plain.Notes);
+        Assert.Equal("Doe;Smith", plain.Surname);
+        Assert.Equal("Bob", plain.GivenName);
+
+        // in quoted-printable too, and an encoded semicolon is text, not the end of a part
+        var encoded = VcardMapper.ToContactItem("""
+            BEGIN:VCARD
+            VERSION:2.1
+            FN:Bob
+            NOTE;ENCODING=QUOTED-PRINTABLE:C:=5Cnew=5CBob=0D=0Aline2
+            ADR;HOME;ENCODING=QUOTED-PRINTABLE:;;Hauptstr. 1=3B Hinterhaus;Berlin;;10115;Germany
+            END:VCARD
+            """);
+        Assert.Equal("C:\\new\\Bob\r\nline2", encoded.Notes);
+        Assert.Equal("Hauptstr. 1; Hinterhaus", encoded.HomeAddress?.Street);
+        Assert.Equal("Berlin", encoded.HomeAddress?.City);
+        Assert.Equal("10115", encoded.HomeAddress?.PostalCode);
+
+        var escaped = VcardMapper.ToContactItem("""
+            BEGIN:VCARD
+            VERSION:3.0
+            FN:Bob
+            NOTE:C:\\new\\Bob\nline2
+            END:VCARD
+            """);
+        Assert.Equal("C:\\new\\Bob\nline2", escaped.Notes);
+
+        // vCalendar 1.0 is written like vCard 2.1, iCalendar 2.0 like vCard 3.0
+        static string Calendar(string version, string description) =>
+            $"BEGIN:VCALENDAR\r\nVERSION:{version}\r\nBEGIN:VEVENT\r\nDTSTART:20240101T090000Z\r\nDESCRIPTION:{description}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        Assert.Equal(@"C:\new", IcalMapper.ToAppointmentItem(Calendar("1.0", @"C:\new")).Body);
+        Assert.Equal("C:\\new\nx", IcalMapper.ToAppointmentItem(Calendar("2.0", @"C:\\new\nx")).Body);
+    }
+
+    [Fact]
+    public void A_quoted_parameter_keeps_its_semicolons_and_its_escaped_quotes()
+    {
+        var a = IcalMapper.ToAppointmentItem("""
+            BEGIN:VCALENDAR
+            BEGIN:VEVENT
+            DTSTART:20260302T100000Z
+            ORGANIZER;CN="Doe; John":mailto:john@example.com
+            ATTENDEE;CN="Roe, Jane; PhD";ROLE=OPT-PARTICIPANT;PARTSTAT=ACCEPTED:mailto:jane@example.com
+            ATTENDEE;CN="George ^'Bud^' Herbert";CUTYPE=INDIVIDUAL:mailto:bud@example.com
+            END:VEVENT
+            END:VCALENDAR
+            """);
+
+        Assert.Equal("Doe; John", a.OrganizerName);
+        Assert.Equal("john@example.com", a.OrganizerEmail);
+        Assert.Collection(a.Attendees,
+            jane =>
+            {
+                Assert.Equal("Roe, Jane; PhD", jane.DisplayName);
+                Assert.Equal(AttendeeType.Optional, jane.Type);
+                Assert.Equal(MeetingResponse.Accepted, jane.Response);
+            },
+            bud => Assert.Equal("George \"Bud\" Herbert", bud.DisplayName)); // RFC 6868
+    }
+
+    [Fact]
     public void Lists_of_any_length_are_read_once()
     {
         // Each of these took time growing with the square of its length: 200,000 entries took minutes.

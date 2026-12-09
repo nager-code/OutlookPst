@@ -47,3 +47,4 @@ Sie setzen das Regionslimit über den internen Test-Seam der Session. `ScaledLim
 `R18` in `WriterRepro.cs.txt` (Ordner nach Namen) bleibt gültig, denn Pfade aus Namen verhalten sich wie dokumentiert. Die neuen Wege über Rolle und `Nid` und `CreateMissingFolders` prüft `FolderAddressTests`.
 `F22` in `ReaderRepro.cs.txt` (2.2) ist umgedreht als `DamagedFileTests.A_message_attached_to_itself_is_read_to_a_depth_and_no_further_and_reported` übernommen.
 `S3_public_type_count` in `ReaderRepro.cs.txt` ist umgedreht als `PublicApiTests` übernommen; die ganze Liste prüft jetzt der Build gegen `src/*/PublicAPI.*.txt`. `S3_BuildRowMatrix_…` in `NdbLtpRepro.cs.txt` läuft weiter, weil die Tests die internen Typen sehen; von außen ist `DataTreeBuilder` nicht mehr erreichbar.
+`S4_ContentLine` in `ConverterRepro.cs.txt` ist umgedreht als die beiden Tests zu Backslash und Parametern in `PimMapperTests` übernommen.

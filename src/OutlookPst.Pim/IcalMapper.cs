@@ -53,9 +53,17 @@ public static class IcalMapper
         public string Name = string.Empty;
         public readonly List<ContentLine> Lines = new List<ContentLine>();
         public readonly List<Component> Children = new List<Component>();
+        // In vCalendar 1.0, as in vCard 2.1, a backslash is no escape: "C:\new" is what it says.
+        public bool Legacy;
 
         public ContentLine? First(string name) => Lines.FirstOrDefault(l => l.Name == name);
-        public string? Value(string name) => First(name)?.Value;
+        public string? Value(string name) => First(name)?.Text(Legacy);
+
+        public void SetLegacy(bool legacy)
+        {
+            Legacy = legacy;
+            foreach (var child in Children) child.SetLegacy(legacy);
+        }
     }
 
     /// <summary>Parses the first VEVENT in an .ics byte buffer.</summary>
@@ -93,6 +101,7 @@ public static class IcalMapper
     {
         var root = ReadComponents(lines);
         var calendar = root.Children.FirstOrDefault(c => c.Name == "VCALENDAR") ?? root;
+        calendar.SetLegacy(calendar.First("VERSION")?.RawValue.Trim().StartsWith("1.", StringComparison.Ordinal) == true);
         var content = new IcalContent { Method = calendar.Value("METHOD")?.Trim().ToUpperInvariant() };
 
         // The event itself has no RECURRENCE-ID; its changed occurrences share its UID and have one.
@@ -163,14 +172,14 @@ public static class IcalMapper
             : allDay ? a.StartUtc.AddDays(1) : a.StartUtc;
 
         var html = e.Lines.FirstOrDefault(l => l.Name == "X-ALT-DESC" && (l.Param("FMTTYPE") ?? string.Empty).Equals("text/html", StringComparison.OrdinalIgnoreCase));
-        if (html != null) a.BodyHtml = html.Value;
+        if (html != null) a.BodyHtml = html.Text(e.Legacy);
 
         var rule = e.Value("RRULE");
         if (rule != null)
         {
             a.Recurrence = ParseRRule(rule);
             foreach (var excluded in e.Lines.Where(l => l.Name == "EXDATE"))
-                foreach (var value in excluded.ListValues(','))
+                foreach (var value in excluded.ListValues(',', e.Legacy))
                     if (TryParseTime(value, excluded.Param("TZID"), out var deleted, out _)) a.Recurrence.DeletedOccurrencesUtc.Add(deleted);
         }
 
@@ -516,7 +525,7 @@ public static class IcalMapper
     {
         var seen = new HashSet<string>(target); // a set, so a long list is not searched again for each entry
         foreach (var line in e.Lines.Where(l => l.Name == "CATEGORIES"))
-            foreach (var category in line.ListValues(','))
+            foreach (var category in line.ListValues(',', e.Legacy))
                 if (category.Length > 0 && seen.Add(category)) target.Add(category);
     }
 }
