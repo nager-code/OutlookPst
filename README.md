@@ -245,6 +245,17 @@ part of the repository. `OUTLOOKPST_TESTDATA` names another folder for them; wit
 the tests that need a missing file are skipped. `OUTLOOKPST_DAMAGE_FACTOR` multiplies the number of randomly
 damaged files the tests read.
 
+CI runs the tests on Linux, Windows and macOS. On Linux it measures which lines and branches of the libraries they
+reach, shows the rates in the summary of the run and fails below a floor for each library. To measure locally:
+
+```bash
+dotnet tool install --global dotnet-coverage
+```
+
+```bash
+dotnet-coverage collect -f cobertura -o coverage.cobertura.xml -s tests/OutlookPst.Tests/codecoverage.settings.xml "dotnet run --project tests/OutlookPst.Tests -c Release"
+```
+
 The public API of each library is listed in its `PublicAPI.Shipped.txt` (released) and `PublicAPI.Unshipped.txt`
 (not yet released). A build warns about a public type or member that is not listed (RS0016) and about a listed one
 that is gone (RS0017); in CI both fail the build. A change to the API therefore changes `PublicAPI.Unshipped.txt`

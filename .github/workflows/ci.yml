@@ -20,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v6
@@ -39,7 +39,29 @@ jobs:
           key: testdata-${{ hashFiles('tests/OutlookPst.Tests/Support/TestFiles.cs') }}
           restore-keys: testdata-
       - name: Tests
+        if: runner.os != 'Linux'
         run: dotnet run --project tests/OutlookPst.Tests -c Release --no-build
+      # On Linux the same tests run under dotnet-coverage, which measures the lines and branches of the three
+      # libraries (tests/OutlookPst.Tests/codecoverage.settings.xml) and costs about a tenth more time. The summary
+      # of the run shows the rates; a library below its floor fails the job.
+      - name: Tests with coverage
+        if: runner.os == 'Linux'
+        run: |
+          dotnet tool install dotnet-coverage --version 18.12.0 --tool-path .tools
+          .tools/dotnet-coverage collect -f cobertura -o coverage.cobertura.xml \
+            -s tests/OutlookPst.Tests/codecoverage.settings.xml \
+            "dotnet run --project tests/OutlookPst.Tests -c Release --no-build"
+      - name: Coverage
+        if: runner.os == 'Linux'
+        run: >-
+          python3 -I .github/scripts/coverage.py coverage.cobertura.xml
+          OutlookPst=0.88 OutlookPst.Eml=0.74 OutlookPst.Pim=0.83 >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep the coverage
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage
+          path: coverage.cobertura.xml
 
   native-aot:
     name: Native AOT (${{ matrix.os }})
@@ -53,6 +75,9 @@ jobs:
           - os: windows-latest
             rid: win-x64
             exe: OutlookPst.AotSmoke.exe
+          - os: macos-latest
+            rid: osx-arm64
+            exe: OutlookPst.AotSmoke
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v6

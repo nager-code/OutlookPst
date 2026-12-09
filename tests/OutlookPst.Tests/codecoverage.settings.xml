@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What the coverage of the tests is measured on: the three libraries, not the tests or the packages they use. -->
+<Configuration>
+  <CodeCoverage>
+    <ModulePaths>
+      <Include>
+        <ModulePath>.*[\\/]OutlookPst\.dll$</ModulePath>
+        <ModulePath>.*[\\/]OutlookPst\.Eml\.dll$</ModulePath>
+        <ModulePath>.*[\\/]OutlookPst\.Pim\.dll$</ModulePath>
+      </Include>
+    </ModulePaths>
+  </CodeCoverage>
+</Configuration>
