@@ -565,10 +565,8 @@ public static class IcalMapper
     // Outlook knows a zone by its Windows name.
     private static string ZoneName(TimeZoneInfo zone, string id)
     {
-#if NET8_0_OR_GREATER
         if (TimeZoneInfo.TryConvertIanaIdToWindowsId(id.Trim().Trim('"'), out var windowsId)) return windowsId;
         if (zone.HasIanaId && TimeZoneInfo.TryConvertIanaIdToWindowsId(zone.Id, out windowsId)) return windowsId;
-#endif
         return zone.Id;
     }
 
@@ -577,9 +575,9 @@ public static class IcalMapper
     {
         if (string.IsNullOrWhiteSpace(value)) return null;
         string v = value!.Trim().ToUpperInvariant();
-        bool negative = v.StartsWith("-");
+        bool negative = v.StartsWith('-');
         v = v.TrimStart('+', '-');
-        if (!v.StartsWith("P")) return null;
+        if (!v.StartsWith('P')) return null;
 
         double seconds = 0;
         var number = new StringBuilder();

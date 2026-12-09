@@ -64,9 +64,12 @@ internal static class EntryId
         return ms.ToArray();
     }
 
-    /// <summary>The search key of an address: its type and the address in upper case, as bytes.</summary>
+    /// <summary>
+    /// The search key of an address: its type and the address in upper case, in UTF-8, so that addresses
+    /// that differ in a letter outside ASCII do not get the same key.
+    /// </summary>
     public static byte[] SearchKey(string addressType, string emailAddress) =>
-        System.Text.Encoding.ASCII.GetBytes(((addressType ?? string.Empty) + ":" + (emailAddress ?? string.Empty)).ToUpperInvariant() + "\0");
+        System.Text.Encoding.UTF8.GetBytes(((addressType ?? string.Empty) + ":" + (emailAddress ?? string.Empty)).ToUpperInvariant() + "\0");
 
     /// <summary>Size of an EntryID in bytes.</summary>
     public const int Size = 24;

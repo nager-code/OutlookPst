@@ -12,8 +12,11 @@ namespace OutlookPst.Pim;
 public static class PimExtensions
 {
     /// <summary>Parses a vCard and adds the contact to this folder.</summary>
-    public static MessageItem AddVcard(this FolderItem folder, byte[] vcard) =>
-        folder.AddContact(VcardMapper.ToContactItem(vcard));
+    public static MessageItem AddVcard(this FolderItem folder, byte[] vcard)
+    {
+        if (folder == null) throw new ArgumentNullException(nameof(folder));
+        return folder.AddContact(VcardMapper.ToContactItem(vcard));
+    }
 
     /// <summary>Parses an iCalendar VEVENT/VTODO and adds the appointment or task to this folder.</summary>
     /// <param name="folder">The folder.</param>
@@ -25,6 +28,7 @@ public static class PimExtensions
     /// <exception cref="FormatException">The data holds no task and no event with a start that can be read.</exception>
     public static MessageItem AddIcal(this FolderItem folder, byte[] ics, TimeZoneInfo? timeZone = null)
     {
+        if (folder == null) throw new ArgumentNullException(nameof(folder));
         var content = IcalMapper.Parse(ics, timeZone);
         return content.Task != null ? folder.AddTask(content.Task) : folder.AddAppointment(Appointment(content));
     }
@@ -89,14 +93,20 @@ public static class PimExtensions
     }
 
     /// <summary>Reads a .vcf file and adds the contact to this folder.</summary>
-    public static MessageItem AddVcardFile(this FolderItem folder, string path) =>
-        folder.AddVcard(File.ReadAllBytes(path));
+    public static MessageItem AddVcardFile(this FolderItem folder, string path)
+    {
+        if (folder == null) throw new ArgumentNullException(nameof(folder));
+        return folder.AddVcard(File.ReadAllBytes(path));
+    }
 
     /// <summary>Reads an .ics file and adds the item to this folder.</summary>
     /// <param name="folder">The folder.</param>
     /// <param name="path">The file.</param>
     /// <param name="timeZone">The zone of the calendar, for dates and times that name none; null reads them as UTC.</param>
     /// <exception cref="FormatException">The file holds no task and no event with a start that can be read.</exception>
-    public static MessageItem AddIcalFile(this FolderItem folder, string path, TimeZoneInfo? timeZone = null) =>
-        folder.AddIcal(File.ReadAllBytes(path), timeZone);
+    public static MessageItem AddIcalFile(this FolderItem folder, string path, TimeZoneInfo? timeZone = null)
+    {
+        if (folder == null) throw new ArgumentNullException(nameof(folder));
+        return folder.AddIcal(File.ReadAllBytes(path), timeZone);
+    }
 }

@@ -237,6 +237,16 @@ public sealed class PimMapperTests : IDisposable
     }
 
     [Fact]
+    public void A_folder_that_is_null_is_refused_before_the_file_is_read()
+    {
+        byte[] card = Encoding.UTF8.GetBytes(Card("FN:Bob")), ics = Encoding.UTF8.GetBytes(Event("DTSTART:20260302T100000Z"));
+        Assert.Throws<ArgumentNullException>("folder", () => PimExtensions.AddVcard(null!, card));
+        Assert.Throws<ArgumentNullException>("folder", () => PimExtensions.AddIcal(null!, ics));
+        Assert.Throws<ArgumentNullException>("folder", () => PimExtensions.AddVcardFile(null!, "missing.vcf"));
+        Assert.Throws<ArgumentNullException>("folder", () => PimExtensions.AddIcalFile(null!, "missing.ics"));
+    }
+
+    [Fact]
     public void Lists_of_any_length_are_read_once()
     {
         // Each of these took time growing with the square of its length: 200,000 entries took minutes.
