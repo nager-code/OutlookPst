@@ -56,3 +56,6 @@ The findings of the security review in `docs/security-review-2026-12.md`:
 - Reading a folder's subfolders grows its list as the rows are read, instead of reserving room for every row the
   table claims up front; a damaged table claiming billions of rows in blocks the file lacks no longer asks for
   gigabytes before the first row is read.
+- A change in place checks every place its allocation map offers against the blocks and pages the B-trees hold, and
+  refuses one a live block or page still uses; a file whose map is marked valid but points at live space as free can
+  no longer make a change write over data the file still uses.

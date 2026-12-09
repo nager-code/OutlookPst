@@ -1518,6 +1518,49 @@ public sealed class UpdateTests : IDisposable
     }
 
     [Fact]
+    public void A_valid_map_that_offers_live_space_is_refused_so_a_change_never_writes_over_it()
+    {
+        // A file whose header calls its maps valid (fAMapValid 2), but whose first map marks every unit of its region
+        // free although live blocks and pages lie there; the page's own CRC is repaired, so a reader accepts it and
+        // only the bits lie. A change must not take that space and write over the live data: each allocation that the
+        // map offers there is found to collide with a block or page the B-trees hold and is refused, so nothing is
+        // written over live data.
+        var path = Many(600);
+        var work = _dir.File("amap-live-as-free.pst");
+        File.Copy(path, work, overwrite: true);
+        using (var pst = PstFile.Open(work))
+        {
+            Assert.Equal(0x02, pst.Header.AMapValid);
+            Assert.Empty(NdbConsistency.Problems(pst));
+        }
+
+        var bytes = File.ReadAllBytes(work);
+        int amap = (int)PstConstants.FirstAMapOffset;        // the first allocation-map page
+        int t = NdbFormat.PageTrailerOffset;
+        bytes.AsSpan(amap, t).Clear();                       // its data bytes: every unit of the region now reads as free
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(amap + t + 4), Crc.Compute(bytes.AsSpan(amap, t)));
+        FixHeaderChecksums(bytes);
+        File.WriteAllBytes(work, bytes);
+
+        using (var session = PstExportSession.Update(work))
+        {
+            for (int i = 0; i < 8; i++) session.AddMessage("Inbox", StoreWriterTests.Mail($"attacker {i}", read: true));
+            // No message can be written without taking space a live block or page still uses, so each one is refused
+            // instead of being written over live data and reported as a success.
+            Assert.Equal(8, session.Complete().Failures.Count);
+        }
+
+        // Nothing was written over: the file is byte-for-byte the hostile file, and it still opens with every original
+        // message and none of the attacker's.
+        Assert.Equal(bytes, File.ReadAllBytes(work));
+        using var after = PstFile.Open(work);
+        Assert.Equal(600, Folder(after, "Bulk").EnumerateMessages().Count());
+        Assert.DoesNotContain(
+            AllFolders(after.Store.IpmSubtree!).SelectMany(f => f.EnumerateMessages()),
+            m => m.Subject is { } s && s.StartsWith("attacker", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void A_map_that_cannot_be_read_where_space_is_only_given_up_does_not_fail_a_change_that_is_made()
     {
         var path = _dir.File("bad-map.pst");

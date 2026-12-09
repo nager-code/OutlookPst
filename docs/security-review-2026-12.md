@@ -59,6 +59,7 @@ Jeder Befund unten ist **mit einem lauffähigen Proof of Concept auf `f770f2d` b
 | S1 | 🟢 behoben: Komponenten unterhalb von 16 Ebenen (`IcalMapper.MaxComponentDepth`) werden samt Inhalt ausgelassen; `ReadComponents` zählt nur noch ihre `BEGIN`/`END` mit. Damit ist auch die Rekursion in `Configure` begrenzt. Echte Kalender verschachteln drei bis vier Ebenen. | `PimMapperTests.Components_nested_too_deep_are_left_out_and_the_event_after_them_is_read`, `EmlMapperTests.An_invitation_with_components_nested_too_deep_inside_its_event_is_read` (beide auf einem Thread mit 256 KiB Stack; alter Code: Exit 134, „Stack overflow at IcalMapper+Component.Configure“) |
 | S2 | 🟢 behoben: `NamedPropertyMap.Read` dekodiert jeden Namen nur einmal je Offset im String-Stream und teilt die Zeichenkette unter allen Einträgen, die darauf zeigen. | `NamedPropertyMapTests.Entries_that_name_the_same_offset_share_one_decoded_string` (alter Code: jeder Eintrag hielt eine eigene Kopie) |
 | S3 | 🟢 behoben: `PstFolder.ReadFolders()` legt die Liste ohne Startkapazität an und lässt sie beim Lesen der Zeilen wachsen; die aus den behaupteten Blockgrößen abgeleitete `RowCount` dient nicht mehr als Reservierung. Es war die einzige Vorab-Reservierung aus einer dateibehaupteten Zahl – die übrigen `new List<>(x.Count)` zählen bereits eingelesene Sammlungen. | `DamagedFileTests.A_hierarchy_table_whose_rows_live_in_blocks_the_file_lacks_does_not_size_a_list_from_the_count` (misst die Allokation des eigenen Threads; alter Code: ~397 MB, bevor eine Zeile gelesen ist, dann `PstFormatException`) |
+| S4 | 🟢 behoben: `SpaceMap` prüft jede Stelle, die eine gültige Map zur Vergabe anbietet, gegen die Blöcke und Seiten der B-Bäume (`GuardLive`/`LiveExtents`, aus den B-Bäumen aufgebaut, ohne Map-Seiten zu lesen) und lehnt eine Stelle mit `PstFormatException` ab, die ein lebender Block oder eine Seite noch belegt. Die Prüfung läuft bei jeder Vergabe, nicht nur einmal, sodass eine Map, die über eine Stelle lügt, keine spätere Vergabe durchschlüpfen lässt. Eine neu aufgebaute Map stammt aus denselben B-Bäumen und bietet nie lebenden Platz an. | `UpdateTests.A_valid_map_that_offers_live_space_is_refused_so_a_change_never_writes_over_it` (präparierte, als gültig markierte Map; alter Code: `Complete()` meldet Erfolg und die Datei ist zerstört – neuer Code: jede Nachricht als Fehlschlag abgewiesen, Datei Byte für Byte unverändert) |
 
 ## Hoch
 
@@ -163,6 +164,14 @@ Jeder Befund unten ist **mit einem lauffähigen Proof of Concept auf `f770f2d` b
   * Mindestens jede vergebene Stelle gegen die bekannten Blöcke und Seiten prüfen, bevor geschrieben wird.
 * **Probe:** `SecProbeWriter`:
   `Hostile_AMap_marking_live_space_free_overwrites_live_data_and_Complete_reports_success`.
+* 🟢 **Behoben:** `SpaceMap` baut aus den B-Bäumen (nur NBT, BBT und Blöcke, ohne eine Map-Seite zu lesen) die Liste
+  der belegten Bereiche auf und prüft jede Stelle, die eine gültige Map zur Vergabe anbietet, dagegen (`GuardLive`).
+  Bietet die Map Platz an, den ein lebender Block oder eine Seite belegt, wird die Vergabe mit `PstFormatException`
+  abgelehnt und nichts dorthin geschrieben. Weil die Prüfung bei jeder Vergabe läuft und nicht nur einmal, kann eine
+  Map, die über eine Stelle lügt, keine spätere Vergabe durchschlüpfen lassen. Dass die Liste nicht aus den Map-Seiten,
+  sondern aus den B-Bäumen stammt, hält den bestehenden Weg offen, auf dem eine unlesbare Map-Seite in einer Region,
+  in der nur Platz freigegeben wird, die Änderung nicht scheitern lässt. Im Regressionstest werden alle acht
+  hinzugefügten Nachrichten als Fehlschlag abgewiesen, und die Datei bleibt Byte für Byte die präparierte Datei.
 
 ## Mittel
 

@@ -15,7 +15,10 @@ namespace OutlookPst.Ndb;
 /// <remarks>
 /// The maps are read when a region is first needed. When the header says they are not valid (<c>fAMapValid</c> 0,
 /// as after a crash, or as the Enron files have it), they are rebuilt from the node and block B-trees first, as
-/// MS-PST 2.6.1.3.7 describes.
+/// MS-PST 2.6.1.3.7 describes. A map the header calls valid is trusted for what is free, but every place it offers
+/// is checked against the blocks and pages the B-trees hold: a map that offers space a live block or page uses — a
+/// hostile file with <c>fAMapValid</c> still 2, or a map an other program left wrong — is rejected, so a change
+/// never writes over live data.
 /// </remarks>
 internal sealed class SpaceMap
 {
@@ -47,6 +50,7 @@ internal sealed class SpaceMap
     private readonly long _initialFree;
     private readonly int[] _blockCursor = new int[MaxBlockUnits + 1];
     private int _pageCursor;
+    private (long Start, long End)[]? _live;
     private readonly List<(long Offset, int Size)> _released = new List<(long, int)>();
 
     public SpaceMap(NdbReader reader)
@@ -133,9 +137,11 @@ internal sealed class SpaceMap
             int bit = FindRun(region.Map, units, align);
             if (bit >= 0)
             {
+                long offset = RegionStart(r) + (long)bit * Unit;
+                GuardLive(offset, size);
                 SetBits(region.Map, bit, units, true);
                 region.Changed = true;
-                return RegionStart(r) + (long)bit * Unit;
+                return offset;
             }
             // Runs only get shorter while a change is made, so no later request of this size or larger fits here.
             if (page)
@@ -365,6 +371,51 @@ internal sealed class SpaceMap
 
         for (int r = 0; r < _initialRegions; r++)
             _regions[r] = new Region(maps[r], isNew: false) { Changed = true };
+    }
+
+    // A valid map is trusted for what is free, but a hostile or broken file can mark the space of a live block or
+    // page as free. Taking it and writing there would overwrite data the file still uses, against the promise that
+    // nothing the file uses is overwritten before the header is written. So every place the map offers is checked
+    // against the blocks and pages the B-trees hold; a place that a live one still uses is refused and nothing is
+    // written there. The check runs on every allocation, not once, so a map that lies about one place cannot slip a
+    // later allocation through. A rebuilt map was made from these same B-trees and never offers live space.
+    private void GuardLive(long offset, int size)
+    {
+        if (Rebuilt) return;
+        _live ??= LiveExtents();
+        long end = offset + size;
+        int lo = 0, hi = _live.Length - 1, hit = -1;
+        while (lo <= hi)
+        {
+            int mid = (lo + hi) >> 1;
+            if (_live[mid].Start < end) { hit = mid; lo = mid + 1; } // the last extent that starts before this run ends
+            else hi = mid - 1;
+        }
+        if (hit >= 0 && _live[hit].End > offset)
+            throw new PstFormatException(
+                $"The file is damaged: the allocation map offers space at 0x{offset:X} that a block or page still uses; the maps do not match the file and are not a safe base for a change.", offset);
+    }
+
+    // The blocks and pages the B-trees hold, as offset ranges, sorted and merged. It reads the B-trees, never the
+    // allocation maps, so an unreadable map page in a region a change does not touch does not stop it.
+    private (long Start, long End)[] LiveExtents()
+    {
+        var extents = new List<(long Start, long End)>();
+        var header = _reader.Header;
+        foreach (var page in _reader.EnumeratePages(header.BrefNbt, PageType.Nbt)) extents.Add(((long)page.Ib, (long)page.Ib + PstConstants.PageSize));
+        foreach (var page in _reader.EnumeratePages(header.BrefBbt, PageType.Bbt)) extents.Add(((long)page.Ib, (long)page.Ib + PstConstants.PageSize));
+        foreach (var block in _reader.EnumerateBlocks()) extents.Add((block.Offset, block.Offset + NdbFormat.TotalBlockSize(block.StoredSize)));
+        extents.Sort((a, b) => a.Start.CompareTo(b.Start));
+        var merged = new List<(long Start, long End)>();
+        foreach (var e in extents)
+        {
+            if (merged.Count > 0 && e.Start <= merged[^1].End)
+            {
+                if (e.End > merged[^1].End) merged[^1] = (merged[^1].Start, e.End);
+            }
+            else merged.Add(e);
+        }
+        return merged.ToArray();
     }
 
     // ---------------------------------------------------------------------------------------------------------------
