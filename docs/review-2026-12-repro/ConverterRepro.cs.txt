@@ -1,0 +1,173 @@
+using System.Globalization;
+using System.Text;
+using MimeKit;
+using OutlookPst.Eml;
+using OutlookPst.Messaging;
+using OutlookPst.Pim;
+using OutlookPst.Tests.Support;
+
+namespace OutlookPst.Tests;
+
+/// <summary>Repros for review-2026-12 findings 1.7, 3, 4. Each prints what it observed.</summary>
+public sealed class ReviewReproTests : IDisposable
+{
+    private readonly TempDirectory _dir = new();
+    private readonly ITestOutputHelper _out;
+    public ReviewReproTests(ITestOutputHelper output) => _out = output;
+    public void Dispose() => _dir.Dispose();
+
+    private static byte[] Mime(string text) => Encoding.ASCII.GetBytes(text.ReplaceLineEndings("\r\n"));
+
+    private static string Mail(string partHeaders) => $"""
+        From: a@example.com
+        Subject: Report
+        Date: Mon, 02 Mar 2026 10:00:00 +0000
+        MIME-Version: 1.0
+        Content-Type: multipart/mixed; boundary="b"
+
+        --b
+        Content-Type: text/plain
+
+        See the report attached.
+        --b
+        {partHeaders}
+        Content-Transfer-Encoding: base64
+
+        JVBERi0xLjQK
+        --b--
+        """;
+
+    [Theory]
+    [InlineData("none", "Content-Type: application/pdf; name=\"report.pdf\"\nContent-ID: <part1.abc@example.com>")]
+    [InlineData("inline", "Content-Type: application/pdf; name=\"report.pdf\"\nContent-Disposition: inline; filename=\"report.pdf\"\nContent-ID: <part1.abc@example.com>")]
+    [InlineData("attachment", "Content-Type: application/pdf; name=\"report.pdf\"\nContent-Disposition: attachment; filename=\"report.pdf\"\nContent-ID: <part1.abc@example.com>")]
+    [InlineData("inline-nocid", "Content-Type: application/pdf; name=\"report.pdf\"\nContent-Disposition: inline; filename=\"report.pdf\"")]
+    public void R17_pdf_with_content_id_in_text_mail(string kind, string headers)
+    {
+        byte[] eml = Mime(Mail(headers));
+        var mime = MimeMessage.Load(new MemoryStream(eml));
+        _out.WriteLine($"{kind}: mime.Attachments.Count={mime.Attachments.Count()} BodyParts={mime.BodyParts.Count()}");
+        var item = EmlMapper.ToMessageItem(eml);
+        var a = Assert.Single(item.Attachments);
+        string path = _dir.File($"r17-{kind}.pst");
+        Pst.Write(path, top => top.AddFolder("Inbox").AddMessage(item));
+        using var pst = PstFile.Open(path);
+        var folder = (pst.Store.IpmSubtree ?? pst.Store.RootFolder).GetFolders().Single(f => f.Name == "Inbox");
+        var att = folder.EnumerateMessages().Single().Open().GetAttachments().Single();
+        _out.WriteLine($"{kind}: IsInline={a.IsInline} hiddenInPst={att.IsHidden} flags={att.Flags}");
+        Console.WriteLine($"R17 {kind}: mimeAttachments={mime.Attachments.Count()} IsInline={a.IsInline} hiddenInPst={att.IsHidden} flags={att.Flags}");
+    }
+
+    [Fact]
+    public void S3_ToAppointmentItem_without_event_then_write()
+    {
+        var a = IcalMapper.ToAppointmentItem("BEGIN:VCALENDAR\nVERSION:2.0\nEND:VCALENDAR\n");
+        Console.WriteLine($"S3 StartUtc={a.StartUtc:o} Subject='{a.Subject}'");
+        Exception? direct = Record.Exception(() => a.ToMessageItem());
+        Console.WriteLine($"S3 ToMessageItem: {direct?.GetType().Name}: {direct?.Message}");
+        Exception? folderEx = Record.Exception(() => Pst.Write(_dir.File("s3.pst"), top => top.AddFolder("Calendar").AddAppointment(a)));
+        Console.WriteLine($"S3 Pst.Write/AddAppointment: {folderEx?.GetType().Name}");
+        Exception? sessionAdd = null, sessionComplete = null; int failures = -1;
+        using (var session = Pst.Create(_dir.File("s3b.pst"), "x"))
+        {
+            sessionAdd = Record.Exception(() => session.AddAppointment("Calendar", a));
+            sessionComplete = Record.Exception(() => failures = session.Complete().Failures.Count);
+        }
+        Console.WriteLine($"S3 session.AddAppointment: {sessionAdd?.GetType().Name}; Complete: {sessionComplete?.GetType().Name} {sessionComplete?.Message}; failures={failures}");
+        // unreadable DTSTART too
+        var b = IcalMapper.ToAppointmentItem("BEGIN:VCALENDAR\nBEGIN:VEVENT\nSUMMARY:x\nDTSTART:garbage\nEND:VEVENT\nEND:VCALENDAR\n");
+        Console.WriteLine($"S3 garbage DTSTART: StartUtc={b.StartUtc:o} Subject='{b.Subject}'");
+    }
+
+    [Fact]
+    public void S4_ContentLine()
+    {
+        var c21 = VcardMapper.ToContactItem("BEGIN:VCARD\r\nVERSION:2.1\r\nFN:Bob\r\nNOTE:C:\\new\\Bob\r\nEND:VCARD\r\n");
+        Console.WriteLine($"S4 vcard2.1 NOTE={Show(c21.Notes)}");
+        var qp = VcardMapper.ToContactItem("BEGIN:VCARD\r\nVERSION:2.1\r\nFN:Bob\r\nNOTE;ENCODING=QUOTED-PRINTABLE:C:=5Cnew=5CBob=0D=0Aline2\r\nEND:VCARD\r\n");
+        Console.WriteLine($"S4 vcard2.1 QP NOTE={Show(qp.Notes)}");
+        var c30 = VcardMapper.ToContactItem("BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Bob\r\nNOTE:C:\\\\new\\\\Bob\\nline2\r\nEND:VCARD\r\n");
+        Console.WriteLine($"S4 vcard3.0 escaped NOTE={Show(c30.Notes)}");
+
+        var a = IcalMapper.ToAppointmentItem("BEGIN:VCALENDAR\nBEGIN:VEVENT\nDTSTART:20260302T100000Z\nORGANIZER;CN=\"Doe; John\":mailto:john@example.com\nATTENDEE;CN=\"Roe, Jane; PhD\";ROLE=OPT-PARTICIPANT;PARTSTAT=ACCEPTED:mailto:jane@example.com\nATTENDEE;CN=\"George ^'Bud^' Herbert\":mailto:bud@example.com\nEND:VEVENT\nEND:VCALENDAR\n");
+        Console.WriteLine($"S4 organizer CN={Show(a.OrganizerName)}");
+        foreach (var at in a.Attendees) Console.WriteLine($"S4 attendee CN={Show(at.DisplayName)} type={at.Type} response={at.Response}");
+    }
+
+    private static string Show(string? s) => s == null ? "null" : "\"" + s.Replace("\r", "\\r").Replace("\n", "\\n") + "\"";
+
+    private static Recurrence? Rule(string rrule, string extra = "") =>
+        IcalMapper.ToAppointmentItem($"BEGIN:VCALENDAR\nBEGIN:VEVENT\nDTSTART:20260302T100000Z\nDTEND:20260302T110000Z\n{extra}RRULE:{rrule}\nEND:VEVENT\nEND:VCALENDAR\n").Recurrence;
+
+    [Fact]
+    public void S4_RRule()
+    {
+        void P(string rule)
+        {
+            var r = Rule(rule)!;
+            Console.WriteLine($"S4 RRULE {rule} -> freq={r.Frequency} interval={r.Interval} end={r.End} count={r.Count} until={r.UntilUtc:o} days={r.Days} week={r.WeekOfMonth}");
+        }
+        P("FREQ=DAILY;UNTIL=2026-12-31");
+        P("FREQ=DAILY;UNTIL=20261231T235959");
+        P("FREQ=DAILY;UNTIL=20261231");
+        P("FREQ=HOURLY;INTERVAL=2");
+        P("FREQ=MONTHLY;BYDAY=2TU;BYSETPOS=x");
+        P("FREQ=MONTHLY;BYDAY=2TU;BYSETPOS=1,-1");
+        P("FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1");
+        P("FREQ=MONTHLY;BYDAY=1MO,3MO");
+        P("FREQ=DAILY;COUNT=0");
+        P("FREQ=DAILY;COUNT=-5");
+        // does the writer accept them?
+        foreach (var rule in new[] { "FREQ=DAILY;COUNT=0", "FREQ=DAILY;COUNT=-5", "FREQ=HOURLY;INTERVAL=2" })
+        {
+            var a = IcalMapper.ToAppointmentItem($"BEGIN:VCALENDAR\nBEGIN:VEVENT\nDTSTART:20260302T100000Z\nDTEND:20260302T110000Z\nRRULE:{rule}\nEND:VEVENT\nEND:VCALENDAR\n");
+            var ex = Record.Exception(() => a.ToMessageItem());
+            var occ = RecurrenceBuilder.GetOccurrenceStartsUtc(a.Recurrence!, a.StartUtc, PstTimeZone.Utc, 5);
+            Console.WriteLine($"S4 write {rule}: ex={ex?.GetType().Name} occurrences={string.Join(",", occ.Select(o => o.ToString("MM-dd HH:mm")))}");
+        }
+    }
+
+    [Fact]
+    public void S4_RRule_culture()
+    {
+        var saved = CultureInfo.CurrentCulture;
+        try
+        {
+            var failing = new List<string>();
+            foreach (var culture in CultureInfo.GetCultures(CultureTypes.AllCultures))
+            {
+                CultureInfo.CurrentCulture = culture;
+                if (!int.TryParse("-1", out _)) failing.Add(culture.Name + "[" + string.Join(" ", culture.NumberFormat.NegativeSign.Select(ch => ((int)ch).ToString("X4"))) + "]");
+            }
+            Console.WriteLine($"S4 culture: {failing.Count} cultures cannot parse \"-1\": {string.Join(", ", failing.Take(25))}");
+            foreach (var name in new[] { "sv-SE", "ar-SA", "fa-IR", "he-IL", "de-DE" })
+            {
+                CultureInfo.CurrentCulture = new CultureInfo(name);
+                var r = Rule("FREQ=MONTHLY;BYDAY=FR;BYSETPOS=-1")!;
+                Console.WriteLine($"S4 culture {name}: BYDAY=FR;BYSETPOS=-1 -> week={r.WeekOfMonth}; int.TryParse('5')={int.TryParse("5", out _)}");
+            }
+        }
+        finally { CultureInfo.CurrentCulture = saved; }
+    }
+
+    [Fact]
+    public void S4_AllDay_and_alarm_and_date()
+    {
+        var a = IcalMapper.ToAppointmentItem("BEGIN:VCALENDAR\nBEGIN:VEVENT\nDTSTART;VALUE=DATE:20260302\nDTEND;VALUE=DATE:20260303\nEND:VEVENT\nEND:VCALENDAR\n");
+        Console.WriteLine($"S4 allday: start={a.StartUtc:o} end={a.EndUtc:o} allDay={a.AllDay} zone={a.TimeZone?.ToString() ?? "null"}");
+        var b = IcalMapper.ToAppointmentItem("BEGIN:VCALENDAR\nBEGIN:VEVENT\nDTSTART;TZID=Europe/Berlin;VALUE=DATE:20260302\nDTEND;TZID=Europe/Berlin;VALUE=DATE:20260303\nEND:VEVENT\nEND:VCALENDAR\n");
+        Console.WriteLine($"S4 allday TZID: start={b.StartUtc:o} end={b.EndUtc:o} allDay={b.AllDay} zoneSet={b.TimeZone != null}");
+
+        var e = IcalMapper.ToAppointmentItem("BEGIN:VCALENDAR\nBEGIN:VEVENT\nDTSTART:20260302T100000Z\nDTEND:20260302T120000Z\nBEGIN:VALARM\nACTION:DISPLAY\nTRIGGER;RELATED=END:-PT15M\nEND:VALARM\nEND:VEVENT\nEND:VCALENDAR\n");
+        Console.WriteLine($"S4 alarm RELATED=END -PT15M on 2h event: ReminderMinutesBeforeStart={e.ReminderMinutesBeforeStart} (RFC: 15 min before END = -105)");
+        var e2 = IcalMapper.ToAppointmentItem("BEGIN:VCALENDAR\nBEGIN:VEVENT\nDTSTART:20260302T100000Z\nDTEND:20260302T120000Z\nBEGIN:VALARM\nACTION:DISPLAY\nTRIGGER;VALUE=DATE-TIME:20260302T093000Z\nEND:VALARM\nEND:VEVENT\nEND:VCALENDAR\n");
+        Console.WriteLine($"S4 alarm absolute trigger on event: ReminderMinutesBeforeStart={e2.ReminderMinutesBeforeStart?.ToString() ?? "null"}");
+        var t = IcalMapper.ToTaskItem("BEGIN:VCALENDAR\nBEGIN:VTODO\nSUMMARY:t\nDTSTART:20260302T100000Z\nDUE:20260305T100000Z\nBEGIN:VALARM\nACTION:DISPLAY\nTRIGGER:-PT15M\nEND:VALARM\nEND:VTODO\nEND:VCALENDAR\n");
+        Console.WriteLine($"S4 todo TRIGGER:-PT15M start=03-02 due=03-05: reminder={t.ReminderUtc:o}");
+        var t2 = IcalMapper.ToTaskItem("BEGIN:VCALENDAR\nBEGIN:VTODO\nSUMMARY:t\nDTSTART:20260302T100000Z\nDUE:20260305T100000Z\nBEGIN:VALARM\nACTION:DISPLAY\nTRIGGER;RELATED=START:-PT15M\nEND:VALARM\nEND:VTODO\nEND:VCALENDAR\n");
+        Console.WriteLine($"S4 todo TRIGGER;RELATED=START:-PT15M: reminder={t2.ReminderUtc:o}");
+
+        var m = EmlMapper.ToMessageItem(Mime("From: a@example.com\nSubject: old\nReceived: from x by y; Tue, 03 Feb 2015 10:00:00 +0000\n\nbody\n"));
+        Console.WriteLine($"S4 no Date header: submit={m.SubmitTimeUtc:o} delivery={m.DeliveryTimeUtc:o} now={DateTime.UtcNow:o}");
+    }
+}

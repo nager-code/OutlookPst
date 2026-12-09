@@ -1,0 +1,29 @@
+# Reproduktionen zum Review 2026-12
+
+Tests und Messungen, mit denen die Befunde aus [`../review-2026-12.md`](../review-2026-12.md) geprüft wurden. Sie
+**belegen die Fehler**: Ein Test ist grün, wenn das bemängelte Verhalten auftritt. Als Regressionstests sind sie
+deshalb so nicht geeignet. Beim Beheben eines Befunds wird der passende Test umgedreht und nach
+`tests/OutlookPst.Tests` übernommen.
+
+Damit sie nicht mitgebaut werden, enden die Dateien auf `.cs.txt`. So bringt man einen Test zum Laufen:
+
+1. Die Datei als `.cs` nach `tests/OutlookPst.Tests/` kopieren.
+2. Den Test ausführen:
+
+   ```bash
+   dotnet run --project tests/OutlookPst.Tests -c Release -- -class "OutlookPst.Tests.<Klasse>"
+   ```
+
+Die echten Testdateien braucht es wie bei der normalen Suite (`OUTLOOKPST_TESTDATA`).
+
+| Datei | Klasse | Befunde |
+|---|---|---|
+| `WriterRepro.cs.txt` | `VerifyWriterTests` | 1.1, 1.2 (Bytes beim Abschließen), 1.5, 1.6, 1.8, 2.5, Session- und `Pst.Write`-Punkte |
+| `ScaledLimitRepro.cs.txt` | `ScaledLimitTests` | 1.2, nur mit `PstConstants.MaxAMapRegions = 4000` (statt 188000), sonst unverändert |
+| `NdbLtpRepro.cs.txt` | `VerifyFindingsTests` | 1.3, 1.4, 2.7, `BuildRowMatrix`, `PstOutputStream.Dispose` |
+| `ReaderRepro.cs.txt` | `VerifyReaderTests` | 2.1, 2.2, 2.4, 2.6, `ContentLength`, `TryGetValue`, öffentliche Typen, Kultur im Report |
+| `PerfMeasurements.cs.txt` | `VerifyPerfTests`, `VerifyWritePerfTests`, `VerifyRealTimesTests` | Abschnitt 5 (Messungen auf `zl_lay-k_000.pst`) |
+| `ConverterRepro.cs.txt` | `ReviewReproTests` | 1.7, `ToAppointmentItem`, `ContentLine`, RRULE, ganztägige Termine, VALARM, Date-Header |
+| `TnefRepro.cs.txt` | `ReviewTnefTests` | TNEF: Inline-Bilder und angehängte Mails |
+| `ReadmeSnippets.cs.txt` | – | Alle C#-Beispiele aus dem README in einem Konsolenprojekt mit Verweis auf die drei Bibliotheken; nur `AddEmlFile` kompiliert nicht (CS1929) |
+| `SpoolKill.cs.txt` | – | Konsolenprogramm zu 2.5: Spool-Datei nach `kill -9`, Exception oder `Environment.Exit` ohne `Dispose` |

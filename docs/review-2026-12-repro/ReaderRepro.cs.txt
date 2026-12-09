@@ -1,0 +1,323 @@
+using System.Buffers.Binary;
+using System.Diagnostics;
+using System.Text;
+using OutlookPst.Foundation;
+using OutlookPst.Inspection;
+using OutlookPst.Ltp;
+using OutlookPst.Messaging;
+using OutlookPst.Ndb;
+using OutlookPst.Rtf;
+using OutlookPst.Tests.Support;
+
+namespace OutlookPst.Tests;
+
+public sealed class VerifyReaderTests : IDisposable
+{
+    private readonly TempDirectory _dir = new();
+    private readonly ITestOutputHelper _out;
+    public VerifyReaderTests(ITestOutputHelper output) => _out = output;
+    public void Dispose() => _dir.Dispose();
+
+    private static readonly DateTime Marker = new(2021, 7, 3, 11, 22, 33, DateTimeKind.Utc);
+
+    private static void FixBlockCrc(byte[] bytes, BlockEntry block)
+    {
+        long trailer = block.Offset + (block.StoredSize + 16 + 63) / 64 * 64 - 16;
+        Assert.Equal(block.StoredSize, BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan((int)trailer)));
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan((int)trailer + 4), Crc.Compute(bytes.AsSpan((int)block.Offset, block.StoredSize)));
+    }
+
+    // Replaces the marker FILETIME in the data blocks of the nodes chosen; returns how many were replaced.
+    private byte[] BadTime(bool inTable, bool inMessage, ulong bad, out int replaced)
+    {
+        var path = _dir.File("t.pst");
+        Pst.Write(path, top =>
+        {
+            var inbox = top.AddFolder("Inbox");
+            for (int i = 0; i < 3; i++)
+            {
+                var m = SampleStores.Mail("Mail " + i, read: i != 1);
+                if (i == 1) m.DeliveryTimeUtc = Marker;
+                inbox.AddMessage(m);
+            }
+        });
+        var bytes = File.ReadAllBytes(path);
+        var blocks = new List<BlockEntry>();
+        using (var pst = PstFile.Open(path))
+        {
+            var inbox = pst.Store.IpmSubtree!.GetFolders().Single(f => f.Name == "Inbox");
+            if (inTable)
+            {
+                Assert.True(pst.Nodes.TryGetNode(new Nid(NidType.ContentsTable, inbox.Nid.Index), out var t));
+                var d = t.ReadData();
+                for (int i = 0; i < d.BlockCount; i++) blocks.Add(d.GetBlockEntry(i));
+                foreach (var sid in t.SubnodeIds) { var sd = t.GetSubnode(sid).ReadData(); for (int i = 0; i < sd.BlockCount; i++) blocks.Add(sd.GetBlockEntry(i)); }
+            }
+            if (inMessage)
+            {
+                foreach (var s in inbox.EnumerateMessages())
+                {
+                    Assert.True(pst.Nodes.TryGetNode(s.Nid, out var n));
+                    var d = n.ReadData();
+                    for (int i = 0; i < d.BlockCount; i++) blocks.Add(d.GetBlockEntry(i));
+                }
+            }
+        }
+        var pattern = new byte[8];
+        BinaryPrimitives.WriteInt64LittleEndian(pattern, Marker.ToFileTimeUtc());
+        replaced = 0;
+        foreach (var b in blocks)
+        {
+            var span = bytes.AsSpan((int)b.Offset, b.StoredSize);
+            int at;
+            bool any = false;
+            while ((at = span.IndexOf(pattern)) >= 0)
+            {
+                BinaryPrimitives.WriteUInt64LittleEndian(span.Slice(at), bad);
+                replaced++; any = true;
+            }
+            if (any) FixBlockCrc(bytes, b);
+        }
+        return bytes;
+    }
+
+    [Theory]
+    [InlineData(0xFFFFFFFFFFFFFFFFUL)]
+    [InlineData(0x7FFFFFFFFFFFFFFFUL)]
+    public void F21_bad_filetime_in_contents_table(ulong bad)
+    {
+        var bytes = BadTime(inTable: true, inMessage: false, bad, out int replaced);
+        _out.WriteLine($"replaced {replaced}");
+        Assert.True(replaced >= 1);
+        using var pst = PstFile.Open(new MemoryStream(bytes)); // checksums verified
+        var inbox = pst.Store.IpmSubtree!.GetFolders().Single(f => f.Name == "Inbox");
+        var rows = inbox.EnumerateMessages().ToList();
+        Assert.Equal(3, rows.Count);
+        int thrown = 0;
+        foreach (var r in rows)
+        {
+            try { _ = r.ReceivedTime; }
+            catch (Exception ex) { thrown++; _out.WriteLine($"summary.ReceivedTime: {ex.GetType().Name}: {ex.Message}"); }
+        }
+        _out.WriteLine($"summary getters thrown: {thrown}");
+        var report = pst.CreateReport();
+        foreach (var f in report.Findings) _out.WriteLine($"[{f.Severity}] {f.Code}: {f.Message}");
+        _out.WriteLine($"verdict {report.Verdict}");
+        var fr = report.Content!.Folders.Single(f => f.Path.EndsWith("Inbox"));
+        _out.WriteLine($"folder report MessageCount={fr.MessageCount} Unread={fr.UnreadCount}");
+    }
+
+    [Fact]
+    public void F21_bad_filetime_in_message()
+    {
+        var bytes = BadTime(inTable: false, inMessage: true, 0xFFFFFFFFFFFFFFFFUL, out int replaced);
+        _out.WriteLine($"replaced {replaced}");
+        Assert.True(replaced >= 1);
+        using var pst = PstFile.Open(new MemoryStream(bytes));
+        var inbox = pst.Store.IpmSubtree!.GetFolders().Single(f => f.Name == "Inbox");
+        foreach (var r in inbox.EnumerateMessages())
+        {
+            var m = r.Open();
+            try { _ = m.ReceivedTime; }
+            catch (Exception ex) { _out.WriteLine($"message.ReceivedTime: {ex.GetType().Name}: {ex.Message}"); }
+            try { foreach (var v in m.Properties.Values) _ = v.ToObject(); }
+            catch (Exception ex) { _out.WriteLine($"ToObject: {ex.GetType().Name}: {ex.Message}"); }
+        }
+        var report = pst.CreateReport();
+        foreach (var f in report.Findings) _out.WriteLine($"[{f.Severity}] {f.Code}: {f.Message}");
+        _out.WriteLine($"verdict {report.Verdict}; unreadable {report.Content!.MessagesUnreadable}");
+    }
+
+    [Fact]
+    public void F22_attached_message_cycle()
+    {
+        var path = _dir.File("m.pst");
+        SampleStores.WriteMixed(path);
+        var bytes = File.ReadAllBytes(path);
+        using (var pst = PstFile.Open(path))
+        {
+            var projects = pst.Store.IpmSubtree!.GetFolders().Single(f => f.Name == "Inbox").GetFolders().Single();
+            var summary = projects.EnumerateMessages().Single();
+            Assert.True(pst.Nodes.TryGetNode(summary.Nid, out var f));
+            var att = summary.Open().GetAttachments().Single();
+            var a = f.GetSubnode(att.Nid);
+            var sl = pst.Nodes.FindBlock(a.SubnodeBid);
+            var data = pst.Nodes.ReadBlock(sl);
+            Assert.Equal(0, data[1]); // SLBLOCK
+            int count = BinaryPrimitives.ReadUInt16LittleEndian(data.AsSpan(2));
+            var inner = att.OpenMessage().Node;
+            int patched = 0;
+            for (int i = 0; i < count; i++)
+            {
+                int at = (int)sl.Offset + 8 + i * 24;
+                if ((uint)BinaryPrimitives.ReadUInt64LittleEndian(bytes.AsSpan(at)) != inner.Nid.Value) continue;
+                BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(at + 8), f.DataBid.Value);
+                BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(at + 16), f.SubnodeBid.Value);
+                patched++;
+            }
+            Assert.Equal(1, patched);
+            FixBlockCrc(bytes, sl);
+        }
+
+        using var bad = PstFile.Open(new MemoryStream(bytes));
+        var msg = bad.Store.IpmSubtree!.GetFolders().Single(f => f.Name == "Inbox").GetFolders().Single().EnumerateMessages().Single().Open();
+        int depth = 0;
+        Exception? stop = null;
+        try
+        {
+            for (; depth < 20000; depth++)
+            {
+                var a = msg.GetAttachments().Single();
+                Assert.True(a.IsMessage);
+                msg = a.OpenMessage();
+                _ = msg.Subject;
+            }
+        }
+        catch (Exception ex) { stop = ex; }
+        _out.WriteLine($"depth reached {depth}, stopped by {stop?.GetType().Name}: {stop?.Message}; subject '{msg.Subject}'");
+        var report = bad.CreateReport();
+        foreach (var fnd in report.Findings) _out.WriteLine($"[{fnd.Severity}] {fnd.Code}: {fnd.Message}");
+        _out.WriteLine($"verdict {report.Verdict}");
+
+        // what the library's own copy does with it
+        var badPath = _dir.File("bad.pst");
+        File.WriteAllBytes(badPath, bytes);
+        try
+        {
+            using var src = PstFile.Open(badPath);
+            using var session = PstExportSession.CreateCopy(src, _dir.File("copy.pst"));
+            var result = session.Complete();
+            _out.WriteLine($"copy: parts {result.Parts.Count}, failures {result.Failures.Count}: {string.Join(" | ", result.Failures.Select(x => x.ToString()))}");
+        }
+        catch (Exception ex) { _out.WriteLine($"copy threw {ex.GetType().Name}: {ex.Message}"); }
+    }
+
+    [Fact]
+    public void F24_codepage_cache()
+    {
+        var field = typeof(CodePages).GetField("Cache", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+        var cache = (System.Collections.ICollection)field.GetValue(null)!;
+        int before = cache.Count;
+        const int fonts = 50000;
+        var sb = new StringBuilder(@"{\rtf1\ansi\ansicpg1252\fromhtml1 {\fonttbl");
+        for (int i = 0; i < fonts; i++) sb.Append(@"{\f").Append(i).Append(@"\cpg").Append(100000 + i).Append(" x;}");
+        sb.Append('}');
+        for (int i = 0; i < fonts; i++) sb.Append(@"\f").Append(i).Append(@"\'41");
+        sb.Append('}');
+        var rtf = Encoding.ASCII.GetBytes(sb.ToString());
+        long alloc = GC.GetAllocatedBytesForCurrentThread();
+        var sw = Stopwatch.StartNew();
+        bool ok = RtfEncapsulation.TryExtractHtml(rtf, out var html);
+        sw.Stop();
+        alloc = GC.GetAllocatedBytesForCurrentThread() - alloc;
+        _out.WriteLine($"rtf {rtf.Length} bytes, ok {ok}, html length {html?.Length}, cache {before} -> {cache.Count}, {sw.ElapsedMilliseconds} ms, allocated {alloc / 1024} KB");
+        // same input again: cached
+        sw.Restart();
+        RtfEncapsulation.TryExtractHtml(rtf, out _);
+        _out.WriteLine($"second run {sw.ElapsedMilliseconds} ms, cache {cache.Count}");
+        // values over 65535 and int.MaxValue
+        Assert.Null(CodePages.Find(int.MaxValue));
+        Assert.Null(CodePages.Find(70000));
+    }
+
+    [Theory]
+    [InlineData(0xFFFFFFFFu, 0x75465a4cu)]
+    [InlineData(0x80000000u, 0x75465a4cu)]
+    [InlineData(0xFFFFFFFFu, 0x414c454du)]
+    public void F26_compressed_rtf_overflow(uint rawSize, uint type)
+    {
+        var data = new byte[16 + 8];
+        BinaryPrimitives.WriteUInt32LittleEndian(data, (uint)(12 + 8));
+        BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(4), rawSize);
+        BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(8), type);
+        Exception? caught = null;
+        try { var r = CompressedRtf.Decompress(data, verifyChecksum: false, maxLength: 8L * 1024 * 1024 * 1024); _out.WriteLine($"returned {r.Length} bytes"); }
+        catch (Exception ex) { caught = ex; }
+        _out.WriteLine($"large limit: {caught?.GetType().Name}: {caught?.Message}");
+        caught = null;
+        try { CompressedRtf.Decompress(data, verifyChecksum: false); }
+        catch (Exception ex) { caught = ex; }
+        _out.WriteLine($"default limit: {caught?.GetType().Name}");
+    }
+
+    [Fact]
+    public void S3_content_length_of_attached_message()
+    {
+        var path = _dir.File("m.pst");
+        SampleStores.WriteMixed(path);
+        using var pst = PstFile.Open(path);
+        var att = pst.Store.IpmSubtree!.GetFolders().Single(f => f.Name == "Inbox").GetFolders().Single().EnumerateMessages().Single().Open().GetAttachments().Single();
+        Exception? caught = null;
+        try { _out.WriteLine($"ContentLength {att.ContentLength}"); } catch (Exception ex) { caught = ex; }
+        _out.WriteLine($"ContentLength: {caught?.GetType().Name}: {caught?.Message}");
+    }
+
+    [Fact]
+    public void S3_try_get_value_by_id_stops_at_first_column()
+    {
+        var path = _dir.File("table.pst");
+        SampleStores.WriteMixed(path);
+        var nid = new Nid(NidType.ContentsTable, 0x7000);
+        using (var file = PstExportSession.InPlaceFile.Open(path, handle => new UpdateTarget(handle, ownsHandle: false)))
+        {
+            var updater = file.Updater;
+            var builder = new TableContextBuilder()
+                .AddColumn(PropertyTags.Subject, PropertyType.String8)
+                .AddColumn(PropertyTags.Subject, PropertyType.String);
+            builder.AddRow(0x200024, new Dictionary<uint, byte[]> { [TableContextBuilder.Tag(PropertyTags.Subject, PropertyType.String)] = Encoding.Unicode.GetBytes("unicode") });
+            builder.AddRow(0x200044, new Dictionary<uint, byte[]> { [TableContextBuilder.Tag(PropertyTags.Subject, PropertyType.String8)] = Encoding.ASCII.GetBytes("ansi") });
+            var content = builder.Build();
+            Bid data = DataTreeBuilder.BuildFromBlocks(updater, content.MainBlocks);
+            updater.AddNode(nid, data, default, default);
+            updater.Commit();
+        }
+        using var pst = PstFile.Open(path);
+        Assert.True(pst.Nodes.TryGetNode(nid, out var node));
+        var table = TableContext.Read(node);
+        _out.WriteLine("columns: " + string.Join(", ", table.Columns.Select(c => c.Tag.ToString())));
+        foreach (var row in table.Rows)
+        {
+            bool byId = row.TryGetValue(PropertyTags.Subject, out var v);
+            bool byTagW = row.TryGetValue(new PropertyTag(TableContextBuilder.Tag(PropertyTags.Subject, PropertyType.String)), out var w);
+            bool byTagA = row.TryGetValue(new PropertyTag(TableContextBuilder.Tag(PropertyTags.Subject, PropertyType.String8)), out var a8);
+            _out.WriteLine($"row {row.RowId:X}: byId={byId} ({v?.GetString()}), String={byTagW} ({w?.GetString()}), String8={byTagA} ({a8?.GetString()}), Values={row.Values.Count()}");
+        }
+    }
+
+    [Fact]
+    public void S3_public_type_count()
+    {
+        foreach (var asm in new[] { typeof(PstFile).Assembly, typeof(OutlookPst.Eml.EmlExtensions).Assembly, typeof(OutlookPst.Pim.IcalMapper).Assembly })
+        {
+            var types = asm.GetExportedTypes();
+            _out.WriteLine($"{asm.GetName().Name}: {types.Length} exported ({types.Count(t => !t.IsNested)} top-level)");
+        }
+        foreach (var name in new[] { "NdbWriter", "BTreeBuilder", "BTreePageSerializer", "DataTreeBuilder", "SubnodeBlockBuilder", "HeapOnNodeBuilder", "BthBuilder", "TableContextBuilder", "AllocationMapBuilder", "HeaderWriter", "BlockSerializer", "PstOutputStream" })
+            _out.WriteLine($"{name}: {(typeof(PstFile).Assembly.GetExportedTypes().Any(t => t.Name == name) ? "public" : "NOT public")}");
+    }
+
+    [Fact]
+    public void S6_report_culture()
+    {
+        var path = _dir.File("m.pst");
+        SampleStores.WriteMixed(path);
+        var bytes = File.ReadAllBytes(path);
+        Array.Resize(ref bytes, bytes.Length - 5000); // a truncated file
+        var old = System.Globalization.CultureInfo.CurrentCulture;
+        try
+        {
+            foreach (var name in new[] { "en-US", "de-DE", "fr-FR" })
+            {
+                System.Globalization.CultureInfo.CurrentCulture = new System.Globalization.CultureInfo(name);
+                using var pst = PstFile.Open(new MemoryStream(bytes), options: new PstReadOptions { VerifyChecksums = false });
+                var report = pst.CreateReport();
+                var f = report.Findings.FirstOrDefault(x => x.Message.Contains("bytes"));
+                _out.WriteLine($"{name}: {f?.Message}");
+                var json = report.ToJson();
+                int at = json.IndexOf("bytes long", StringComparison.Ordinal);
+                _out.WriteLine($"  json: {(at >= 0 ? json.Substring(Math.Max(0, at - 40), 90) : "(n/a)")}");
+            }
+        }
+        finally { System.Globalization.CultureInfo.CurrentCulture = old; }
+    }
+}

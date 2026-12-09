@@ -1,0 +1,66 @@
+using OutlookPst.Foundation;
+using OutlookPst.Messaging;
+using OutlookPst.Tests.Support;
+
+namespace OutlookPst.Tests;
+
+// EXPERIMENT with PstConstants.MaxAMapRegions lowered from 188000 to 4000 (1,015,808,000 bytes); nothing else changed.
+public sealed class ScaledLimitTests(ITestOutputHelper o) : IDisposable
+{
+    private readonly TempDirectory _dir = new();
+    public void Dispose() => _dir.Dispose();
+
+    [Fact]
+    public void Many_small_items_overflow_the_limit_in_finalization_and_the_part_is_deleted()
+    {
+        var path = _dir.File("big.pst");
+        o.WriteLine($"limit {PstConstants.MaxSingleFileBytes:N0}, roll threshold {PstConstants.MaxSingleFileBytes - 128L * 1024 * 1024:N0}");
+        using var session = PstExportSession.CreateWithAutoRoll(path, long.MaxValue / 4);
+        Exception? addEx = null; int added = 0;
+        long lastPos = 0;
+        try
+        {
+            for (int i = 0; i < 2_000_000; i++)
+            {
+                var m = StoreWriterTests.Mail($"Re: Quarterly figures and the plan for next year, please read before the meeting {i:D7}", read: true);
+                m.DisplayTo = "Bob Example; Carol Example";
+                m.Recipients.Add(new RecipientItem { DisplayName = "Bob Example", EmailAddress = "bob@example.com" });
+                session.AddMessage("Inbox", m, "IPF.Note");
+                added++;
+                if (i % 50_000 == 0) { lastPos = session.Position; }
+            }
+        }
+        catch (Exception ex) { addEx = ex; }
+        o.WriteLine($"added {added:N0}; Add threw: {addEx?.GetType().Name}: {addEx?.InnerException?.GetType().Name}: {addEx?.InnerException?.Message}");
+        var ex2 = Record.Exception(() => session.Complete());
+        o.WriteLine($"Complete threw: {ex2?.GetType().Name}: {ex2?.InnerException?.GetType().Name}");
+        o.WriteLine("files left: " + string.Join(", ", Directory.GetFiles(_dir.Path).Select(f => $"{Path.GetFileName(f)} {new FileInfo(f).Length:N0}")));
+        Assert.IsType<NotSupportedException>(ex2?.InnerException);
+        Assert.Empty(Directory.GetFiles(_dir.Path));
+    }
+
+    [Fact]
+    public void A_large_item_just_under_the_threshold_is_a_failure_instead_of_starting_a_new_part()
+    {
+        var path = _dir.File("item.pst");
+        using var session = PstExportSession.CreateWithAutoRoll(path, long.MaxValue / 4);
+        var filler = new byte[100_000_000];
+        for (int i = 0; i < 8; i++)   // 800 MB, under the threshold of 881.6 MB
+        {
+            var m = StoreWriterTests.Mail($"filler {i}", read: true);
+            m.Attachments.Add(new AttachmentItem { FileName = "f.bin", Content = filler });
+            session.AddMessage("Inbox", m, "IPF.Note");
+        }
+        for (int i = 0; i < 3; i++)
+        {
+            var big = StoreWriterTests.Mail($"big {i}", read: true);   // 300 MB: does not fit the 215 MB that are left
+            big.Attachments.Add(new AttachmentItem { FileName = "big.bin", ContentLength = 300_000_000, OpenContent = () => new MemoryStream(new byte[300_000_000]) });
+            session.AddMessage("Inbox", big, "IPF.Note");
+        }
+        var result = session.Complete();
+        o.WriteLine("parts: " + string.Join(", ", result.Parts.Select(p => $"{Path.GetFileName(p.Name)} {new FileInfo(p.Name).Length:N0}")));
+        foreach (var f in result.Failures) o.WriteLine($"failure: {f.Subject}: {f.Error.GetType().Name}: {f.Error.Message[..60]}");
+        Assert.Equal(3, result.Failures.Count);
+        Assert.Single(result.Parts);
+    }
+}

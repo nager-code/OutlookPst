@@ -1,0 +1,271 @@
+using System.Diagnostics;
+using OutlookPst.Foundation;
+using OutlookPst.Ltp;
+using OutlookPst.Messaging;
+using OutlookPst.Ndb;
+using OutlookPst.Tests.Support;
+
+namespace OutlookPst.Tests;
+
+public sealed class VerifyPerfTests
+{
+    private readonly ITestOutputHelper _out;
+    public VerifyPerfTests(ITestOutputHelper output) => _out = output;
+
+    private static IEnumerable<PstFolder> All(PstFolder f)
+    {
+        yield return f;
+        foreach (var c in f.GetFolders()) foreach (var x in All(c)) yield return x;
+    }
+
+    [Fact]
+    public async Task Listing()
+    {
+        string path = await TestFiles.EnronLay();
+        for (int round = 0; round < 3; round++)
+        {
+            long alloc = GC.GetAllocatedBytesForCurrentThread();
+            var sw = Stopwatch.StartNew();
+            int folders = 0, messages = 0, maxCols = 0; long chars = 0; int dupTables = 0, tables = 0; long heapBytes = 0;
+            using (var pst = PstFile.Open(path))
+            {
+                foreach (var f in All(pst.Store.RootFolder))
+                {
+                    folders++;
+                    _ = f.Name;
+                    TableContext? t = null;
+                    foreach (var m in f.EnumerateMessages())
+                    {
+                        if (t == null)
+                        {
+                            t = m.Row.Table; tables++;
+                            maxCols = Math.Max(maxCols, t.Columns.Count);
+                            if (t.Columns.GroupBy(c => c.Tag.Id).Any(g => g.Count() > 1)) dupTables++;
+                        }
+                        messages++;
+                        chars += (m.Subject?.Length ?? 0) + (m.SenderName?.Length ?? 0) + (m.DisplayTo?.Length ?? 0);
+                        _ = m.ReceivedTime; _ = m.SentTime; _ = m.Size; _ = m.Flags; _ = m.IsRead; _ = m.Importance; _ = m.MessageClass;
+                    }
+                }
+            }
+            sw.Stop();
+            alloc = GC.GetAllocatedBytesForCurrentThread() - alloc;
+            _out.WriteLine($"round {round}: {folders} folders, {messages} messages, {sw.ElapsedMilliseconds} ms, allocated {alloc / 1048576.0:F1} MB ({(double)alloc / Math.Max(1, messages):F0} B/msg), max columns {maxCols}, tables {tables}, with duplicate ids {dupTables}");
+        }
+    }
+
+    [Fact]
+    public async Task Micro()
+    {
+        string path = await TestFiles.EnronLay();
+        using var pst = PstFile.Open(path);
+        var folder = All(pst.Store.RootFolder).OrderByDescending(f => f.ContentCount).First();
+        _out.WriteLine($"largest folder '{folder.Name}' {folder.ContentCount} messages");
+
+        // eager heap: time to first row vs all rows
+        Assert.True(pst.Nodes.TryGetNode(new Nid(NidType.ContentsTable, folder.Nid.Index), out var tn));
+        var nd = tn.ReadData();
+        _out.WriteLine($"contents table heap: {nd.Length} bytes in {nd.BlockCount} blocks");
+        for (int i = 0; i < 3; i++)
+        {
+            long a = GC.GetAllocatedBytesForCurrentThread(); var sw = Stopwatch.StartNew();
+            var first = folder.EnumerateMessages().First();
+            sw.Stop(); a = GC.GetAllocatedBytesForCurrentThread() - a;
+            _out.WriteLine($"first row: {sw.Elapsed.TotalMilliseconds:F2} ms, {a / 1024} KB");
+        }
+        {
+            long a = GC.GetAllocatedBytesForCurrentThread(); var sw = Stopwatch.StartNew();
+            int n = 0; foreach (var m in folder.EnumerateMessages()) { _ = m.Subject; n++; }
+            sw.Stop(); a = GC.GetAllocatedBytesForCurrentThread() - a;
+            _out.WriteLine($"all {n} rows with subject: {sw.Elapsed.TotalMilliseconds:F2} ms, {a / 1024} KB");
+        }
+
+        var row = folder.EnumerateMessages().First().Row;
+        var cols = row.Table.Columns;
+        _out.WriteLine($"columns {cols.Count}; index of MessageSize {cols.ToList().FindIndex(c => c.Tag.Id == PropertyTags.MessageSize)}, DeliveryTime {cols.ToList().FindIndex(c => c.Tag.Id == PropertyTags.MessageDeliveryTime)}, Subject {cols.ToList().FindIndex(c => c.Tag.Id == PropertyTags.Subject)}");
+        const int N = 2_000_000;
+        void Measure(string what, Action body)
+        {
+            body();
+            long a = GC.GetAllocatedBytesForCurrentThread(); var sw = Stopwatch.StartNew();
+            for (int i = 0; i < N; i++) body();
+            sw.Stop(); a = GC.GetAllocatedBytesForCurrentThread() - a;
+            _out.WriteLine($"{what}: {sw.Elapsed.TotalNanoseconds / N:F1} ns, {(double)a / N:F1} B per call");
+        }
+        var sizeTag = cols.First(c => c.Tag.Id == PropertyTags.MessageSize).Tag;
+        var lastTag = cols[cols.Count - 1].Tag;
+        Measure("row.TryGetValue(ushort MessageSize)", () => row.TryGetValue(PropertyTags.MessageSize, out _));
+        Measure("row.TryGetValue(tag MessageSize)", () => row.TryGetValue(sizeTag, out _));
+        Measure("row.TryGetValue(ushort last column)", () => row.TryGetValue(lastTag.Id, out _));
+        Measure("row.TryGetValue(tag last column)", () => row.TryGetValue(lastTag, out _));
+        Measure("row.TryGetValue(ushort missing)", () => row.TryGetValue((ushort)0x7FFE, out _));
+        row.TryGetValue(PropertyTags.MessageSize, out var sizeValue);
+        Measure("PropertyValue.GetInt32", () => sizeValue!.GetInt32());
+        row.TryGetValue(PropertyTags.MessageDeliveryTime, out var timeValue);
+        if (timeValue != null) Measure("PropertyValue.GetDateTime", () => timeValue.GetDateTime());
+        row.TryGetValue(PropertyTags.Subject, out var subj);
+        _out.WriteLine($"subject bytes {subj!.Length}");
+        Measure("PropertyValue.GetString(subject)", () => subj!.GetString());
+        var summary = folder.EnumerateMessages().First();
+        Measure("summary.Size", () => { _ = summary.Size; });
+        Measure("summary.Subject", () => { _ = summary.Subject; });
+
+        // 2.3: cost model of the quadratic loop
+        var dict = new Dictionary<uint, (Nid Parent, Nid Nid)[]>();
+        var folders = new Dictionary<uint, object[]>();
+        var infos = new Dictionary<uint, Tuple<uint, uint>>();
+        for (uint i = 0; i < 20000; i++) infos[i * 32 + 2] = Tuple.Create(i, i * 32 + 2);
+        var sw2 = Stopwatch.StartNew(); long hits = 0;
+        foreach (var outer in infos.Values)
+            foreach (var child in infos.Values)
+            {
+                if (child.Item1 != outer.Item2 || child.Item2 == outer.Item2) continue;
+                hits++;
+            }
+        sw2.Stop();
+        _out.WriteLine($"20000^2 folder loop: {sw2.ElapsedMilliseconds} ms -> 1e5^2 about {sw2.ElapsedMilliseconds * 25 / 1000.0:F0} s");
+    }
+
+    [Fact]
+    public async Task Threads()
+    {
+        string path = await TestFiles.EnronLay();
+        using var pst = PstFile.Open(path);
+        var nids = All(pst.Store.RootFolder).SelectMany(f => f.EnumerateMessages().Select(m => m.Nid)).Take(40000).ToArray();
+        _out.WriteLine($"{nids.Length} messages");
+        void Work(int from, int to)
+        {
+            for (int i = from; i < to; i++)
+            {
+                var m = pst.Store.GetMessage(nids[i]);
+                _ = m.Subject; _ = m.ReceivedTime;
+            }
+        }
+        Work(0, nids.Length); // warm the OS cache
+        // B-tree lookups only
+        void Lookups(int from, int to)
+        {
+            for (int r = 0; r < 20; r++)
+                for (int i = from; i < to; i++)
+                {
+                    pst.Nodes.TryGetNode(nids[i], out var n);
+                    pst.Nodes.TryFindBlock(n!.DataBid, out _);
+                }
+        }
+        foreach (var (name, work) in new (string, Action<int, int>)[] { ("open message", Work), ("b-tree lookups x20", Lookups) })
+            foreach (int threads in new[] { 1, 2, 4 })
+            {
+                var sw = Stopwatch.StartNew();
+                var ts = Enumerable.Range(0, threads).Select(t => new Thread(() => work(nids.Length * t / threads, nids.Length * (t + 1) / threads))).ToArray();
+                foreach (var t in ts) t.Start();
+                foreach (var t in ts) t.Join();
+                sw.Stop();
+                _out.WriteLine($"{name}: {threads} threads {sw.ElapsedMilliseconds} ms");
+            }
+    }
+}
+
+public sealed class VerifyWritePerfTests : IDisposable
+{
+    private readonly TempDirectory _dir = new();
+    private readonly ITestOutputHelper _out;
+    public VerifyWritePerfTests(ITestOutputHelper output) => _out = output;
+    public void Dispose() => _dir.Dispose();
+
+    [Fact]
+    public void Write()
+    {
+        var payload = SampleStores.Bytes(4 * 1024 * 1024, 5);
+        for (int round = 0; round < 2; round++)
+        {
+            long a = GC.GetTotalAllocatedBytes(true); int g0 = GC.CollectionCount(0);
+            var sw = Stopwatch.StartNew();
+            Pst.Write(_dir.File($"w{round}.pst"), top =>
+            {
+                var f = top.AddFolder("Inbox");
+                for (int i = 0; i < 50; i++)
+                {
+                    var m = SampleStores.Mail("m" + i, true);
+                    m.Attachments.Add(new AttachmentItem { FileName = "a.bin", Content = payload });
+                    f.AddMessage(m);
+                }
+            });
+            sw.Stop(); a = GC.GetTotalAllocatedBytes(true) - a;
+            _out.WriteLine($"write 200 MB: {sw.ElapsedMilliseconds} ms, allocated {a / 1048576} MB, gen0 GCs {GC.CollectionCount(0) - g0}");
+        }
+        // the part Serialize adds: a buffer and a copy per block
+        var block = new byte[8176];
+        var sw2 = Stopwatch.StartNew(); long sum = 0;
+        for (int i = 0; i < 200 * 1024 * 1024 / 8176; i++) { var b = new byte[8192]; Array.Copy(block, b, block.Length); sum += b[5]; }
+        sw2.Stop();
+        _out.WriteLine($"buffer + copy for 200 MB of blocks: {sw2.ElapsedMilliseconds} ms");
+        sw2.Restart();
+        for (int i = 0; i < 200 * 1024 * 1024 / 8176; i++) sum += OutlookPst.Foundation.Crc.Compute(block);
+        _out.WriteLine($"CRC for 200 MB of blocks: {sw2.ElapsedMilliseconds} ms");
+
+        // PropertyContextBuilder.Add
+        foreach (int n in new[] { 50, 1000, 5000 })
+        {
+            sw2.Restart();
+            int reps = n == 50 ? 2000 : 5;
+            for (int r = 0; r < reps; r++)
+            {
+                var pc = new PropertyContextBuilder();
+                for (int i = 0; i < n; i++) pc.Add(Property.Int32((ushort)(0x1000 + i), i));
+            }
+            _out.WriteLine($"PropertyContextBuilder.Add x{n}: {sw2.Elapsed.TotalMilliseconds * 1000 / reps:F0} us per context");
+        }
+    }
+}
+
+public sealed class VerifyRealTimesTests
+{
+    private readonly ITestOutputHelper _out;
+    public VerifyRealTimesTests(ITestOutputHelper output) => _out = output;
+
+    private static IEnumerable<PstFolder> All(PstFolder f)
+    {
+        yield return f;
+        IReadOnlyList<PstFolder> c; try { c = f.GetFolders(); } catch { yield break; }
+        foreach (var x in c) foreach (var y in All(x)) yield return y;
+    }
+
+    [Fact]
+    public void Scan()
+    {
+        string root = Environment.GetEnvironmentVariable("OUTLOOKPST_TESTDATA")!;
+        foreach (var path in Directory.EnumerateFiles(root, "*.*st", SearchOption.AllDirectories).OrderBy(x => x))
+        {
+            int rows = 0, bad = 0, values = 0, other = 0, dup = 0; string? firstBad = null;
+            try
+            {
+                using var pst = PstFile.Open(path);
+                foreach (var f in All(pst.Store.RootFolder))
+                {
+                    IEnumerable<PstMessageSummary> list;
+                    try { list = f.EnumerateMessages().ToList(); } catch { other++; continue; }
+                    bool first = true;
+                    foreach (var s in list)
+                    {
+                        if (first) { first = false; if (s.Row.Table.Columns.GroupBy(c => c.Tag.Id).Any(g => g.Count() > 1)) dup++; }
+                        rows++;
+                        try { _ = s.ReceivedTime; _ = s.SentTime; _ = s.LastModificationTime; } catch (Exception ex) { bad++; firstBad ??= "row: " + ex.Message; }
+                        try
+                        {
+                            var m = s.Open();
+                            foreach (var v in m.Properties.Values)
+                            {
+                                if (v.Type is not (PropertyType.Time or PropertyType.MultipleTime)) continue;
+                                values++;
+                                try { _ = v.ToObject(); } catch (Exception ex) { bad++; firstBad ??= $"{v.Tag}: {ex.Message}"; }
+                            }
+                        }
+                        catch { other++; }
+                    }
+                }
+            }
+            catch (Exception ex) { _out.WriteLine($"{Path.GetFileName(path)}: {ex.GetType().Name}"); }
+            _out.WriteLine($"{Path.GetFileName(path)}: {rows} rows, {values} time values, {bad} invalid ({firstBad}), {other} other failures, {dup} contents tables with a property id in two columns");
+        }
+    }
+}

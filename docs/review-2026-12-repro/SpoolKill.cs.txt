@@ -1,0 +1,15 @@
+using OutlookPst.Foundation;
+using OutlookPst.Messaging;
+var mode = args[0];
+var path = Path.Combine(Path.GetTempPath(), "out-" + mode + ".pst");
+var session = PstExportSession.Create(path);
+// the public knob is on StoreWriter only; the session uses the default 20000 rows
+for (int i = 0; i < 20001; i++)
+    session.AddMessage("Inbox", new MessageItem { Subject = "Confidential subject " + i, SenderName = "Alice Secret", DisplayTo = "Bob Secret", Body = "x" });
+while (session.Position < 1) Thread.Sleep(50);
+Thread.Sleep(3000);
+Console.WriteLine("tmp now: " + string.Join(", ", Directory.GetFiles(Path.GetTempPath()).Select(Path.GetFileName)));
+if (mode == "exit") Environment.Exit(0);          // normal exit without Dispose/Complete
+if (mode == "throw") throw new Exception("unhandled");
+if (mode == "kill") System.Diagnostics.Process.GetCurrentProcess().Kill();
+if (mode == "dispose") session.Dispose();
