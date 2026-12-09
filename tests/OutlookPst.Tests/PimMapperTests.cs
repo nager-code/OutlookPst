@@ -324,6 +324,62 @@ public sealed class PimMapperTests : IDisposable
         Assert.Equal(RecurrenceDays.Monday | RecurrenceDays.Tuesday | RecurrenceDays.Wednesday | RecurrenceDays.Thursday | RecurrenceDays.Friday, lastWeekday.Days);
     }
 
+    private static readonly TimeZoneInfo Berlin = TimeZoneInfo.FindSystemTimeZoneById("Europe/Berlin");
+
+    private static DateTime Utc(int year, int month, int day, int hour) => new(year, month, day, hour, 0, 0, DateTimeKind.Utc);
+
+    [Fact]
+    public void An_all_day_event_lasts_its_day_in_the_zone_of_the_calendar()
+    {
+        string day = Event("DTSTART;VALUE=DATE:20260302\r\nDTEND;VALUE=DATE:20260303");
+        // without a zone as before: midnight UTC
+        var plain = IcalMapper.ToAppointmentItem(day);
+        Assert.Equal((Utc(2026, 3, 2, 0), Utc(2026, 3, 3, 0)), (plain.StartUtc, plain.EndUtc));
+        Assert.Null(plain.TimeZone);
+
+        var berlin = IcalMapper.ToAppointmentItem(day, Berlin);
+        Assert.True(berlin.AllDay);
+        Assert.Equal((Utc(2026, 3, 1, 23), Utc(2026, 3, 2, 23)), (berlin.StartUtc, berlin.EndUtc));
+        Assert.Equal(-60, berlin.TimeZone?.BiasMinutes);
+
+        // the day the clocks go forward has 23 hours, also without an end
+        var shortDay = IcalMapper.ToAppointmentItem(Event("DTSTART;VALUE=DATE:20260329"), Berlin);
+        Assert.Equal((Utc(2026, 3, 28, 23), Utc(2026, 3, 29, 22)), (shortDay.StartUtc, shortDay.EndUtc));
+        var twoDays = IcalMapper.ToAppointmentItem(Event("DTSTART;VALUE=DATE:20260328\r\nDURATION:P2D"), Berlin);
+        Assert.Equal(Utc(2026, 3, 29, 22), twoDays.EndUtc);
+
+        // a date with a zone of its own is its midnight there
+        var newYork = IcalMapper.ToAppointmentItem(Event("DTSTART;TZID=America/New_York;VALUE=DATE:20260302"), Berlin);
+        Assert.Equal(Utc(2026, 3, 2, 5), newYork.StartUtc);
+    }
+
+    [Fact]
+    public void A_time_without_a_zone_the_system_knows_is_in_the_zone_of_the_calendar_and_one_in_UTC_stays_there()
+    {
+        var floating = IcalMapper.ToAppointmentItem(Event("DTSTART:20260302T090000\r\nDTEND:20260302T100000"), Berlin);
+        Assert.Equal((Utc(2026, 3, 2, 8), Utc(2026, 3, 2, 9)), (floating.StartUtc, floating.EndUtc));
+        Assert.NotNull(floating.TimeZone);
+
+        var unknown = IcalMapper.ToAppointmentItem(Event("DTSTART;TZID=\"Custom Zone 1\":20260302T090000"), Berlin);
+        Assert.Equal(Utc(2026, 3, 2, 8), unknown.StartUtc);
+
+        // a series in UTC does not move with summer time, so it gets no zone
+        var utc = IcalMapper.ToAppointmentItem(Event("DTSTART:20260302T090000Z\r\nRRULE:FREQ=WEEKLY"), Berlin);
+        Assert.Equal(Utc(2026, 3, 2, 9), utc.StartUtc);
+        Assert.Null(utc.TimeZone);
+        var named = IcalMapper.ToAppointmentItem(Event("DTSTART;TZID=UTC:20260302T090000"), Berlin);
+        Assert.Equal(Utc(2026, 3, 2, 9), named.StartUtc);
+
+        // the end of a series given as a date, and a due date, are days in the zone too
+        var series = IcalMapper.ToAppointmentItem(Event("DTSTART;VALUE=DATE:20260302\r\nRRULE:FREQ=DAILY;UNTIL=20260310"), Berlin);
+        Assert.Equal(Utc(2026, 3, 9, 23), series.Recurrence?.UntilUtc);
+        var task = IcalMapper.ToTaskItem("BEGIN:VCALENDAR\r\nBEGIN:VTODO\r\nSUMMARY:t\r\nDUE;VALUE=DATE:20260305\r\nEND:VTODO\r\nEND:VCALENDAR\r\n", Berlin);
+        Assert.Equal(Utc(2026, 3, 4, 23), task.DueUtc);
+
+        // UTC given as the zone of the calendar is no zone
+        Assert.Null(IcalMapper.ToAppointmentItem(Event("DTSTART:20260302T090000"), TimeZoneInfo.Utc).TimeZone);
+    }
+
     [Fact]
     public void The_numbers_of_a_rule_are_read_alike_in_every_culture()
     {
