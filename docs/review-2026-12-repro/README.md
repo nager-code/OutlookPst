@@ -51,3 +51,4 @@ Sie setzen das Regionslimit über den internen Test-Seam der Session. `ScaledLim
 `S4_RRule` und `S4_RRule_culture` in `ConverterRepro.cs.txt` sind umgedreht als die drei RRULE-Tests in `PimMapperTests` übernommen. Der Kulturtest baut die Kultur nach: U+2212 allein reicht nicht, weil .NET dann auch den Bindestrich annimmt; es scheitern die Kulturen mit einem Richtungszeichen vor dem Minus.
 `S4_AllDay_and_alarm_and_date` in `ConverterRepro.cs.txt`: der Teil zu ganztägigen Terminen ist umgedreht als die beiden Zonentests in `PimMapperTests` übernommen.
 Der VALARM-Teil von `S4_AllDay_and_alarm_and_date` ist umgedreht als die beiden Erinnerungstests in `PimMapperTests` übernommen.
+Der Date-Teil von `S4_AllDay_and_alarm_and_date` ist umgedreht als `EmlMapperTests.A_mail_without_a_date_takes_its_times_from_its_hops_and_then_from_its_file` übernommen.

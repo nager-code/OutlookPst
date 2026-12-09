@@ -21,11 +21,18 @@ public static class EmlExtensions
         return message;
     }
 
-    /// <summary>Reads an .eml file from disk and adds it to this folder.</summary>
+    /// <summary>
+    /// Reads an .eml file from disk and adds it to this folder. A message without a Date header and without
+    /// Received headers gets the time the file was last written.
+    /// </summary>
     public static MessageItem AddEmlFile(this FolderItem folder, string path,
         DateTime? receivedUtc = null, DateTime? sentUtc = null, int? flags = null)
     {
-        return folder.AddEml(File.ReadAllBytes(path), receivedUtc, sentUtc, flags);
+        if (folder == null) throw new ArgumentNullException(nameof(folder));
+        if (path == null) throw new ArgumentNullException(nameof(path));
+        var message = EmlMapper.ToMessageItem(File.ReadAllBytes(path), receivedUtc, sentUtc, flags, File.GetLastWriteTimeUtc(path));
+        folder.AddMessage(message);
+        return message;
     }
 
     /// <summary>

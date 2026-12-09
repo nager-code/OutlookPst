@@ -45,12 +45,21 @@ public static class EmlMapper
     /// <param name="receivedUtc">Override for delivery time; defaults to the message Date header.</param>
     /// <param name="sentUtc">Override for submit time; defaults to the message Date header.</param>
     /// <param name="flags">Override for message flags (defaults to read).</param>
-    public static MessageItem ToMessageItem(byte[] eml, DateTime? receivedUtc = null, DateTime? sentUtc = null, int? flags = null)
+    /// <remarks>
+    /// A message without a Date header takes its times from its Received headers: it was delivered when
+    /// the first one says (the last hop) and sent when the last one says (the first hop). Without those
+    /// it gets the time it is read.
+    /// </remarks>
+    public static MessageItem ToMessageItem(byte[] eml, DateTime? receivedUtc = null, DateTime? sentUtc = null, int? flags = null) =>
+        ToMessageItem(eml, receivedUtc, sentUtc, flags, fileTime: null);
+
+    // fileTime: the time the file of the message was written, for a message that has no other.
+    internal static MessageItem ToMessageItem(byte[] eml, DateTime? receivedUtc, DateTime? sentUtc, int? flags, DateTime? fileTime)
     {
         if (eml == null) throw new ArgumentNullException(nameof(eml));
         using var stream = new MemoryStream(eml);
         var mime = MimeMessage.Load(Options, stream);
-        return ToMessageItem(mime, receivedUtc, sentUtc, flags);
+        return ToMessageItem(mime, receivedUtc, sentUtc, flags, depth: 0, fileTime);
     }
 
     /// <summary>
@@ -64,9 +73,9 @@ public static class EmlMapper
     }
 
     // depth: how many messages this one is attached below.
-    private static MessageItem ToMessageItem(MimeMessage mime, DateTime? receivedUtc, DateTime? sentUtc, int? flags, int depth)
+    private static MessageItem ToMessageItem(MimeMessage mime, DateTime? receivedUtc, DateTime? sentUtc, int? flags, int depth, DateTime? fileTime = null)
     {
-        var msg = MapWithoutAttachments(mime, receivedUtc, sentUtc, flags);
+        var msg = MapWithoutAttachments(mime, receivedUtc, sentUtc, flags, fileTime);
         AddAttachments(msg, mime, (part, inline, index) => ToAttachment(part, inline, Decode(part)), depth);
         return msg;
     }
@@ -261,6 +270,11 @@ public static class EmlMapper
     /// <param name="flags">Override for message flags; null marks the message as read.</param>
     /// <param name="streamAttachmentsOver">The decoded size in bytes above which an attachment is
     /// streamed from the file; smaller ones are stored by value. See <see cref="DefaultStreamThreshold"/>.</param>
+    /// <remarks>
+    /// A message without a Date header takes its times from its Received headers, as in
+    /// <see cref="ToMessageItem(byte[], DateTime?, DateTime?, int?)"/>, and without those from the time
+    /// the file was last written.
+    /// </remarks>
     public static MessageItem ToMessageItemFromFile(string path, DateTime? receivedUtc, DateTime? sentUtc, int? flags, long streamAttachmentsOver)
     {
         if (path == null) throw new ArgumentNullException(nameof(path));
@@ -273,10 +287,15 @@ public static class EmlMapper
         long fileLength = file.Length;
         DateTime fileWritten = File.GetLastWriteTimeUtc(path);
 
-        var msg = MapWithoutAttachments(mime, receivedUtc, sentUtc, flags);
+        var msg = MapWithoutAttachments(mime, receivedUtc, sentUtc, flags, fileWritten);
         AddAttachments(msg, mime, (part, inline, index) =>
         {
-            long length = DecodedLength(part);
+            // Decoded, a part is never longer than as it stands in the file, so one that is short there is
+            // decoded once, into memory, and not first a time more only to learn its length.
+            long stored = StoredLength(part);
+            if (stored >= 0 && stored <= streamAttachmentsOver)
+                return ToAttachment(part, inline, Decode(part));
+            long length = DecodedLength(part, stored);
             if (length <= streamAttachmentsOver)
                 return ToAttachment(part, inline, Decode(part));
 
@@ -299,9 +318,9 @@ public static class EmlMapper
         return msg;
     }
 
-    private static MessageItem MapWithoutAttachments(MimeMessage mime, DateTime? receivedUtc, DateTime? sentUtc, int? flags)
+    private static MessageItem MapWithoutAttachments(MimeMessage mime, DateTime? receivedUtc, DateTime? sentUtc, int? flags, DateTime? fileTime)
     {
-        DateTime date = mime.Date == default ? DateTime.UtcNow : mime.Date.UtcDateTime;
+        var (delivered, sent) = TimesOf(mime, fileTime);
         var sender = FirstMailbox(mime.From) ?? FirstMailbox(mime.Sender != null ? new InternetAddressList { mime.Sender } : null);
 
         var msg = new MessageItem
@@ -310,10 +329,10 @@ public static class EmlMapper
             Subject = mime.Subject ?? string.Empty,
             Body = mime.TextBody ?? string.Empty,
             BodyHtml = mime.HtmlBody, // null when the message has no HTML part
-            DeliveryTimeUtc = receivedUtc ?? date,
-            SubmitTimeUtc = sentUtc ?? date,
-            CreationTimeUtc = receivedUtc ?? date,
-            LastModificationTimeUtc = receivedUtc ?? date,
+            DeliveryTimeUtc = receivedUtc ?? delivered,
+            SubmitTimeUtc = sentUtc ?? sent,
+            CreationTimeUtc = receivedUtc ?? delivered,
+            LastModificationTimeUtc = receivedUtc ?? delivered,
             Flags = flags ?? PropertyTags.MsgFlagRead,
             Importance = MapImportance(mime),
             Sensitivity = MapSensitivity(mime.Headers["Sensitivity"]),
@@ -339,7 +358,7 @@ public static class EmlMapper
         if (mime.References.Count > 0)
             msg.References = string.Join(" ", mime.References.Select(id => "<" + id + ">"));
         msg.TransportHeaders = HeaderText(mime);
-        MapConversation(msg, mime, date);
+        MapConversation(msg, mime, sent);
         MapMeeting(msg, mime);
 
         foreach (var mailbox in mime.ReplyTo.Mailboxes)
@@ -571,12 +590,39 @@ public static class EmlMapper
         return ms.ToArray();
     }
 
-    private static long DecodedLength(MimePart part)
+    // The length of a part as it stands in the message, or -1 when that is not known without reading it.
+    private static long StoredLength(MimePart part) =>
+        part.Content == null ? 0 : part.Content.Stream is { CanSeek: true } stream ? stream.Length : -1;
+
+    // Content in 7bit, 8bit or binary is decoded as it stands; anything else has to be decoded to be measured.
+    private static long DecodedLength(MimePart part, long stored)
     {
         if (part.Content == null) return 0;
+        if (stored >= 0 && part.Content.Encoding is ContentEncoding.SevenBit or ContentEncoding.EightBit or ContentEncoding.Binary)
+            return stored;
         using var counter = new CountingStream();
         part.Content.DecodeTo(counter);
         return counter.Length;
+    }
+
+    // The times of a message: its Date header. Without one the Received headers tell, which each hop puts on
+    // top: the first says when it was delivered, the last when it left its sender. Then the time of its file,
+    // and only then the time it is read.
+    private static (DateTime Delivered, DateTime Sent) TimesOf(MimeMessage mime, DateTime? fileTime)
+    {
+        if (mime.Date != default) return (mime.Date.UtcDateTime, mime.Date.UtcDateTime);
+        DateTime? first = null, last = null;
+        foreach (var header in mime.Headers)
+        {
+            if (header.Id != HeaderId.Received) continue;
+            int semicolon = header.Value.LastIndexOf(';');
+            if (semicolon < 0 || !MimeKit.Utils.DateUtils.TryParse(header.Value.Substring(semicolon + 1).Trim(), out DateTimeOffset date)) continue;
+            first ??= date.UtcDateTime;
+            last = date.UtcDateTime;
+        }
+        if (first.HasValue) return (first.Value, last!.Value);
+        DateTime fallback = fileTime ?? DateTime.UtcNow;
+        return (fallback, fallback);
     }
 
     // Returns the decoded content of the attachment that lies between two positions of the file; the returned

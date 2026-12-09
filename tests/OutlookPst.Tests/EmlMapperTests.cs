@@ -477,6 +477,34 @@ public sealed class EmlMapperTests
     }
 
     [Fact]
+    public void A_mail_without_a_date_takes_its_times_from_its_hops_and_then_from_its_file()
+    {
+        // each hop puts its Received on top: the first is the delivery, the last the first hop after the sender
+        var hops = EmlMapper.ToMessageItem(Mime("""
+            From: a@example.com
+            Subject: old
+            Received: from mx.example.com by mail.example.org; Tue, 03 Feb 2015 10:05:00 +0000
+            Received: from client by mx.example.com; Tue, 03 Feb 2015 10:00:00 +0100
+
+            body
+            """));
+        Assert.Equal(new DateTime(2015, 2, 3, 10, 5, 0, DateTimeKind.Utc), hops.DeliveryTimeUtc);
+        Assert.Equal(new DateTime(2015, 2, 3, 9, 0, 0, DateTimeKind.Utc), hops.SubmitTimeUtc);
+
+        using var dir = new Support.TempDirectory();
+        string file = dir.File("undated.eml");
+        File.WriteAllBytes(file, Mime("From: a@example.com\nSubject: undated\n\nbody\n"));
+        var written = new DateTime(2019, 5, 6, 7, 8, 9, DateTimeKind.Utc);
+        File.SetLastWriteTimeUtc(file, written);
+
+        var streamed = EmlMapper.ToMessageItemFromFile(file, null, null, null, EmlMapper.DefaultStreamThreshold);
+        Assert.Equal((written, written), (streamed.DeliveryTimeUtc, streamed.SubmitTimeUtc));
+        MessageItem? added = null;
+        Pst.Write(dir.File("undated.pst"), top => added = top.AddFolder("Inbox").AddEmlFile(file));
+        Assert.Equal(written, added?.DeliveryTimeUtc);
+    }
+
+    [Fact]
     public void Text_after_the_body_is_kept_as_a_file()
     {
         // A mailing list adds its footer as a second text; a phone puts text before and after a photo.
