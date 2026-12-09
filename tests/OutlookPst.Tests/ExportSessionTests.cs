@@ -151,9 +151,9 @@ public sealed class ExportSessionTests : IDisposable
             {
             }
 
-            // Not an ObjectDisposedException from a file that was closed twice.
-            var failure = Assert.Throws<InvalidOperationException>(() => session.Complete());
-            Assert.True(failure.InnerException is IOException or UnauthorizedAccessException, failure.InnerException?.ToString());
+            // What stopped the export, as it was thrown; not an ObjectDisposedException from a file that was closed twice.
+            var failure = Record.Exception(() => session.Complete());
+            Assert.True(failure is IOException or UnauthorizedAccessException, failure?.ToString());
         }
         finally
         {
@@ -497,6 +497,105 @@ public sealed class ExportSessionTests : IDisposable
             Closed = true;
             base.Dispose(disposing);
         }
+    }
+
+    [Fact]
+    public async Task What_stops_an_export_is_thrown_as_it_was_by_the_calls_that_wait_and_as_the_cause_by_the_calls_that_add()
+    {
+        var path = _dir.File("stopped.pst");
+        var (session, unreadable) = Stopped(path);
+        try
+        {
+            Assert.Same(unreadable, Assert.Throws<IOException>(() => session.Checkpoint()));
+            Assert.Same(unreadable, await Assert.ThrowsAsync<IOException>(() => session.CheckpointAsync(TestContext.Current.CancellationToken)));
+            Assert.Same(unreadable, Assert.Throws<InvalidOperationException>(() => session.EnsureFolder("Other")).InnerException);
+            Assert.Same(unreadable, (await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                session.AddMessageAsync("Inbox", StoreWriterTests.Mail("Late", read: true), cancellationToken: TestContext.Current.CancellationToken))).InnerException);
+            Assert.Same(unreadable, Assert.Throws<IOException>(() => session.Complete()));
+        }
+        finally
+        {
+            session.Dispose();
+        }
+        Assert.False(File.Exists(path));
+
+        var asyncPath = _dir.File("stopped-async.pst");
+        (session, unreadable) = Stopped(asyncPath);
+        await using (session)
+            Assert.Same(unreadable, await Assert.ThrowsAsync<IOException>(() => session.CompleteAsync(TestContext.Current.CancellationToken)));
+        Assert.False(File.Exists(asyncPath));
+    }
+
+    // A split export stopped by an item it cannot write, once adding says so.
+    private static (PstExportSession Session, IOException Cause) Stopped(string path)
+    {
+        var cause = new IOException("The source of the attachment cannot be read.");
+        var session = Pst.CreateSplit(path, maxBytesPerFile: 10_000_000);
+        session.StopOnItemError = true;
+        var mail = StoreWriterTests.Mail("Unreadable", read: true);
+        mail.Attachments.Add(AttachmentItem.FromStream("file.bin", () => throw cause, 10));
+        session.AddMessage("Inbox", mail, "IPF.Note");
+
+        // The writer runs behind the queue: adding goes on until it has stopped.
+        InvalidOperationException? refused = null;
+        Assert.True(SpinWait.SpinUntil(() =>
+        {
+            try { session.AddMessage("Inbox", StoreWriterTests.Mail("Probe", read: true), "IPF.Note"); }
+            catch (InvalidOperationException ex) { refused = ex; }
+            return refused != null;
+        }, TimeSpan.FromSeconds(30)));
+        Assert.Same(cause, refused!.InnerException);
+        return (session, cause);
+    }
+
+    [Fact]
+    public async Task A_part_that_cannot_be_compressed_fails_Complete_and_CompleteAsync_alike()
+    {
+        foreach (bool async in new[] { false, true })
+        {
+            var path = _dir.File($"zipped-{async}.pst");
+            Directory.CreateDirectory(path + ".zip.tmp"); // in the way of the archive
+            var session = Pst.CreateSplit(path, maxBytesPerFile: 1_000_000, compress: true);
+            session.AddMessage("Inbox", StoreWriterTests.Mail("One", read: true), "IPF.Note");
+            Exception? failure = async
+                ? await Record.ExceptionAsync(() => session.CompleteAsync(TestContext.Current.CancellationToken))
+                : Record.Exception(() => session.Complete());
+            session.Dispose();
+
+            // The first failure, not an AggregateException around it; the part is still there, not compressed.
+            Assert.True(failure is IOException or UnauthorizedAccessException, failure?.ToString());
+            Assert.True(File.Exists(path));
+        }
+    }
+
+    [Fact]
+    public async Task Completing_asynchronously_can_be_cancelled_while_the_queue_is_written_and_then_gives_the_export_up()
+    {
+        var path = _dir.File("cancelled.pst");
+        using var started = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        int opened = 0;
+        var session = PstExportSession.Create(path);
+        var first = StoreWriterTests.Mail("Slow", read: true);
+        first.Attachments.Add(AttachmentItem.FromStream("slow.bin", () => { started.Set(); release.Wait(); return new MemoryStream(new byte[10]); }, 10));
+        session.AddMessage("Inbox", first, "IPF.Note");
+        Assert.True(started.Wait(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+        for (int i = 0; i < 20; i++)
+        {
+            var queued = StoreWriterTests.Mail("Queued " + i, read: true);
+            queued.Attachments.Add(AttachmentItem.FromStream("file.bin", () => { Interlocked.Increment(ref opened); return new MemoryStream(new byte[10]); }, 10));
+            session.AddMessage("Inbox", queued, "IPF.Note");
+        }
+
+        using var cancel = new CancellationTokenSource();
+        var completing = session.CompleteAsync(cancel.Token);
+        cancel.Cancel();
+        release.Set();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => completing);
+
+        Assert.Equal(0, Volatile.Read(ref opened));
+        Assert.False(File.Exists(path));
+        await session.DisposeAsync();
     }
 
     [Fact]

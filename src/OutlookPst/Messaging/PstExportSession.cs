@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Win32.SafeHandles;
@@ -68,8 +69,19 @@ public sealed class PstExportResult
 /// producers still in flight — pick one style per session.</para>
 ///
 /// <para><b>Items.</b> Each item is addressed by a <c>folderPath</c> using '/' or '\' separators
-/// (e.g. <c>"Inbox"</c>, <c>"Projects/2026"</c>); intermediate folders are created automatically. A
-/// folder's container class is inferred from the first item type added to it.</para>
+/// (e.g. <c>"Inbox"</c>, <c>"Projects/2026"</c>), or by a path <see cref="FolderPath"/> builds: from exact names,
+/// from the folder that has a role, or from a folder of the file by its node ID. Intermediate folders are created
+/// automatically. A new folder takes the container class of the first item type added to it.</para>
+///
+/// <para><b>Errors.</b> An item the writer cannot write is left out and listed in <see cref="Failures"/>, unless
+/// <see cref="StopOnItemError"/> is set. What stops the export (a full disk, a damaged source, an item with
+/// <see cref="StopOnItemError"/>) is thrown by the calls that wait for the export's work, <see cref="Complete"/>,
+/// <see cref="CompleteAsync"/>, <see cref="Checkpoint"/> and <see cref="CheckpointAsync"/>, as it was thrown, the
+/// same exception from each, as awaiting a task that failed does. The calls that only hand work over, <c>Add*</c>,
+/// <see cref="EnsureFolder"/> and <see cref="SetSpecialFolder"/>, throw an <see cref="InvalidOperationException"/>
+/// once the export has stopped (the <c>*Async</c> ones fail their task with it), with what stopped it as its
+/// <see cref="Exception.InnerException"/>; they throw one as well after <see cref="Complete"/>. A wrong argument
+/// throws at once, in the calling thread, also from the <c>*Async</c> methods.</para>
 ///
 /// <para><b>Splitting.</b> Use <see cref="CreateSplit"/> with a byte threshold to roll over to a new
 /// PST file once the current one reaches that size; each part is a standalone PST that recreates the
@@ -706,10 +718,17 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
         return new TaskCompletionSource<PstPart?>(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
+    // A call that hands work over, once the export has stopped: what stopped it is the inner exception.
     private void ThrowIfFaulted()
     {
         var fault = _fault;
-        if (fault != null) throw new InvalidOperationException("Export failed; see inner exception.", fault);
+        if (fault != null) throw new InvalidOperationException("The export has stopped: " + fault.Message, fault);
+    }
+
+    // A call that waits for the work of the export, once the export has stopped: what stopped it, as it was thrown.
+    private void RethrowFault()
+    {
+        if (_fault is { } fault) ExceptionDispatchInfo.Capture(fault).Throw();
     }
 
     // Blocks while the queue is full (the backpressure). The queue refuses items once the session is completed or
@@ -717,8 +736,8 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
     private void Enqueue(WorkItem work)
     {
         CheckFolder(work.FolderPath);
-        ThrowIfFaulted();
-        if (!_queue.TryAdd(work)) ThrowRefused();
+        ThrowIfStopped(work);
+        if (!_queue.TryAdd(work)) ThrowRefused(work);
     }
 
     // Not async itself, so that a folder path that names no folder throws here and not in the task.
@@ -742,15 +761,22 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
 
     private async Task EnqueueCoreAsync(WorkItem work, CancellationToken cancellationToken)
     {
-        ThrowIfFaulted();
-        if (!await _queue.TryAddAsync(work, cancellationToken).ConfigureAwait(false)) ThrowRefused();
-        ThrowIfFaulted();
+        ThrowIfStopped(work);
+        if (!await _queue.TryAddAsync(work, cancellationToken).ConfigureAwait(false)) ThrowRefused(work);
+        ThrowIfStopped(work);
     }
 
-    private void ThrowRefused()
+    private void ThrowRefused(WorkItem work)
     {
-        ThrowIfFaulted();
+        ThrowIfStopped(work);
         throw new InvalidOperationException("Cannot add items after Complete().");
+    }
+
+    // A checkpoint waits for the work of the export, an item only hands work over: see "Errors" above.
+    private void ThrowIfStopped(WorkItem work)
+    {
+        if (work.Checkpoint != null) RethrowFault();
+        ThrowIfFaulted();
     }
 
     private void ConsumeLoop()
@@ -836,10 +862,9 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
         catch (Exception ex)
         {
             _fault = ex;
-            // Don't leave a queued checkpoint's awaiter hanging on the fault, nor a producer waiting for space.
-            foreach (var pending in _queue.CloseAndDrain())
-                pending.Checkpoint?.TrySetException(
-                    new InvalidOperationException("Export failed; see inner exception.", ex));
+            // Don't leave a queued checkpoint's awaiter hanging on the fault, nor a producer waiting for space. A
+            // checkpoint waits for the export's work, so it fails with what stopped the export.
+            DropQueued(ex);
         }
         finally
         {
@@ -950,7 +975,7 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
     {
         try
         {
-            ThrowIfFaulted();
+            RethrowFault();
             if (LastPartIsEmpty)
             {
                 // Started after a checkpoint or a resume, and nothing came for it: a PST with nothing but the
@@ -1043,7 +1068,8 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
         _queue.Close();
         _consumerDone.Task.GetAwaiter().GetResult();   // drain (the consumer captures faults; it never throws here)
         FinalizeLastPart();
-        if (_compressionTasks.Count > 0) Task.WaitAll(_compressionTasks.ToArray());
+        // The first failure, as CompleteAsync awaits it, not an AggregateException.
+        if (_compressionTasks.Count > 0) Task.WhenAll(_compressionTasks).GetAwaiter().GetResult();
         DeleteManifest();
         return new PstExportResult(_parts, Failures);
     }
@@ -1053,17 +1079,33 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
     /// off the calling context. The final B-tree pack/write is a single non-interruptible operation, so
     /// <paramref name="cancellationToken"/> only takes effect before finalization begins. Call once.
     /// </summary>
+    /// <remarks>
+    /// Cancelled while the items still queued are written, the export is given up as by <see cref="DisposeAsync"/>:
+    /// the writer finishes the item it is at, the rest is not written, and the file of the part being written is
+    /// removed; then this throws an <see cref="OperationCanceledException"/>.
+    /// </remarks>
     public async Task<PstExportResult> CompleteAsync(CancellationToken cancellationToken = default)
     {
         if (Interlocked.Exchange(ref _completed, 1) == 1)
             throw new InvalidOperationException("Complete() has already been called.");
 
         _queue.Close();
-        await _consumerDone.Task.ConfigureAwait(false);   // drain
+        try
+        {
+            await _consumerDone.Task.WaitAsync(cancellationToken).ConfigureAwait(false);   // drain
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            DropQueued(new OperationCanceledException("The export was cancelled before the checkpoint was reached.", cancellationToken));
+            await _consumerDone.Task.ConfigureAwait(false); // the consumer captures faults; it never throws here
+            Release();
+            throw;
+        }
+
         if (_fault != null || cancellationToken.IsCancellationRequested)
         {
             Release();
-            ThrowIfFaulted();
+            RethrowFault();
             cancellationToken.ThrowIfCancellationRequested();
         }
 
@@ -1102,10 +1144,15 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
     private bool GiveUp()
     {
         if (Interlocked.CompareExchange(ref _completed, 1, 0) != 0) return false;
-        foreach (var pending in _queue.CloseAndDrain())
-            pending.Checkpoint?.TrySetException(
-                new ObjectDisposedException(nameof(PstExportSession), "The session was disposed before the checkpoint was reached."));
+        DropQueued(new ObjectDisposedException(nameof(PstExportSession), "The session was disposed before the checkpoint was reached."));
         return true;
+    }
+
+    // What is still queued is not written; a checkpoint among it fails with `reason`.
+    private void DropQueued(Exception reason)
+    {
+        foreach (var pending in _queue.CloseAndDrain())
+            pending.Checkpoint?.TrySetException(reason);
     }
 
     // The manifest of a resumable export (see Resume): a first line that says what the file is, then a line per

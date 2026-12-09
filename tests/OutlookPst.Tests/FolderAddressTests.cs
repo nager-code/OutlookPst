@@ -172,8 +172,7 @@ public sealed class FolderAddressTests : IDisposable
         {
             session.StopOnItemError = true;
             session.AddMessage("Inbox", Mail("Lost", read: true));
-            var stop = Assert.Throws<InvalidOperationException>(() => session.Complete());
-            Assert.Equal("folderPath", Assert.IsType<ArgumentException>(stop.InnerException).ParamName);
+            Assert.Equal("folderPath", Assert.Throws<ArgumentException>(() => session.Complete()).ParamName);
         }
         Assert.Equal(before, File.ReadAllBytes(path));
     }
