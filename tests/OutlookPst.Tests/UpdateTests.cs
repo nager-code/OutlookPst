@@ -544,6 +544,60 @@ public sealed class UpdateTests : IDisposable
         Assert.Equal(shrunkLength, new FileInfo(again).Length);
     }
 
+    [Fact]
+    public void Pages_whose_entries_are_wider_than_their_structure_are_changed_like_any_other()
+    {
+        // MS-PST lets cbEnt be larger than the entry it holds; the reader steps by it, and so does a change.
+        var path = _dir.File("wide.pst");
+        File.Copy(Mixed(), path);
+        byte[] file = File.ReadAllBytes(path);
+        int leaves, intermediates;
+        using (var pst = PstFile.Open(path))
+            (leaves, intermediates) = WidenEntries(file, pst);
+        File.WriteAllBytes(path, file);
+        Assert.True(leaves > 0 && intermediates > 0, $"{leaves} leaves and {intermediates} intermediate pages widened");
+        using (var pst = PstFile.Open(path))
+            Assert.Equal(["Invoice März", "Newsletter"], Folder(pst, "Inbox").EnumerateMessages().Select(m => m.Subject).Order());
+
+        using (var session = PstExportSession.Update(path))
+        {
+            for (int i = 0; i < 40; i++) session.AddMessage("Inbox", StoreWriterTests.Mail($"Wide {i:D2}", read: true));
+            Assert.Empty(session.Complete().Failures);
+        }
+
+        using (var pst = PstFile.Open(path))
+        {
+            Assert.Empty(StoreConsistency.Problems(pst));
+            Assert.Empty(NdbConsistency.Problems(pst));
+            Assert.Equal(42, Folder(pst, "Inbox").EnumerateMessages().Count());
+        }
+    }
+
+    // Gives every B-tree page whose entries still fit wider entries: 8 bytes of padding after each.
+    private static (int Leaves, int Intermediates) WidenEntries(byte[] file, PstFile pst)
+    {
+        int leaves = 0, intermediates = 0;
+        foreach (var type in new[] { PageType.Nbt, PageType.Bbt })
+        {
+            var root = type == PageType.Nbt ? pst.Header.BrefNbt : pst.Header.BrefBbt;
+            foreach (int page in pst.Nodes.EnumeratePages(root, type).Select(p => (int)p.Ib).ToList())
+            {
+                int count = file[page + 488], size = file[page + 490], level = file[page + 491];
+                int wider = size + 8;
+                if (count * wider > 488) continue;
+                var entries = file.AsSpan(page, count * size).ToArray();
+                file.AsSpan(page, 488).Clear();
+                for (int i = 0; i < count; i++) entries.AsSpan(i * size, size).CopyTo(file.AsSpan(page + i * wider));
+                file[page + 489] = (byte)(488 / wider);
+                file[page + 490] = (byte)wider;
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(file.AsSpan(page + 500), Crc.Compute(file.AsSpan(page, 496)));
+                if (level == 0) leaves++;
+                else intermediates++;
+            }
+        }
+        return (leaves, intermediates);
+    }
+
     // ----- a folder with many messages -----
 
     [Fact]

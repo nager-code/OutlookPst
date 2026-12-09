@@ -73,9 +73,9 @@ internal sealed class BTreeUpdater
     private (List<(ulong Key, Bref Bref)> Pages, int Level) Rewrite(Bref bref, int expectedLevel,
         IReadOnlyList<(ulong Key, byte[]? Entry)> changes, int from, int to)
     {
+        // The reader makes sure the entries are at least as wide as their structure. MS-PST lets them be wider; what
+        // follows the structure is padding, and the pages written here have entries of the structure's size.
         var (page, count, entrySize, level) = _reader.ReadTreePage(bref, _type, expectedLevel);
-        if (entrySize != (level == 0 ? _leafSize : IntermediateSize))
-            throw new NotSupportedException($"A {_type} page with entries of {entrySize} bytes cannot be changed; only Unicode files can.");
         _releasePage((long)bref.Ib);
 
         if (level == 0)
@@ -96,7 +96,7 @@ internal sealed class BTreeUpdater
                     c++;
                     continue;
                 }
-                entries.Add((key, page.AsSpan(i * entrySize, entrySize).ToArray()));
+                entries.Add((key, page.AsSpan(i * entrySize, _leafSize).ToArray()));
             }
             for (; c < to; c++)
                 if (changes[c].Entry is { } added) entries.Add((changes[c].Key, added));
