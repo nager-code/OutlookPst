@@ -39,6 +39,10 @@ internal sealed class PstInspector
     private readonly List<BlockEntry> _blocks = new List<BlockEntry>();
     private readonly long _fileLength;
     private int[] _references = Array.Empty<int>();
+
+    // Which lists of subnodes each list of subnodes leads to: the lists of the subnodes it lists (SLBLOCK), or the
+    // lists it is made of (SIBLOCK).
+    private readonly Dictionary<ulong, List<ulong>> _subnodeLists = new Dictionary<ulong, List<ulong>>();
     private byte[]? _used;      // one bit per 64-byte unit from FirstRegion on, in the order of the allocation maps
     private long _spaceEnd;     // where the space the maps cover ends
     private ulong _highestPageId;
@@ -604,6 +608,8 @@ internal sealed class PstInspector
             Refer(node.SubnodeBid.Value, node.Nid, 0);
         }
 
+        FindSubnodeLoops();
+
         for (int i = 0; i < _blocks.Count; i++)
         {
             var entry = _blocks[i];
@@ -721,8 +727,58 @@ internal sealed class PstInspector
             }
             else
             {
-                Refer(_layout.ReadId(entry.Slice(w)), null, from);
-                if (data[1] == 0) Refer(_layout.ReadId(entry.Slice(2 * w)), null, from);
+                ulong id = _layout.ReadId(entry.Slice(w));
+                Refer(id, null, from);
+                if (data[1] == 0)
+                {
+                    id = _layout.ReadId(entry.Slice(2 * w));
+                    Refer(id, null, from);
+                }
+
+                if ((id & Bid.InternalMask) != 0) LeadsTo(from, id & ~Bid.ReservedMask);
+            }
+        }
+    }
+
+    private void LeadsTo(ulong list, ulong next)
+    {
+        if (!_subnodeLists.TryGetValue(list, out var lists)) _subnodeLists[list] = lists = new List<ulong>();
+        lists.Add(next);
+    }
+
+    // A list of subnodes that leads back to itself holds a message attached, through its attachments, to itself: a
+    // reader that follows the attachments never comes to an end. Each such loop is found once, where it closes.
+    private void FindSubnodeLoops()
+    {
+        var state = new Dictionary<ulong, bool>(); // false: on the path being followed; true: done
+        var path = new Stack<(ulong List, int Next)>();
+        foreach (ulong root in _subnodeLists.Keys)
+        {
+            if (state.ContainsKey(root)) continue;
+            state[root] = false;
+            path.Push((root, 0));
+            while (path.Count > 0)
+            {
+                var (list, next) = path.Pop();
+                var lists = _subnodeLists.GetValueOrDefault(list);
+                if (lists is null || next >= lists.Count)
+                {
+                    state[list] = true;
+                    continue;
+                }
+
+                path.Push((list, next + 1));
+                ulong to = lists[next];
+                if (!state.TryGetValue(to, out bool done))
+                {
+                    state[to] = false;
+                    path.Push((to, 0));
+                }
+                else if (!done)
+                {
+                    Add("subnode-loop", PstFindingSeverity.Error, PstFindingArea.Structure,
+                        $"The list of subnodes in block 0x{list:X} leads back to block 0x{to:X}, which leads to it: a message is attached to itself.");
+                }
             }
         }
     }
@@ -1150,6 +1206,7 @@ internal sealed class PstInspector
             ["block-signature"] = "The signature is computed from where the block lies and what its ID is. A block copied from another place or another file does not fit.",
             ["block-checksum"] = "The content of the block was changed without its checksum, or was damaged: a failing disk, a broken transfer, or a change with a hex editor. Outlook's own writes always keep the checksum. What the block holds (part of a message, an attachment, a table) cannot be trusted.",
             ["block-list"] = "A block that lists other blocks is damaged: the data of a node cannot be put together.",
+            ["subnode-loop"] = "The subnodes of a message lead back to a message they belong to, so the message is attached to itself, at no end of depth. Outlook does not write this; damage or a file put together by hand does. Readers that follow attachments without a limit never finish; this library stops after 64 levels.",
             ["block-missing"] = "Something refers to a block the file does not have: the data it stands for is lost, or the block was taken out of the block B-tree.",
             ["block-unreferenced"] = "A block that belongs to nothing. Outlook frees a block some time after the last reference to it goes, so files it wrote have a few; more are left by a crash or by software that deletes without freeing. Such a block can hold what was deleted, or data that was put there and that no reader shows.",
             ["block-reference-count"] = "The count kept with the block and the references to it disagree. With too low a count Outlook can free a block that is still in use; a sign of a file not closed in order or written by other software.",

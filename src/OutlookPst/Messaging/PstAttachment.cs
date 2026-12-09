@@ -109,11 +109,18 @@ public sealed class PstAttachment
 
     /// <summary>Reads the attached message.</summary>
     /// <exception cref="InvalidOperationException">The attachment is not a message (<see cref="IsMessage"/>).</exception>
-    /// <exception cref="PstFormatException">The attached message is damaged.</exception>
+    /// <exception cref="PstFormatException">
+    /// The attached message is damaged, or it would be attached more than 64 levels deep: only a damaged file nests
+    /// that deep, one whose attachments lead back to a message they belong to, so that a reader following them would
+    /// never come to an end.
+    /// </exception>
     public PstMessage OpenMessage()
     {
         if (!IsMessage) throw new InvalidOperationException("The attachment is not a message.");
-        return new PstMessage(_message.Store, Find(PropertyTags.AttachDataObject)!.GetObjectNode());
+        if (_message.Depth >= PstMessage.MaxAttachedDepth)
+            throw new PstFormatException(
+                $"The file is damaged: message {_message.Nid} is attached {PstMessage.MaxAttachedDepth} levels deep, so its attachments lead back to a message they belong to.");
+        return new PstMessage(_message.Store, Find(PropertyTags.AttachDataObject)!.GetObjectNode(), _message.Depth + 1);
     }
 
     /// <inheritdoc/>

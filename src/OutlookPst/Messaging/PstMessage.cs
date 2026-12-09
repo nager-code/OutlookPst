@@ -36,10 +36,18 @@ public sealed class PstMessage
     private IReadOnlyList<PstAttachment>? _attachments;
     private byte[]? _rtf;
 
-    internal PstMessage(PstStore store, Node node)
+    /// <summary>
+    /// How deep messages may be attached to messages. Mail nests a forward or two; deeper than this only a damaged or
+    /// made-up file goes, one whose attachments lead back to a message they belong to, which a reader that follows
+    /// them would follow for ever.
+    /// </summary>
+    internal const int MaxAttachedDepth = 64;
+
+    internal PstMessage(PstStore store, Node node, int depth = 0)
     {
         Store = store;
         Node = node;
+        Depth = depth;
         Properties = PropertyContext.Read(node);
         Encoding = (ValueReader.Int32(Find(MessageCodepageId)) is { } codePage ? CodePages.Find(codePage) : null) ?? store.AnsiEncoding;
     }
@@ -52,6 +60,9 @@ public sealed class PstMessage
 
     /// <summary>Whether the message is attached to another message rather than in a folder.</summary>
     public bool IsAttached => Node.IsSubnode;
+
+    // How many messages this one is attached below: 0 for a message in a folder.
+    internal int Depth { get; }
 
     /// <summary>The properties of the message, for those the members of this class do not give.</summary>
     public PropertyContext Properties { get; }
