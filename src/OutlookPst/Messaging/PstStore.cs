@@ -19,11 +19,6 @@ namespace OutlookPst.Messaging;
 /// </remarks>
 public sealed class PstStore
 {
-    /// <summary>The receive folder table (MS-PST 2.4.3.3): which folder messages of a class are delivered to.</summary>
-    private static readonly Nid ReceiveFolderTable = new Nid(0x62B);
-
-    private const ushort ReceiveFolderNid = 0x6605;
-
     private PstFolder? _root;
     private Dictionary<uint, SpecialFolder>? _specialFolders;
 
@@ -156,13 +151,13 @@ public sealed class PstStore
     /// </summary>
     private PstFolder? FindInbox()
     {
-        if (!File.Nodes.TryGetNode(ReceiveFolderTable, out var node)) return null;
+        if (!File.Nodes.TryGetNode(Nid.ReceiveFolderTable, out var node)) return null;
         var table = TableContext.Read(node);
         PstFolder? best = null;
         foreach (var row in table.Rows)
         {
             if (!row.TryGetValue(PropertyTags.MessageClass, out var classValue)
-                || !row.TryGetValue(ReceiveFolderNid, out var folderValue)
+                || !row.TryGetValue(PropertyTags.ReceiveFolderNid, out var folderValue)
                 || ValueReader.Int32(folderValue) is not { } folderNid)
                 continue;
             var messageClass = ValueReader.String(classValue, AnsiEncoding);

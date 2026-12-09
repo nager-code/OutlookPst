@@ -206,12 +206,6 @@ internal sealed class CopiedFolder
 
 internal sealed partial class StoreWriter
 {
-    private static readonly Nid ReceiveFolderTableNid = new Nid(0x62B);
-    private static readonly Nid SearchActivityListNid = new Nid(0x201);
-    private static readonly Nid SearchDomainNid = new Nid(0x261);
-    private static readonly Nid SearchRootNid = new Nid(0x2223);
-    private const ushort ReceiveFolderColumn = 0x6605;
-    private const ushort ReceiveClassColumn = 0x001A;
     private const int ProgressNodes = 256;
 
     // The roles the root folder and the Inbox name (MS-OXOSFLD 2.2.3), and those the store itself names.
@@ -435,7 +429,7 @@ internal sealed partial class StoreWriter
             if (dropped.Contains(entry.Nid.Value))
                 continue;
             if (entry.Nid == Nid.MessageStore || entry.Nid == Nid.NameToIdMap
-                || entry.Nid == ReceiveFolderTableNid || entry.Nid == SearchActivityListNid || entry.Nid == SearchDomainNid)
+                || entry.Nid == Nid.ReceiveFolderTable || entry.Nid == Nid.SearchActivityList || entry.Nid == Nid.SearchDomain)
             {
                 _copyStoreNodes[entry.Nid.Value] = entry;
                 continue;
@@ -719,15 +713,15 @@ internal sealed partial class StoreWriter
         FolderState root, FolderState top, Dictionary<SpecialFolder, FolderState> roles)
     {
         var needed = new List<FolderState> { root, top };
-        if (folders.TryGetValue(SearchRootNid.Value, out var searchRoot)) needed.Add(searchRoot);
+        if (folders.TryGetValue(Nid.SearchRoot.Value, out var searchRoot)) needed.Add(searchRoot);
         if (store.Properties.TryGetValue(PropertyTags.FinderEntryId, out var finder)
             && ValueReader.Binary(finder) is { } finderId && store.TryGetNid(finderId, out var finderNid)
             && folders.TryGetValue(finderNid.Value, out var finderFolder))
             needed.Add(finderFolder);
         needed.AddRange(roles.Values);
-        if (source.Nodes.TryGetNode(ReceiveFolderTableNid, out var receive))
+        if (source.Nodes.TryGetNode(Nid.ReceiveFolderTable, out var receive))
             foreach (var row in TableContext.Read(receive).Rows)
-                if (row.TryGetValue(ReceiveFolderColumn, out var target) && ValueReader.Int32(target) is { } nid
+                if (row.TryGetValue(PropertyTags.ReceiveFolderNid, out var target) && ValueReader.Int32(target) is { } nid
                     && folders.TryGetValue((uint)nid, out var folder))
                     needed.Add(folder);
 
@@ -954,18 +948,18 @@ internal sealed partial class StoreWriter
             else _copier.CopyNode(storeNode);
         }
 
-        bool hasReceiveTable = _copyStoreNodes.TryGetValue(ReceiveFolderTableNid.Value, out var receive);
+        bool hasReceiveTable = _copyStoreNodes.TryGetValue(Nid.ReceiveFolderTable.Value, out var receive);
         if (inboxChanged) WriteReceiveFolderTable(hasReceiveTable ? receive : null, oldInbox, inbox);
         else if (hasReceiveTable) _copier.CopyNode(receive);
 
         // The search activity list names search folders, the search domain the folders searched (by their index).
         var leftOutIndexes = new HashSet<uint>(_leftOutFolders.Select(nid => new Nid(nid).Index));
-        if (_copyStoreNodes.TryGetValue(SearchActivityListNid.Value, out var searchList))
+        if (_copyStoreNodes.TryGetValue(Nid.SearchActivityList.Value, out var searchList))
         {
             if (_leftOutFolders.Count > 0) WriteFolderList(searchList, nid => _leftOutFolders.Contains(nid));
             else _copier.CopyNode(searchList);
         }
-        if (_copyStoreNodes.TryGetValue(SearchDomainNid.Value, out var searchDomain))
+        if (_copyStoreNodes.TryGetValue(Nid.SearchDomain.Value, out var searchDomain))
         {
             if (_leftOutFolders.Count > 0) WriteFolderList(searchDomain, nid => leftOutIndexes.Contains(new Nid(nid).Index));
             else _copier.CopyNode(searchDomain);
@@ -1319,9 +1313,9 @@ internal sealed partial class StoreWriter
         var tc = new TableContextBuilder();
         TableContext? table = node is { } n ? TableContext.Read(_copy!.Nodes.OpenNode(n)) : null;
         if (table != null) AddColumnsOf(tc, table);
-        AddColumns(tc, new[] { (ReceiveClassColumn, PropertyType.String), (ReceiveFolderColumn, PropertyType.Integer32) });
+        AddColumns(tc, new[] { (PropertyTags.MessageClass, PropertyType.String), (PropertyTags.ReceiveFolderNid, PropertyType.Integer32) });
 
-        uint targetTag = Col(ReceiveFolderColumn, PropertyType.Integer32);
+        uint targetTag = Col(PropertyTags.ReceiveFolderNid, PropertyType.Integer32);
         var rowIds = new HashSet<uint>();
         bool deliversIpm = false;
         if (table != null)
@@ -1329,7 +1323,7 @@ internal sealed partial class StoreWriter
             foreach (var row in table.Rows)
             {
                 var cells = CellsOf(row);
-                string? messageClass = row.TryGetValue(ReceiveClassColumn, out var value) ? ValueReader.String(value, null) : null;
+                string? messageClass = row.TryGetValue(PropertyTags.MessageClass, out var value) ? ValueReader.String(value, null) : null;
                 bool ipm = string.Equals(messageClass, "IPM", StringComparison.OrdinalIgnoreCase);
                 bool toOld = cells.TryGetValue(targetTag, out var target) && target.Length >= 4
                     && oldInbox != null && BitConverter.ToUInt32(target, 0) == oldInbox.Nid.Value;
@@ -1347,7 +1341,7 @@ internal sealed partial class StoreWriter
         {
             tc.AddRow(_topState.Nid.Value, new Dictionary<uint, byte[]>
             {
-                [Col(ReceiveClassColumn, PropertyType.String)] = Utf16(string.Empty),
+                [Col(PropertyTags.MessageClass, PropertyType.String)] = Utf16(string.Empty),
                 [targetTag] = BitConverter.GetBytes(_topState.Nid.Value),
             });
             rowIds.Add(_topState.Nid.Value);
@@ -1358,13 +1352,13 @@ internal sealed partial class StoreWriter
             while (!rowIds.Add(rowId)) rowId++;
             tc.AddRow(rowId, new Dictionary<uint, byte[]>
             {
-                [Col(ReceiveClassColumn, PropertyType.String)] = Utf16("IPM"),
+                [Col(PropertyTags.MessageClass, PropertyType.String)] = Utf16("IPM"),
                 [targetTag] = BitConverter.GetBytes(inbox.Nid.Value),
             });
         }
 
         var (bid, sub) = Stage(tc.Build());
-        _ndb.AddNode(ReceiveFolderTableNid, bid, sub, node?.ParentNid ?? NoNid);
+        _ndb.AddNode(Nid.ReceiveFolderTable, bid, sub, node?.ParentNid ?? NoNid);
     }
 
     // A node that lists folders by their NIDs, without the folders that were left out.

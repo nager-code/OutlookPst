@@ -26,7 +26,7 @@ public sealed class NdbReader
 {
     // The deepest a node or block B-tree may be. Real files have three or four levels; the limit keeps a damaged
     // root from sending a look-up down a long chain of pages.
-    private const int MaxTreeDepth = 32;
+    internal const int MaxTreeDepth = 32;
     private const int PageCacheCapacity = 512;
     private const byte DataListType = 0x01;
     private const byte SubnodeListType = 0x02;

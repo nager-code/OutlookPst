@@ -11,8 +11,6 @@ namespace OutlookPst.Ltp;
 /// </summary>
 internal sealed class TableContextWriter
 {
-    private const byte TcType = 0x7C;
-    private const byte BthType = 0xB5;
     private const int BlockSize = PstConstants.MaxBlockDataSize;
 
     /// <summary>Takes the parts of a table as they are done.</summary>
@@ -81,7 +79,7 @@ internal sealed class TableContextWriter
         _rowSize = _rgib[3];
         _cebSize = (_columns.Length + 7) / 8;
         _rowsPerBlock = BlockSize / _rowSize;
-        _hn = new HeapOnNodeBuilder(HeapOnNodeBuilder.ClientSigTc, sink.HeapBlock);
+        _hn = new HeapOnNodeBuilder(TableContext.ClientSignature, sink.HeapBlock);
     }
 
     /// <summary>What takes the blocks.</summary>
@@ -222,7 +220,7 @@ internal sealed class TableContextWriter
     {
         var buffer = new byte[8];
         var w = new SpanWriter(buffer);
-        w.WriteByte(BthType);
+        w.WriteByte(BTreeOnHeap.HeaderType);
         w.WriteByte(cbKey);
         w.WriteByte(cbEnt);
         w.WriteByte(bIdxLevels);
@@ -236,7 +234,7 @@ internal sealed class TableContextWriter
         Array.Sort(sorted, (a, b) => a.Tag.CompareTo(b.Tag));
         var buffer = new byte[22 + sorted.Length * 8];
         var w = new SpanWriter(buffer);
-        w.WriteByte(TcType);
+        w.WriteByte(TableContext.ClientSignature);
         w.WriteByte((byte)_columns.Length);
         for (int i = 0; i < 4; i++) w.WriteUInt16(_rgib[i]);
         w.WriteUInt32(hidRowIndex.Value);

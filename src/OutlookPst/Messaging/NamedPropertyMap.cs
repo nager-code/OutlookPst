@@ -66,10 +66,8 @@ public readonly struct PropertyName : IEquatable<PropertyName>
 /// </summary>
 public sealed class NamedPropertyMap
 {
-    private const ushort FirstId = 0x8000;
-    private const ushort GuidStreamId = 0x0002;
-    private const ushort EntryStreamId = 0x0003;
-    private const ushort StringStreamId = 0x0004;
+    /// <summary>The first property ID that stands for a named property.</summary>
+    internal const ushort FirstId = 0x8000;
 
     private readonly Dictionary<ushort, PropertyName> _names;
     private readonly Dictionary<PropertyName, ushort> _ids;
@@ -94,9 +92,9 @@ public sealed class NamedPropertyMap
     public static NamedPropertyMap Read(PropertyContext map)
     {
         if (map == null) throw new ArgumentNullException(nameof(map));
-        byte[] guids = Stream(map, GuidStreamId);
-        byte[] entries = Stream(map, EntryStreamId);
-        byte[] strings = Stream(map, StringStreamId);
+        byte[] guids = Stream(map, PropertyTags.NameidStreamGuid);
+        byte[] entries = Stream(map, PropertyTags.NameidStreamEntry);
+        byte[] strings = Stream(map, PropertyTags.NameidStreamString);
         if (guids.Length % 16 != 0 || entries.Length % 8 != 0)
             throw new PstFormatException("The file is damaged: the streams of its name-to-ID map do not hold whole entries.");
 

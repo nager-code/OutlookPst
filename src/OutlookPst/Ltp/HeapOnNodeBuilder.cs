@@ -15,15 +15,6 @@ namespace OutlookPst.Ltp;
 /// </summary>
 internal sealed class HeapOnNodeBuilder
 {
-    /// <summary>HNHDR block signature.</summary>
-    public const byte HnSignature = 0xEC;
-    /// <summary>bClientSig for a Property Context.</summary>
-    public const byte ClientSigPc = 0xBC;
-    /// <summary>bClientSig for a Table Context.</summary>
-    public const byte ClientSigTc = 0x7C;
-    /// <summary>bClientSig for a bare BTree-on-Heap.</summary>
-    public const byte ClientSigBth = 0xB5;
-
     /// <summary>Maximum size of a single heap allocation (MS-PST 2.3.1 / "Allocating from the HN").</summary>
     public const int MaxItemSize = 3580;
 
@@ -137,7 +128,7 @@ internal sealed class HeapOnNodeBuilder
         var header = new byte[HeapPages.HeaderSize(blockIndex)];
         if (blockIndex == 0)
         {
-            header[2] = HnSignature;
+            header[2] = HeapOnNode.Signature;
             header[3] = _clientSig;
             BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(4), UserRoot.Value);
         }

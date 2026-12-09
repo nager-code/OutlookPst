@@ -21,12 +21,12 @@ internal sealed class PstInspector
 {
     // The layout of a Unicode PST with 512-byte pages (MS-PST 2.2.2.7.2): an allocation map every 496 * 8 units of
     // 64 bytes, the first at 0x4400.
-    private const long FirstRegion = 0x4400;
+    private const long FirstRegion = PstConstants.FirstAMapOffset;
     private const int MapBytes = PstConstants.AMapDataBytes;
-    private const int Unit = 64;
-    private const int Page = 512;
-    private const long RegionSpan = (long)MapBytes * 8 * Unit;
-    private const int MaxTreeDepth = 32;
+    private const int Unit = PstConstants.BlockAlignment;
+    private const int Page = PstConstants.PageSize;
+    private const long RegionSpan = PstConstants.AMapSpan;
+    private const int MaxTreeDepth = NdbReader.MaxTreeDepth;
 
     // The most of a folder's name and of its path that the report keeps. A name comes from the file, and with blocks
     // that folders share it can be as long as a value may be (MaxValueLength) in each of them; a path joins up to 256

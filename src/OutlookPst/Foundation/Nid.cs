@@ -58,6 +58,26 @@ public readonly struct Nid : IEquatable<Nid>
     /// <summary>Search-management queue. NID_SEARCH_MANAGEMENT_QUEUE.</summary>
     public static readonly Nid SearchManagementQueue = new Nid(0x1E1);
 
+    // Further nodes of a store, and the subnodes of a message with its tables, that the library reads and writes.
+
+    /// <summary>The list of the search folders of the store. NID_SEARCH_ACTIVITY_LIST.</summary>
+    internal static readonly Nid SearchActivityList = new Nid(0x201);
+
+    /// <summary>The search domain object. NID_SEARCH_DOMAIN_OBJECT.</summary>
+    internal static readonly Nid SearchDomain = new Nid(0x261);
+
+    /// <summary>The receive folder table: which folder messages of a class are delivered to (MS-PST 2.4.3.3).</summary>
+    internal static readonly Nid ReceiveFolderTable = new Nid(0x62B);
+
+    /// <summary>The attachment table: its template in the store, and the subnode of a message that holds it. NID_ATTACHMENT_TABLE.</summary>
+    internal static readonly Nid AttachmentTable = new Nid(0x671);
+
+    /// <summary>The recipient table: its template in the store, and the subnode of a message that holds it. NID_RECIPIENT_TABLE.</summary>
+    internal static readonly Nid RecipientTable = new Nid(0x692);
+
+    /// <summary>The search folder Outlook keeps under the root folder of every store, "Search Root".</summary>
+    internal static readonly Nid SearchRoot = new Nid(0x2223);
+
     /// <inheritdoc/>
     public bool Equals(Nid other) => Value == other.Value;
 

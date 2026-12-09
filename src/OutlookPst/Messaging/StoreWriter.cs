@@ -98,8 +98,6 @@ internal sealed partial class StoreWriter : IDisposable
 
     private static readonly Bid NoBid = new Bid(0);
     private static readonly Nid NoNid = new Nid(0);
-    private static readonly Nid RecipientTableNid = new Nid(0x692);  // NID_RECIPIENT_TABLE
-    private static readonly Nid AttachmentTableNid = new Nid(0x671); // NID_ATTACHMENT_TABLE
     private const int NativeBodyPlain = 1;
     private const int NativeBodyHtml = 3;
     private const string DeletedItemsName = "Deleted Items";
@@ -185,7 +183,7 @@ internal sealed partial class StoreWriter : IDisposable
         // Search root (NID_SEARCH_FOLDER 0x2223): a search folder that is a child of the root folder,
         // so it appears in the root hierarchy, but it is NOT added to _allFolders — search folders use
         // a search-contents table (0x2230), not the normal folder-table triple. Built in BuildStoreSkeleton.
-        _searchRoot = new FolderState { Nid = new Nid(0x2223), ParentNid = root.Nid, Name = "Search Root" };
+        _searchRoot = new FolderState { Nid = Nid.SearchRoot, ParentNid = root.Nid, Name = "Search Root" };
         root.Children.Add(_searchRoot);
     }
 
@@ -754,7 +752,7 @@ internal sealed partial class StoreWriter : IDisposable
         var recipients = BuildRecipientTable(m);
         long dataBytes = DataBytes(recipients);
         var (recipData, recipSub) = Stage(recipients);
-        subEntries.Add(new SlEntry(RecipientTableNid, recipData, recipSub));
+        subEntries.Add(new SlEntry(Nid.RecipientTable, recipData, recipSub));
         if (m.Attachments.Count > 0) dataBytes += AddAttachmentSubnodes(m, subEntries);
 
         var props = new List<Property>
@@ -965,7 +963,7 @@ internal sealed partial class StoreWriter : IDisposable
         var table = attachTable.Build();
         dataBytes += DataBytes(table);
         var (atData, atSub) = Stage(table);
-        subEntries.Add(new SlEntry(AttachmentTableNid, atData, atSub));
+        subEntries.Add(new SlEntry(Nid.AttachmentTable, atData, atSub));
         return dataBytes;
     }
 
@@ -1132,19 +1130,19 @@ internal sealed partial class StoreWriter : IDisposable
                 [Col(0x001A, PropertyType.String)] = Utf16("IPM"),
                 [Col(0x6605, PropertyType.Integer32)] = BitConverter.GetBytes((int)inbox.Nid.Value),
             });
-        StageStoreNode(new Nid(0x62B), receive.Build());
+        StageStoreNode(Nid.ReceiveFolderTable, receive.Build());
 
         // Outgoing queue table (NID 0x64C): empty.
         StageStoreNode(new Nid(0x64C), Tc(
             (0x0039, PropertyType.Time), (0x0E10, PropertyType.Integer32), (0x0E14, PropertyType.Integer32)));
 
         // Attachment-table template (NID 0x671).
-        StageStoreNode(new Nid(0x671), Tc(
+        StageStoreNode(Nid.AttachmentTable, Tc(
             (PropertyTags.AttachSize, PropertyType.Integer32), (PropertyTags.AttachFilename, PropertyType.String),
             (PropertyTags.AttachMethod, PropertyType.Integer32), (PropertyTags.RenderingPosition, PropertyType.Integer32)));
 
         // Recipient-table template (NID 0x692).
-        StageStoreNode(new Nid(0x692), Tc(
+        StageStoreNode(Nid.RecipientTable, Tc(
             (PropertyTags.RecipientType, PropertyType.Integer32), (PropertyTags.Responsibility, PropertyType.Boolean),
             (PropertyTags.RecordKey, PropertyType.Binary), (PropertyTags.ObjectType, PropertyType.Integer32),
             (PropertyTags.EntryId, PropertyType.Binary), (PropertyTags.DisplayName, PropertyType.String),
@@ -1194,7 +1192,7 @@ internal sealed partial class StoreWriter : IDisposable
 
         // Search activity list (NID 0x201): the NIDs of the store's search folders. scanpst reports
         // "SAL missing entry" for a search folder that is not listed, and lists it when it repairs.
-        _ndb.AddNode(new Nid(0x201), DataTreeBuilder.Build(_ndb, BitConverter.GetBytes(_searchRoot.Nid.Value)), NoBid, NoNid);
+        _ndb.AddNode(Nid.SearchActivityList, DataTreeBuilder.Build(_ndb, BitConverter.GetBytes(_searchRoot.Nid.Value)), NoBid, NoNid);
 
         // NID 0xC01, which scanpst calls the HMP: a heap (client signature 0x9C) holding a BTH that
         // maps a 16-byte replication id to the NID of the folder or message carrying it. Nothing in

@@ -12,7 +12,6 @@ namespace OutlookPst.Messaging;
 /// </summary>
 internal sealed class NamedPropertyRegistry
 {
-    private const ushort FirstNpid = 0x8000;
 
     /// <summary>Recommended hash-bucket count (MS-PST 2.4.7.4); readers MUST read the stored value.</summary>
     public const int BucketCount = 251;
@@ -51,7 +50,7 @@ internal sealed class NamedPropertyRegistry
         entries.Sort(static (a, b) => a.Key.CompareTo(b.Key));
         foreach (var (id, name) in entries)
         {
-            ushort index = (ushort)(id - FirstNpid);
+            ushort index = (ushort)(id - NamedPropertyMap.FirstId);
             if (name.IsString) registry.AddString(name.PropertySet, name.Name!, index);
             else registry.AddNumeric(name.PropertySet, name.Lid, index);
         }
@@ -92,14 +91,14 @@ internal sealed class NamedPropertyRegistry
 
     private ushort NextIndex()
     {
-        if (_nextPropIdx >= FirstNpid)
+        if (_nextPropIdx >= NamedPropertyMap.FirstId)
             throw new NotSupportedException("The store has no property IDs left for another named property.");
         return (ushort)_nextPropIdx;
     }
 
     private ushort AddNumeric(Guid set, uint lid, ushort index)
     {
-        ushort npid = (ushort)(FirstNpid + index);
+        ushort npid = (ushort)(NamedPropertyMap.FirstId + index);
         _entries.Add(new Entry { DwPropertyId = lid, BucketKey = lid, GuidIndex = GuidIndex(set), IsString = false, PropIdx = index });
         _numericCache.TryAdd((set, lid), npid);
         _nextPropIdx = Math.Max(_nextPropIdx, index + 1);
@@ -114,7 +113,7 @@ internal sealed class NamedPropertyRegistry
         _stringStream.AddRange(nameBytes);
         while (_stringStream.Count % 4 != 0) _stringStream.Add(0); // 4-byte alignment
 
-        ushort npid = (ushort)(FirstNpid + index);
+        ushort npid = (ushort)(NamedPropertyMap.FirstId + index);
         _entries.Add(new Entry
         {
             DwPropertyId = offset,                 // Entry stream points at the string

@@ -112,7 +112,7 @@ public sealed class PstWriteTests : IDisposable
         void Check(Node node)
         {
             var data = node.ReadData();
-            if (data.BlockCount > 0 && data.ReadBlock(0) is { Length: >= 12 } first && first[2] == HeapOnNodeBuilder.HnSignature)
+            if (data.BlockCount > 0 && data.ReadBlock(0) is { Length: >= 12 } first && first[2] == HeapOnNode.Signature)
             {
                 var pages = TableConsistency.Pages(node);
                 Assert.Empty(TableConsistency.HeapProblems(node, asWeWrite: true, levelsOf: Enumerable.Range(0, pages.Count)).Select(p => $"{node.Nid}: {p}"));
