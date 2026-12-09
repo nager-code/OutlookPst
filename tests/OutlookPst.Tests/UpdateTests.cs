@@ -1407,6 +1407,77 @@ public sealed class UpdateTests : IDisposable
         Assert.Equal(bytes, File.ReadAllBytes(work));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_block_entry_that_names_the_place_of_another_block_does_not_give_that_space_up(bool rebuildMaps)
+    {
+        var path = Mixed();
+        var work = _dir.File($"redirected-{rebuildMaps}.pst");
+        Nid target = MessageNid(path, "Re: Plan 2027"), victim = MessageNid(path, "Newsletter");
+        var bytes = File.ReadAllBytes(path);
+        BlockEntry victimBlock;
+        using (var pst = PstFile.Open(path))
+        {
+            Assert.True(pst.Nodes.TryFindNode(victim, out var v));
+            Assert.True(pst.Nodes.TryFindBlock(v.DataBid, out victimBlock));
+            Assert.True(pst.Nodes.TryFindNode(target, out var t));
+            Assert.True(pst.Nodes.TryFindBlock(t.DataBid, out var targetBlock));
+            // The entry of the block of one message names the place of the block of another.
+            RedirectBlock(bytes, pst, targetBlock.Bid, victimBlock.Offset);
+        }
+        if (rebuildMaps) bytes[248] = 0; // fAMapValid: the maps are made anew from the B-trees
+        FixHeaderChecksums(bytes);
+        File.WriteAllBytes(work, bytes);
+
+        var leaveOut = new PstUpdateOptions();
+        leaveOut.LeaveOut.Add(target);
+        using (var session = PstExportSession.Update(work, leaveOut))
+            Assert.Empty(session.Complete().Failures);
+
+        // The space of the other block stays used, so the next change does not write over it.
+        Assert.True(MarkedUsed(File.ReadAllBytes(work), victimBlock.Offset), "The space of a block still used was given up.");
+        using (var session = PstExportSession.Update(work))
+        {
+            for (int i = 0; i < 40; i++) session.AddMessage("Archive", StoreWriterTests.Mail($"Later {i}", read: true));
+            Assert.Empty(session.Complete().Failures);
+        }
+
+        using var updated = PstFile.Open(work);
+        Assert.Equal("Newsletter", updated.Store.GetMessage(victim).Subject);
+        Assert.False(updated.Nodes.TryFindNode(target, out _));
+        Assert.Equal(40, Folder(updated, "Archive").EnumerateMessages().Count(m => m.Subject?.StartsWith("Later ", StringComparison.Ordinal) == true));
+        Assert.Empty(StoreConsistency.Problems(updated));
+    }
+
+    // Points the entry of a block in the leaves of the block B-tree at another place.
+    private static void RedirectBlock(byte[] file, PstFile pst, Bid bid, long offset)
+    {
+        ulong key = bid.Value & ~Bid.ReservedMask;
+        foreach (var page in pst.Nodes.EnumeratePages(pst.Header.BrefBbt, PageType.Bbt).Select(p => (int)p.Ib))
+        {
+            if (file[page + 491] != 0) continue; // cLevel: a leaf
+            for (int i = 0; i < file[page + 488]; i++)
+            {
+                int entry = page + i * 24;
+                if ((System.Buffers.Binary.BinaryPrimitives.ReadUInt64LittleEndian(file.AsSpan(entry)) & ~Bid.ReservedMask) != key) continue;
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(file.AsSpan(entry + 8), (ulong)offset);
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(file.AsSpan(page + 500), Crc.Compute(file.AsSpan(page, 496)));
+                return;
+            }
+        }
+        throw new InvalidOperationException($"Block {bid} is not in the block B-tree.");
+    }
+
+    // Whether the allocation map of its region marks the 64 bytes at an offset as used.
+    private static bool MarkedUsed(byte[] file, long offset)
+    {
+        long region = (offset - PstConstants.FirstAMapOffset) / PstConstants.AMapSpan;
+        long start = PstConstants.FirstAMapOffset + region * PstConstants.AMapSpan;
+        long unit = (offset - start) / 64;
+        return (file[start + unit / 8] & (0x80 >> (int)(unit % 8))) != 0;
+    }
+
     private static void FixHeaderChecksums(byte[] file)
     {
         System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(file.AsSpan(4), Crc.Compute(file.AsSpan(8, 471)));

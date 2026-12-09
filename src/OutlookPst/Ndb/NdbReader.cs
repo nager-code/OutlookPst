@@ -501,21 +501,7 @@ public sealed class NdbReader
     // add 8 bytes that include the inflated size.
     private void CheckBlockTrailer(BlockEntry entry, ReadOnlySpan<byte> trailer, ReadOnlySpan<byte> stored)
     {
-        int cb = BinaryPrimitives.ReadUInt16LittleEndian(trailer);
-        ushort signature = BinaryPrimitives.ReadUInt16LittleEndian(trailer.Slice(2));
-        uint crc;
-        ulong bid;
-        if (Layout.Format == PstFormat.Ansi)
-        {
-            bid = BinaryPrimitives.ReadUInt32LittleEndian(trailer.Slice(4));
-            crc = BinaryPrimitives.ReadUInt32LittleEndian(trailer.Slice(8));
-        }
-        else
-        {
-            crc = BinaryPrimitives.ReadUInt32LittleEndian(trailer.Slice(4));
-            bid = BinaryPrimitives.ReadUInt64LittleEndian(trailer.Slice(8));
-        }
-
+        var (cb, signature, crc, bid) = ReadBlockTrailer(trailer);
         if (cb != entry.StoredSize)
             throw new PstFormatException($"The file is damaged: block {entry.Bid} holds {cb} bytes, its entry says {entry.StoredSize}", entry.Offset);
         if ((bid & ~Bid.ReservedMask) != (entry.Bid.Value & ~Bid.ReservedMask))
@@ -526,6 +512,34 @@ public sealed class NdbReader
             throw new PstFormatException($"The file is damaged: the signature of block {entry.Bid} does not match", entry.Offset);
         if (Crc.Compute(stored) != crc)
             throw new PstFormatException($"The file is damaged: the checksum of block {entry.Bid} does not match", entry.Offset);
+    }
+
+    private (int Cb, ushort Signature, uint Crc, ulong Bid) ReadBlockTrailer(ReadOnlySpan<byte> trailer)
+    {
+        int cb = BinaryPrimitives.ReadUInt16LittleEndian(trailer);
+        ushort signature = BinaryPrimitives.ReadUInt16LittleEndian(trailer.Slice(2));
+        return Layout.Format == PstFormat.Ansi
+            ? (cb, signature, BinaryPrimitives.ReadUInt32LittleEndian(trailer.Slice(8)), BinaryPrimitives.ReadUInt32LittleEndian(trailer.Slice(4)))
+            : (cb, signature, BinaryPrimitives.ReadUInt32LittleEndian(trailer.Slice(4)), BinaryPrimitives.ReadUInt64LittleEndian(trailer.Slice(8)));
+    }
+
+    /// <summary>
+    /// True when the block <paramref name="entry"/> names lies where the entry says: the trailer at that place names
+    /// the block with its size and, when checksums are checked, has the signature of that place. Only then may the
+    /// space be given up when the block goes: in a damaged file an entry may name the place of another block, which
+    /// is still used. The data of the block is not checked; a block whose data is damaged still takes its place.
+    /// </summary>
+    internal bool IsBlockAt(BlockEntry entry)
+    {
+        if (entry.StoredSize > Layout.MaxBlockDataSize) return false;
+        long span = Layout.BlockSpan(entry.StoredSize);
+        if (entry.Offset < 0 || entry.Offset > _source.Length - span) return false;
+        Span<byte> trailer = stackalloc byte[Layout.BlockTrailerSize];
+        _source.ReadExactly(entry.Offset + span - trailer.Length, trailer);
+        var (cb, signature, _, bid) = ReadBlockTrailer(trailer);
+        return cb == entry.StoredSize
+            && (bid & ~Bid.ReservedMask) == (entry.Bid.Value & ~Bid.ReservedMask)
+            && (!Options.VerifyChecksums || signature == Signature.Compute((ulong)entry.Offset, bid));
     }
 
     // Blocks of files with 4 KB pages may be compressed with zlib (RFC 1950 around RFC 1951).

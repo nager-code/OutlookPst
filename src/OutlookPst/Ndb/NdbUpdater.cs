@@ -575,7 +575,11 @@ internal sealed class NdbUpdater : NdbOutput
             if (given.Contains(key))
             {
                 changes[key] = null;
-                _space.Release(entry.Offset, NdbFormat.TotalBlockSize(entry.StoredSize));
+                // The entry goes in any case. Its space is given up only where the block is: an entry of a damaged
+                // file may name the place of another block, whose space the next change would write over. Space
+                // that stays marked as used is lost, not damaged.
+                if (_reader.IsBlockAt(entry))
+                    _space.Release(entry.Offset, NdbFormat.TotalBlockSize(entry.StoredSize));
                 continue;
             }
             int count = entry.RefCount + counts[key];
@@ -585,7 +589,8 @@ internal sealed class NdbUpdater : NdbOutput
     }
 
     // The blocks an internal block lists: data blocks under an XBLOCK or XXBLOCK, the data and subnodes of an SLBLOCK,
-    // the SLBLOCKs under an SIBLOCK. A list that cannot be read keeps what it lists: that space stays used.
+    // the SLBLOCKs under an SIBLOCK. A list that cannot be read keeps what it lists: that space stays used. Its own
+    // space is given up only if the block is where its entry says (see ResolveReferences).
     private IEnumerable<ulong> Listed(ulong key, Dictionary<ulong, BlockEntry> known)
     {
         if ((key & Bid.InternalMask) == 0) return Array.Empty<ulong>();

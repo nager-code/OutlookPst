@@ -30,3 +30,5 @@ Die echten Testdateien braucht es wie bei der normalen Suite (`OUTLOOKPST_TESTDA
 **Behoben und ersetzt:** Die Reproduktionen zu 1.2 (`ScaledLimitRepro.cs.txt`, der Messteil in `WriterRepro.cs.txt`)
 sind durch `tests/OutlookPst.Tests/PartSizeTests.cs` ersetzt. Die neuen Tests kommen ohne geänderte Konstante aus:
 Sie setzen das Regionslimit über den internen Test-Seam der Session. `ScaledLimitRepro.cs.txt` ist entfernt.
+`F14` in `NdbLtpRepro.cs.txt` ist umgedreht als
+`UpdateTests.A_block_entry_that_names_the_place_of_another_block_does_not_give_that_space_up` übernommen.
