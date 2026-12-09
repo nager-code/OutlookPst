@@ -98,7 +98,7 @@ public sealed class PstExportResult
 /// <see cref="PstPart.WhenReady"/> task is available per part if you need to know sooner. A zipped
 /// part must be extracted before Outlook (or any other PST reader) can open it.</para>
 /// </summary>
-public sealed class PstExportSession : IDisposable
+public sealed class PstExportSession : IDisposable, IAsyncDisposable
 {
     private sealed class WorkItem
     {
@@ -1049,17 +1049,32 @@ public sealed class PstExportSession : IDisposable
     /// </summary>
     public void Dispose()
     {
-        if (Interlocked.CompareExchange(ref _completed, 1, 0) == 0)
-        {
-            // Abandoned without Complete(): stop the consumer without finalizing the part. What was written of it
-            // is no PST and is removed; a file changed in place stays what it was. So what is still queued is not
-            // written first: the writer finishes the item it is at, and no more.
-            foreach (var pending in _queue.CloseAndDrain())
-                pending.Checkpoint?.TrySetException(
-                    new ObjectDisposedException(nameof(PstExportSession), "The session was disposed before the checkpoint was reached."));
-            _consumerDone.Task.GetAwaiter().GetResult();   // the consumer captures faults; it never throws here
-            Release();
-        }
+        if (!GiveUp()) return;
+        _consumerDone.Task.GetAwaiter().GetResult();   // the consumer captures faults; it never throws here
+        Release();
+    }
+
+    /// <summary>
+    /// Closes the session as <see cref="Dispose"/> does, but waits for the item the writer is at without blocking the
+    /// calling thread.
+    /// </summary>
+    public async ValueTask DisposeAsync()
+    {
+        if (!GiveUp()) return;
+        await _consumerDone.Task.ConfigureAwait(false); // the consumer captures faults; it never throws here
+        Release();
+    }
+
+    // Abandoned without Complete(): stop the consumer without finalizing the part. What was written of it is no PST
+    // and is removed; a file changed in place stays what it was. So what is still queued is not written first: the
+    // writer finishes the item it is at, and no more. False when the session was completed or given up before.
+    private bool GiveUp()
+    {
+        if (Interlocked.CompareExchange(ref _completed, 1, 0) != 0) return false;
+        foreach (var pending in _queue.CloseAndDrain())
+            pending.Checkpoint?.TrySetException(
+                new ObjectDisposedException(nameof(PstExportSession), "The session was disposed before the checkpoint was reached."));
+        return true;
     }
 
     // The manifest of a resumable export (see Resume): a first line that says what the file is, then a line per

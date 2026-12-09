@@ -403,6 +403,81 @@ public sealed class ExportSessionTests : IDisposable
         Assert.False(File.Exists(path));
     }
 
+    [Fact]
+    public async Task Giving_an_export_up_asynchronously_does_not_hold_the_caller_while_the_writer_finishes_its_item()
+    {
+        var path = _dir.File("slow-disk.pst");
+        SlowDisk? stream = null;
+        var session = PstExportSession.CreateOver(_ => new PstOutputStream(stream = new SlowDisk(path)), _ => path);
+        stream!.Writing.Reset();
+        stream.Hold();
+        var mail = StoreWriterTests.Mail("Large", read: true);
+        mail.Attachments.Add(new AttachmentItem { FileName = "data.bin", Content = SampleStores.Bytes(4_000_000, seed: 1) });
+        session.AddMessage("Inbox", mail, "IPF.Note");
+        session.AddMessage("Inbox", StoreWriterTests.Mail("Never written", read: true), "IPF.Note");
+        Assert.True(stream.Writing.Wait(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken)); // the writer waits for the disk
+
+        // Were the caller held until the writer is done, the disk lets go after a while, and the task is then done.
+        using (new Timer(_ => stream.Release(), null, TimeSpan.FromSeconds(5), Timeout.InfiniteTimeSpan))
+        {
+            var disposing = session.DisposeAsync();
+            Assert.False(disposing.IsCompleted);
+            stream.Release();
+            await disposing;
+        }
+
+        Assert.True(stream.Closed);
+        Assert.False(File.Exists(path));
+        await session.DisposeAsync(); // given up once: nothing more to do
+        session.Dispose();
+    }
+
+    [Fact]
+    public async Task A_session_disposed_asynchronously_after_it_is_completed_leaves_the_file_as_completed()
+    {
+        var path = _dir.File("await-using.pst");
+        await using (var session = PstExportSession.Create(path))
+        {
+            await session.AddMessageAsync("Inbox", StoreWriterTests.Mail("Kept", read: true), cancellationToken: TestContext.Current.CancellationToken);
+            await session.CompleteAsync(TestContext.Current.CancellationToken);
+        }
+
+        using var pst = PstFile.Open(path);
+        Assert.Equal(["Kept"], pst.Store.IpmSubtree!.GetFolders().Single(f => f.Name == "Inbox").EnumerateMessages().Select(m => m.Subject));
+    }
+
+    // A file that keeps the writer waiting while it is held, as a slow or stalled disk.
+    private sealed class SlowDisk(string path) : FileStream(path, FileMode.Create, FileAccess.ReadWrite)
+    {
+        private readonly ManualResetEventSlim _go = new(initialState: true);
+        public readonly ManualResetEventSlim Writing = new();
+        public volatile bool Closed;
+
+        public void Hold() => _go.Reset();
+
+        public void Release() => _go.Set();
+
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            Writing.Set();
+            _go.Wait();
+            base.Write(buffer, offset, count);
+        }
+
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            Writing.Set();
+            _go.Wait();
+            base.Write(buffer);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            Closed = true;
+            base.Dispose(disposing);
+        }
+    }
+
     // A file whose flush fails from a point on, as one on a full disk.
     private sealed class FlushFails(string path) : FileStream(path, FileMode.Create, FileAccess.ReadWrite)
     {
