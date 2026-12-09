@@ -25,7 +25,9 @@ internal sealed class NdbWriter : NdbOutput
     private ulong _nextBlockBidRaw = FirstBlockBidRaw;
     private ulong _nextPageBid = FirstPageBid;
 
-    // AMap streaming state.
+    // AMap streaming state. The gaps are the padding in front of pages aligned to 512 bytes: inside the extent
+    // an AMap marks as used, but used by nothing, so it leaves them free.
+    private readonly List<(long Start, long End)> _gaps = new List<(long Start, long End)>();
     private long _regionStart;
     private long _curAMapOffset;
     private long _cbAMapFree;
@@ -126,6 +128,7 @@ internal sealed class NdbWriter : NdbOutput
         _regionFreeSlots.RemoveRange(mark.FreeSlotCount, _regionFreeSlots.Count - mark.FreeSlotCount);
         _nextBlockBidRaw = mark.NextBlockBidRaw;
         _regionStart = mark.RegionStart;
+        _gaps.RemoveAll(gap => gap.Start >= mark.Position);
         _curAMapOffset = mark.CurAMapOffset;
         _cbAMapFree = mark.CbAMapFree;
         _lastAMapIb = mark.LastAMapIb;
@@ -273,6 +276,7 @@ internal sealed class NdbWriter : NdbOutput
             StartRegion();
             aligned = AlignUp(_output.Position, alignment);
         }
+        if (aligned > _output.Position) _gaps.Add((_output.Position, aligned));
         PadTo(aligned);
         return aligned;
     }
@@ -284,11 +288,14 @@ internal sealed class NdbWriter : NdbOutput
 
     private void PatchAMap(long offset, long allocatedEnd)
     {
-        _output.PatchAt(offset, AllocationMapBuilder.BuildAMapPage((ulong)offset, allocatedEnd));
+        var gaps = _gaps.FindAll(gap => gap.Start >= offset && gap.End <= allocatedEnd);
+        _output.PatchAt(offset, AllocationMapBuilder.BuildAMapPage((ulong)offset, allocatedEnd, gaps));
         long free = AllocationMapBuilder.FreeBytes((ulong)offset, allocatedEnd);
-        _cbAMapFree += free;
-        // Record this region's longest free run (capped to a byte) for the covering FMap page: everything up to the
-        // allocated end is marked as used, so the free units are one run at the end of the region.
+        long gapBytes = 0;
+        foreach (var (start, end) in gaps) gapBytes += end - start;
+        _cbAMapFree += free + gapBytes;
+        // Record this region's longest free run (capped to a byte) for the covering FMap page: the free units at
+        // the end of the region; a gap is shorter than a page.
         _regionFreeSlots.Add((int)Math.Min(free / PstConstants.BlockAlignment, 255));
     }
 

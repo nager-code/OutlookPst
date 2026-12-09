@@ -10,6 +10,24 @@ public sealed class PstWriteTests : IDisposable
 
     public void Dispose() => _dir.Dispose();
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(401)] // several regions of the allocation maps, and blocks that end off a page boundary
+    public void A_written_file_marks_as_used_only_the_space_that_its_blocks_and_pages_use(int messages)
+    {
+        var path = _dir.File($"marks-{messages}.pst");
+        Pst.Write(path, top =>
+        {
+            var inbox = top.AddFolder("Inbox");
+            for (int i = 0; i < messages; i++)
+                inbox.AddMessage(new MessageItem { Subject = $"Message {i}", Body = new string('x', 2000 + i) });
+        });
+
+        using var pst = PstFile.Open(path);
+        Assert.True(messages == 1 || (long)pst.Header.IbFileEof > 2L * Foundation.PstConstants.AMapSpan);
+        Assert.Empty(NdbConsistency.Problems(pst));
+    }
+
     [Fact]
     public void A_write_that_fails_leaves_no_file_and_the_file_that_was_there_as_it_was()
     {

@@ -43,7 +43,7 @@ public sealed class PartSizeTests : IDisposable
             if (part != result.Parts[^1])
                 Assert.True(length >= PartBytes * 4 / 5, $"{part.Name} has only {length:N0} bytes of {PartBytes:N0}");
             using var pst = PstFile.Open(part.Name);
-            Assert.Empty(NdbProblems(pst));
+            Assert.Empty(NdbConsistency.Problems(pst));
             subjects.AddRange(Inbox(pst).EnumerateMessages().Select(m => m.Subject));
         }
         Assert.Equal(Enumerable.Range(0, count).Select(i => $"Mail {i:D5}"), subjects.Order());
@@ -323,13 +323,8 @@ public sealed class PartSizeTests : IDisposable
             long length = new FileInfo(part.Name).Length;
             Assert.True(length <= PartBytes, $"{part.Name} has {length:N0} bytes, more than {PartBytes:N0}");
             using var pst = PstFile.Open(part.Name);
-            Assert.Empty(NdbProblems(pst));
+            Assert.Empty(NdbConsistency.Problems(pst));
             Assert.Empty(StoreConsistency.Problems(pst));
         }
     }
-
-    // The writer marks the space it leaves before the first page of the B-trees, which it aligns to 512 bytes, as
-    // used: at most 448 bytes a file that nothing uses, as in every file it writes.
-    private static IEnumerable<string> NdbProblems(PstFile pst) =>
-        NdbConsistency.Problems(pst).Where(p => !p.EndsWith("as used that nothing uses", StringComparison.Ordinal));
 }

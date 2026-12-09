@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using OutlookPst.Foundation;
 
 namespace OutlookPst.Ndb;
@@ -21,7 +22,13 @@ internal static class AllocationMapBuilder
     /// the absolute offset of the first free byte (must be ≥ amapIb and 64-byte aligned). Allocation
     /// is clamped to this AMap's region span.
     /// </summary>
-    public static byte[] BuildAMapPage(ulong amapIb, long allocatedEnd)
+    public static byte[] BuildAMapPage(ulong amapIb, long allocatedEnd) => BuildAMapPage(amapIb, allocatedEnd, Array.Empty<(long, long)>());
+
+    /// <summary>
+    /// The same, with stretches inside the allocated extent left free: the padding in front of a page that is
+    /// aligned to 512 bytes, which no block or page uses.
+    /// </summary>
+    public static byte[] BuildAMapPage(ulong amapIb, long allocatedEnd, IReadOnlyList<(long Start, long End)> gaps)
     {
         if (allocatedEnd < (long)amapIb)
             throw new ArgumentOutOfRangeException(nameof(allocatedEnd), "Allocated end precedes the AMap page.");
@@ -36,6 +43,9 @@ internal static class AllocationMapBuilder
 
         long allocatedUnits = allocatedBytes / PstConstants.BlockAlignment; // bits to set
         SetBits(buffer, allocatedUnits);
+        foreach (var (start, end) in gaps)
+            for (long unit = (start - (long)amapIb) / PstConstants.BlockAlignment; unit < (end - (long)amapIb) / PstConstants.BlockAlignment; unit++)
+                buffer[unit / 8] &= (byte)~(0x80 >> (int)(unit % 8));
 
         // PAGETRAILER: ptype 0x84, ptypeRepeat 0x84, wSig 0, dwCRC over first 496 bytes, bid == ib.
         ushort dummyZeroSig = 0;
