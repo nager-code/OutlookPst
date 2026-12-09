@@ -108,7 +108,7 @@ public sealed class ExportSessionTests : IDisposable
         using (var session = Pst.Create(path))
         {
             session.AddMessage("Inbox", StoreWriterTests.Nested(5000), "IPF.Note");
-            session.AddMessage("Inbox", StoreWriterTests.Nested(StoreWriter.MaxAttachedMessageDepth), "IPF.Note");
+            session.AddMessage("Inbox", StoreWriterTests.Nested(Foundation.PstConstants.MaxAttachedMessageDepth), "IPF.Note");
             result = session.Complete();
         }
 
@@ -125,7 +125,7 @@ public sealed class ExportSessionTests : IDisposable
             current = Assert.Single(current.GetAttachments()).OpenMessage();
         }
 
-        Assert.Equal(StoreWriter.MaxAttachedMessageDepth, depth);
+        Assert.Equal(Foundation.PstConstants.MaxAttachedMessageDepth, depth);
     }
 
     [Fact]

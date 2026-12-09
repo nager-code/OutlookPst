@@ -118,9 +118,9 @@ public sealed class PstAttachment
     public PstMessage OpenMessage()
     {
         if (!IsMessage) throw new InvalidOperationException("The attachment is not a message.");
-        if (_message.Depth >= PstMessage.MaxAttachedDepth)
+        if (_message.Depth >= PstConstants.MaxAttachedMessageDepth)
             throw new PstFormatException(
-                $"The file is damaged: message {_message.Nid} is attached {PstMessage.MaxAttachedDepth} levels deep, so its attachments lead back to a message they belong to.");
+                $"The file is damaged: message {_message.Nid} is attached {PstConstants.MaxAttachedMessageDepth} levels deep, so its attachments lead back to a message they belong to.");
         return new PstMessage(_message.Store, Find(PropertyTags.AttachDataObject)!.GetObjectNode(), _message.Depth + 1);
     }
 

@@ -49,6 +49,27 @@ public sealed class CopyTests : IDisposable
     }
 
     [Fact]
+    public void A_message_nested_as_deep_as_the_writer_goes_is_copied_and_read_to_the_bottom()
+    {
+        // Each message attached to a message takes two lists of subnodes, the attachment's and the message's.
+        var path = _dir.File("nested.pst");
+        Pst.Write(path, top => top.AddFolder("Inbox").AddMessage(StoreWriterTests.Nested(PstConstants.MaxAttachedMessageDepth)));
+        var copy = Copy(path);
+
+        using var source = PstFile.Open(path);
+        using var result = PstFile.Open(copy);
+        Assert.Empty(NodeComparison.Differences(source, result));
+        var current = result.Store.IpmSubtree!.GetFolders().Single(f => f.Name == "Inbox").EnumerateMessages().Single().Open();
+        for (int depth = 0; depth < PstConstants.MaxAttachedMessageDepth; depth++)
+        {
+            Assert.Equal($"Level {depth}", current.Subject);
+            current = Assert.Single(current.GetAttachments()).OpenMessage();
+        }
+        Assert.Equal("Innermost", current.GetBodyText());
+        Assert.Empty(current.GetAttachments());
+    }
+
+    [Fact]
     public void Messages_left_out_are_gone_and_only_their_folder_is_written_anew()
     {
         var path = Mixed();

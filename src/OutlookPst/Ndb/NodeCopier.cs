@@ -22,8 +22,9 @@ internal sealed class NodeCopier : INodeCarrier
     // The subnode lists being copied, from the node down to the current one.
     private readonly HashSet<ulong> _open = new HashSet<ulong>();
 
-    // Attachments hold messages that hold attachments; no real file nests anywhere near this deep.
-    private const int MaxSubnodeDepth = 64;
+    // Attachments hold messages that hold attachments: a message's subnodes, and for every message attached to it
+    // the subnodes of the attachment and of the message, two lists for each level the writer and the reader go.
+    private const int MaxSubnodeDepth = 2 * PstConstants.MaxAttachedMessageDepth + 2;
 
     /// <summary>Creates a copier from <paramref name="source"/> into <paramref name="target"/>.</summary>
     /// <exception cref="NotSupportedException">The source is not a Unicode file with 512-byte pages.</exception>

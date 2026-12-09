@@ -147,4 +147,12 @@ internal static class PstConstants
     /// the part writes, would go past it; it is a backstop for outputs that can't roll (a caller-owned
     /// stream).</summary>
     public const long MaxSingleFileBytes = (long)MaxAMapRegions * AMapSpan;
+
+    /// <summary>
+    /// How deep messages may be attached to messages: the writer refuses an item that nests deeper, and the reader
+    /// and the copy of a file go as deep. Mail nests a forward or two; deeper than this only a damaged or made-up
+    /// file goes, one whose attachments lead back to a message they belong to, which a reader that follows them
+    /// would follow for ever.
+    /// </summary>
+    public const int MaxAttachedMessageDepth = 64;
 }

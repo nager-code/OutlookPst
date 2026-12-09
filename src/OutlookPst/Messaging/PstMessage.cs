@@ -36,13 +36,6 @@ public sealed class PstMessage
     private IReadOnlyList<PstAttachment>? _attachments;
     private byte[]? _rtf;
 
-    /// <summary>
-    /// How deep messages may be attached to messages. Mail nests a forward or two; deeper than this only a damaged or
-    /// made-up file goes, one whose attachments lead back to a message they belong to, which a reader that follows
-    /// them would follow for ever.
-    /// </summary>
-    internal const int MaxAttachedDepth = 64;
-
     internal PstMessage(PstStore store, Node node, int depth = 0)
     {
         Store = store;

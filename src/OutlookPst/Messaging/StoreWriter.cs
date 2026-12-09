@@ -63,9 +63,6 @@ internal sealed partial class StoreWriter : IDisposable
     /// </summary>
     public const long MaxItemBytes = int.MaxValue - (1 << 20);
 
-    /// <summary>How deep messages attached to messages may nest in one item; an item nested deeper is refused.</summary>
-    public const int MaxAttachedMessageDepth = 64;
-
     private RowSpool? _rowSpool;
     private int _rowsInMemory;
     private bool _spoolFailed;
@@ -424,8 +421,8 @@ internal sealed partial class StoreWriter : IDisposable
             foreach (var attachment in item.Attachments)
             {
                 if (attachment.EmbeddedMessage == null) continue;
-                if (depth >= MaxAttachedMessageDepth)
-                    throw new NotSupportedException($"'{m.Subject}' holds messages attached to messages more than {MaxAttachedMessageDepth} deep.");
+                if (depth >= PstConstants.MaxAttachedMessageDepth)
+                    throw new NotSupportedException($"'{m.Subject}' holds messages attached to messages more than {PstConstants.MaxAttachedMessageDepth} deep.");
                 pending.Push((attachment.EmbeddedMessage, depth + 1));
             }
         }
@@ -541,7 +538,7 @@ internal sealed partial class StoreWriter : IDisposable
                 bytes += 1024 + 2 * (Length(attachment.FileName) + Length(attachment.MimeType) + Length(attachment.ContentId));
                 if (attachment.EmbeddedMessage != null)
                 {
-                    if (depth < MaxAttachedMessageDepth) pending.Push((attachment.EmbeddedMessage, depth + 1));
+                    if (depth < PstConstants.MaxAttachedMessageDepth) pending.Push((attachment.EmbeddedMessage, depth + 1));
                 }
                 else
                 {

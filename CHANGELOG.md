@@ -42,3 +42,5 @@ The findings of the review in `docs/review-2026-12.md`, among them:
 - `PstAttachment.ContentLength` is 0 for an attached message, as documented, instead of throwing.
 - The pages of every heap a new file holds are laid out as Outlook lays them out, with the fill levels the format
   asks for, and a message with more than 2047 small values can be written.
+- A copy of a file keeps messages attached to messages as deep as the writer nests them (64 levels); it stopped
+  at 31 and called the file damaged.

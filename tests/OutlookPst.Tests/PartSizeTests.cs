@@ -219,7 +219,7 @@ public sealed class PartSizeTests : IDisposable
             Body(),
             Recipients(),
             Attachments(),
-            StoreWriterTests.Nested(StoreWriter.MaxAttachedMessageDepth),
+            StoreWriterTests.Nested(Foundation.PstConstants.MaxAttachedMessageDepth),
         }, m =>
         {
             var output = new PstOutputStream(new MemoryStream());
