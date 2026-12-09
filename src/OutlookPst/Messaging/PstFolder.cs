@@ -116,7 +116,10 @@ public sealed class PstFolder
         var tableNid = new Nid(NidType.HierarchyTable, Nid.Index);
         if (!Store.File.Nodes.TryGetNode(tableNid, out var node)) return new List<PstFolder>();
         var table = TableContext.Read(node);
-        var folders = new List<PstFolder>(table.RowCount);
+        // Grow the list as rows are read, never from table.RowCount: a damaged table can claim a row count
+        // (from the sizes its blocks declare) far past what the file holds, and a capacity taken from it would
+        // ask for gigabytes before a single row is read.
+        var folders = new List<PstFolder>();
         foreach (var row in table.Rows)
             folders.Add(new PstFolder(Store, new Nid(row.RowId), this));
         return folders;

@@ -53,3 +53,6 @@ The findings of the security review in `docs/security-review-2026-12.md`:
   with a stack overflow; this was reachable through a mail with an invitation too.
 - The name-to-ID map decodes each named-property name once per string-stream offset and shares it, so a file whose
   map points many entries at one name no longer needs memory in proportion to the number of entries.
+- Reading a folder's subfolders grows its list as the rows are read, instead of reserving room for every row the
+  table claims up front; a damaged table claiming billions of rows in blocks the file lacks no longer asks for
+  gigabytes before the first row is read.

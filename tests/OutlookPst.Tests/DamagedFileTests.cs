@@ -369,6 +369,51 @@ public sealed class DamagedFileTests : IDisposable
     }
 
     [Fact]
+    public void A_hierarchy_table_whose_rows_live_in_blocks_the_file_lacks_does_not_size_a_list_from_the_count()
+    {
+        // A folder's hierarchy table can claim a huge row count from the sizes its row-matrix blocks declare, while
+        // none of those blocks is in the file. GetFolders must grow its list as it reads rows and report the first
+        // absent row, never reserve one row's worth of capacity for every claimed row before a single row is read.
+        var source = _dir.File("small.pst");
+        SampleStores.WriteMixed(source);
+
+        var s = Synth.From(source, PstFormat.Unicode);
+        int leafSize = s.L.MaxBlockDataSize / 4 * 4;                        // whole 4-byte rows per block
+        ulong rows = s.AddPhantomTree(leaves: 24_000, size: leafSize);      // ~49 million rows, not one block present
+        var (data, sub) = s.AddLtp(RowsOnlyTable(), new[] { (0x3Fu, rows, 0UL) });
+        var hierarchy = new Nid(NidType.HierarchyTable, Nid.RootFolder.Index);
+        s.SetNode(hierarchy.Value, data, sub, Nid.RootFolder.Value);
+        var bytes = s.Write();
+
+        using var pst = PstFile.Open(new MemoryStream(bytes));
+        Assert.True(pst.ReadTableContext(hierarchy).RowCount > 40_000_000, "the table must claim far more rows than the file holds");
+
+        // The thread's own allocation, not the process's: GetFolders runs here, so tests on other threads do not count.
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var ex = Record.Exception(() => pst.Store.RootFolder.GetFolders());
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.IsType<PstFormatException>(ex);
+        // The old code took the list's capacity from the row count: ~49 M * 8 bytes is about 390 MB, asked for before
+        // a single row had been read. Growing the list from empty allocates a few kilobytes before the first row fails.
+        Assert.True(allocated < 16_000_000, $"GetFolders allocated {allocated:N0} bytes, as if it had sized a list from the claimed row count.");
+    }
+
+    /// <summary>A table heap without columns: rows of 4 bytes (only their IDs) whose row matrix lies in subnode 0x3F.</summary>
+    private static LtpContent RowsOnlyTable()
+    {
+        var hn = new HeapOnNodeBuilder(TableContext.ClientSignature);
+        var bth = hn.Add(new byte[] { BTreeOnHeap.HeaderType, 4, 4, 0, 0, 0, 0, 0 });
+        var info = new byte[TableInfo.Size];
+        info[0] = TableContext.ClientSignature;
+        for (int i = 0; i < 4; i++) BinaryPrimitives.WriteUInt16LittleEndian(info.AsSpan(2 + 2 * i), 4); // rgib: rows of 4 bytes
+        BinaryPrimitives.WriteUInt32LittleEndian(info.AsSpan(10), bth.Value);
+        BinaryPrimitives.WriteUInt32LittleEndian(info.AsSpan(14), 0x3F);                                 // hnidRows: subnode
+        hn.UserRoot = hn.Add(info);
+        return new LtpContent(hn.Build(), Array.Empty<LtpSubnode>());
+    }
+
+    [Fact]
     public async Task A_compressed_block_zlib_cannot_read_is_reported()
     {
         var bytes = await File.ReadAllBytesAsync(await TestFiles.Ost2013(), TestContext.Current.CancellationToken);

@@ -58,6 +58,7 @@ Jeder Befund unten ist **mit einem lauffähigen Proof of Concept auf `f770f2d` b
 |---|---|---|
 | S1 | 🟢 behoben: Komponenten unterhalb von 16 Ebenen (`IcalMapper.MaxComponentDepth`) werden samt Inhalt ausgelassen; `ReadComponents` zählt nur noch ihre `BEGIN`/`END` mit. Damit ist auch die Rekursion in `Configure` begrenzt. Echte Kalender verschachteln drei bis vier Ebenen. | `PimMapperTests.Components_nested_too_deep_are_left_out_and_the_event_after_them_is_read`, `EmlMapperTests.An_invitation_with_components_nested_too_deep_inside_its_event_is_read` (beide auf einem Thread mit 256 KiB Stack; alter Code: Exit 134, „Stack overflow at IcalMapper+Component.Configure“) |
 | S2 | 🟢 behoben: `NamedPropertyMap.Read` dekodiert jeden Namen nur einmal je Offset im String-Stream und teilt die Zeichenkette unter allen Einträgen, die darauf zeigen. | `NamedPropertyMapTests.Entries_that_name_the_same_offset_share_one_decoded_string` (alter Code: jeder Eintrag hielt eine eigene Kopie) |
+| S3 | 🟢 behoben: `PstFolder.ReadFolders()` legt die Liste ohne Startkapazität an und lässt sie beim Lesen der Zeilen wachsen; die aus den behaupteten Blockgrößen abgeleitete `RowCount` dient nicht mehr als Reservierung. Es war die einzige Vorab-Reservierung aus einer dateibehaupteten Zahl – die übrigen `new List<>(x.Count)` zählen bereits eingelesene Sammlungen. | `DamagedFileTests.A_hierarchy_table_whose_rows_live_in_blocks_the_file_lacks_does_not_size_a_list_from_the_count` (misst die Allokation des eigenen Threads; alter Code: ~397 MB, bevor eine Zeile gelesen ist, dann `PstFormatException`) |
 
 ## Hoch
 
@@ -130,6 +131,13 @@ Jeder Befund unten ist **mit einem lauffähigen Proof of Concept auf `f770f2d` b
   für eine Reservierung. Auch andere `new …(RowCount)` sollten so geprüft werden.
 * **Probe:** `SecProbeReader`: `F2_hierarchy_table_with_phantom_rows_makes_GetFolders_allocate_from_claimed_sizes`,
   `F2_4K_OST_with_phantom_rows_makes_GetFolders_ask_for_8_GiB`.
+* 🟢 **Behoben:** `ReadFolders()` legt die Liste ohne Startkapazität an und lässt sie beim Lesen der Zeilen wachsen.
+  Beim ersten fehlenden Block endet das mit `PstFormatException`, ohne dass vorher ein Byte je behaupteter Zeile
+  reserviert wird. Dies war die einzige Vorab-Reservierung aus einer dateibehaupteten Zahl; die übrigen
+  `new List<>(x.Count)` zählen bereits eingelesene Sammlungen (ihre Blockzahl ist durch die Dateigröße gedeckt). Der
+  Regressionstest `DamagedFileTests.A_hierarchy_table_whose_rows_live_in_blocks_the_file_lacks_does_not_size_a_list_from_the_count`
+  baut mit `Synth` eine Hierarchietabelle mit ~49 Mio. behaupteten Zeilen in fehlenden Blöcken und misst die
+  Allokation des eigenen Threads: alter Code ~397 MB vor der ersten Zeile, neuer Code wenige Kilobyte.
 
 ### S4 Eine präparierte AMap lässt die Änderung an Ort und Stelle Live-Daten überschreiben
 
