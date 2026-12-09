@@ -127,18 +127,29 @@ public sealed partial class StoreWriter : IDisposable
     public PstHeader Write(PstOutputStream output)
     {
         Begin(output);
-        MapGraph(_ipmSubtree, _topState);
+        MapGraph(_ipmSubtree, _topState, string.Empty);
         return Complete();
     }
 
-    private void MapGraph(FolderItem graphFolder, FolderState state)
+    // A folder of the graph goes where the folder path to it leads, as with GetOrCreateFolder: a "Deleted Items" at
+    // the top is the store's own, and two folders of the same name side by side are one, as Outlook keeps them.
+    private void MapGraph(FolderItem graphFolder, FolderState state, string key)
     {
         foreach (var msg in graphFolder.Messages) AddMessage(state, msg);
         foreach (var sub in graphFolder.Subfolders)
         {
-            var child = NewChild(state, sub.Name, sub.ContainerClass);
+            string childKey = FolderPath.Key(key, sub.Name);
+            if (!_folderByPath.TryGetValue(childKey, out var child))
+            {
+                child = NewChild(state, sub.Name, sub.ContainerClass);
+                _folderByPath[childKey] = child;
+            }
+            else if (!string.IsNullOrEmpty(sub.ContainerClass) && TakesContainerClass(child))
+            {
+                child.ContainerClass = sub.ContainerClass;
+            }
             if (sub.SpecialFolder.HasValue) SetSpecialFolder(child, sub.SpecialFolder.Value);
-            MapGraph(sub, child);
+            MapGraph(sub, child, childKey);
         }
     }
 

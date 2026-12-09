@@ -23,6 +23,11 @@ public static class Pst
     /// Best for small/medium exports where holding the tree in memory is fine; for large or streamed
     /// exports use <see cref="Create"/>.
     /// </summary>
+    /// <remarks>
+    /// The file is written beside <paramref name="path"/> and takes its place only once it is whole: when writing
+    /// fails, no half-written file is left, and a file that was at the path before stays as it was. A folder of the
+    /// tree goes where a folder path to it would lead, so a "Deleted Items" at the top is the store's own.
+    /// </remarks>
     /// <example>
     /// <code>
     /// Pst.Write("out.pst", top =>
@@ -37,11 +42,35 @@ public static class Pst
         if (path == null) throw new ArgumentNullException(nameof(path));
         if (compose == null) throw new ArgumentNullException(nameof(compose));
 
-        var store = new StoreWriter { StoreDisplayName = storeDisplayName };
+        using var store = new StoreWriter { StoreDisplayName = storeDisplayName };
         compose(store.IpmSubtree);
-        using (var file = new FileStream(path, FileMode.Create, FileAccess.ReadWrite))
-        using (var output = new PstOutputStream(file))
-            return store.Write(output);
+
+        string target = Path.GetFullPath(path);
+        string temporary = target + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            PstHeader header;
+            using (var file = new FileStream(temporary, FileMode.CreateNew, FileAccess.ReadWrite))
+            using (var output = new PstOutputStream(file))
+            {
+                header = store.Write(output);
+                output.FlushToDisk(); // on the disk before it takes the place of the file there
+            }
+            File.Move(temporary, target, overwrite: true);
+            return header;
+        }
+        catch
+        {
+            try
+            {
+                File.Delete(temporary);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // What stopped the write is what the caller has to hear about.
+            }
+            throw;
+        }
     }
 
     /// <summary>Opens a streaming export writing a single PST at <paramref name="path"/> (shortcut for
