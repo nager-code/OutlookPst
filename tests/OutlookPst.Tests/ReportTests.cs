@@ -145,6 +145,33 @@ public sealed class ReportTests : IDisposable
     }
 
     [Fact]
+    public void The_messages_of_the_report_are_the_same_in_every_culture()
+    {
+        var bytes = Mixed();
+        bytes = bytes.AsSpan(0, bytes.Length - 150_000).ToArray();
+
+        var before = System.Globalization.CultureInfo.CurrentCulture;
+        var messages = new Dictionary<string, string[]>();
+        try
+        {
+            // German groups digits with a dot, French with a narrow no-break space, Arabic writes another minus sign.
+            foreach (var name in new[] { "en-US", "de-DE", "fr-FR", "ar-SA" })
+            {
+                System.Globalization.CultureInfo.CurrentCulture = new System.Globalization.CultureInfo(name);
+                messages[name] = Report(bytes).Findings.Select(f => f.Message).ToArray();
+            }
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentCulture = before;
+        }
+
+        var truncated = Assert.Single(messages["en-US"], m => m.StartsWith("The file is ", StringComparison.Ordinal));
+        Assert.Matches(@"^The file is \d{1,3}(,\d{3})+ bytes long", truncated);
+        Assert.All(messages, m => Assert.Equal(messages["en-US"], m.Value));
+    }
+
+    [Fact]
     public void A_header_changed_without_its_checksum_is_found_and_one_put_back_by_its_counter()
     {
         var bytes = Mixed();

@@ -41,3 +41,4 @@ Sie setzen das Regionslimit über den internen Test-Seam der Session. `ScaledLim
 `F24` in `ReaderRepro.cs.txt` (2.4) ist umgedreht als `RtfTests.A_font_for_every_number_does_not_fill_the_memory_of_code_pages` übernommen.
 `ReadmeSnippets.cs.txt` ist als `tests/OutlookPst.Tests/ReadmeSamples.cs` übernommen; `ReadmeTests` hält die Kopie mit der README gleich.
 `S7` in `NdbLtpRepro.cs.txt` (`PstOutputStream.Dispose`) ist umgedreht als die beiden Flush-Tests in `ExportSessionTests` übernommen.
+`S6` in `ReaderRepro.cs.txt` (Kultur im Report) ist umgedreht als `ReportTests.The_messages_of_the_report_are_the_same_in_every_culture` übernommen.

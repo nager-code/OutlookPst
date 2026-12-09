@@ -1,6 +1,8 @@
 using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
+using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
@@ -84,12 +86,46 @@ internal sealed class PstInspector
     // ---------------------------------------------------------------------------------------------------------------
     // Findings
 
-    private void Add(string code, PstFindingSeverity severity, PstFindingArea area, string message, long? offset = null)
+    // The message is written the same way whatever the culture of the machine: the report is compared, stored and
+    // read by programs, and "266,360 bytes" must not become "266.360 bytes" on one machine and "266 360" on another.
+    // Taking only an interpolated string (no string) keeps a message from being put together in the current culture.
+    private void Add(string code, PstFindingSeverity severity, PstFindingArea area,
+        InvariantMessage message, long? offset = null)
     {
         int count = _counts.GetValueOrDefault(code) + 1;
         _counts[code] = count;
+        string text = message.ToStringAndClear();
         if (count <= Math.Max(1, _options.MaxFindingsPerCode))
-            _findings.Add(new PstFinding(code, severity, area, message, Meanings.Of(code), offset));
+            _findings.Add(new PstFinding(code, severity, area, text, Meanings.Of(code), offset));
+    }
+
+    // A part of a message that is put together before it goes in.
+    private static string Invariant(InvariantMessage text) => text.ToStringAndClear();
+
+    /// <summary>A message of a finding, formatted in the invariant culture.</summary>
+    [InterpolatedStringHandler]
+    internal ref struct InvariantMessage
+    {
+        private DefaultInterpolatedStringHandler _inner;
+
+        public InvariantMessage(int literalLength, int formattedCount) =>
+            _inner = new DefaultInterpolatedStringHandler(literalLength, formattedCount, CultureInfo.InvariantCulture);
+
+        public void AppendLiteral(string value) => _inner.AppendLiteral(value);
+
+        public void AppendFormatted<T>(T value) => _inner.AppendFormatted(value);
+
+        public void AppendFormatted<T>(T value, string? format) => _inner.AppendFormatted(value, format);
+
+        public void AppendFormatted<T>(T value, int alignment) => _inner.AppendFormatted(value, alignment);
+
+        public void AppendFormatted<T>(T value, int alignment, string? format) => _inner.AppendFormatted(value, alignment, format);
+
+        public void AppendFormatted(ReadOnlySpan<char> value) => _inner.AppendFormatted(value);
+
+        public void AppendFormatted(string? value) => _inner.AppendFormatted(value);
+
+        public string ToStringAndClear() => _inner.ToStringAndClear();
     }
 
     // A part of the report that fails as a whole is a finding, and the parts after it are still made.
@@ -141,7 +177,7 @@ internal sealed class PstInspector
             header.FullChecksumValid = Crc.Compute(raw.AsSpan(8, 516)) == BinaryPrimitives.ReadUInt32LittleEndian(raw.AsSpan(524));
         if (!header.ChecksumValid || header.FullChecksumValid == false)
             Add("header-checksum", PstFindingSeverity.Error, PstFindingArea.Header,
-                "The header does not match its checksum.", 0);
+                $"The header does not match its checksum.", 0);
 
         byte sentinel = raw[ansi ? 460 : 512];
         if (sentinel != 0x80)
@@ -157,7 +193,7 @@ internal sealed class PstInspector
 
         if (h.AMapValid == 0)
             Add("maps-not-valid", PstFindingSeverity.Notice, PstFindingArea.Header,
-                "The header marks the allocation maps as not valid.");
+                $"The header marks the allocation maps as not valid.");
     }
 
     // What lies after the end the header names: nothing of the file refers to it.
@@ -189,7 +225,7 @@ internal sealed class PstInspector
         if (_layout.Format != PstFormat.Unicode)
         {
             Add("space-not-checked", PstFindingSeverity.Information, PstFindingArea.Space,
-                "The allocation maps are compared with the space in use only in Unicode PST files with 512-byte pages; this file has another format.");
+                $"The allocation maps are compared with the space in use only in Unicode PST files with 512-byte pages; this file has another format.");
             return;
         }
 
@@ -315,8 +351,7 @@ internal sealed class PstInspector
         // Empty space that is set aside can hide nothing: writers leave some where they align what follows.
         if (withoutOwner > 0)
             Add("space-without-owner", region != null && withoutOwnerHolding == 0 ? PstFindingSeverity.Information : PstFindingSeverity.Notice, PstFindingArea.Space,
-                $"The allocation maps mark {withoutOwner:N0} bytes as in use that no page and no block takes" +
-                (region != null ? $"; {withoutOwnerHolding:N0} of them hold data." : "."));
+                $"The allocation maps mark {withoutOwner:N0} bytes as in use that no page and no block takes{(region != null ? Invariant($"; {withoutOwnerHolding:N0} of them hold data.") : ".")}");
         if (ToLong(_reader.Header.CbAMapFree) != free)
             Add("free-count", PstFindingSeverity.Notice, PstFindingArea.Space,
                 $"The header counts {_reader.Header.CbAMapFree:N0} free bytes, the allocation maps show {free:N0}.");
@@ -347,7 +382,7 @@ internal sealed class PstInspector
             }
             catch (PstFormatException ex)
             {
-                Add("block-outside-file", PstFindingSeverity.Error, PstFindingArea.Structure, Sentence(ex.Message));
+                Add("block-outside-file", PstFindingSeverity.Error, PstFindingArea.Structure, $"{Sentence(ex.Message)}");
             }
         });
         storage.BlockTreePages = blockPages;
@@ -446,8 +481,7 @@ internal sealed class PstInspector
                 (expectedLevel >= 0 && level != expectedLevel))
             {
                 Add("tree-layout", PstFindingSeverity.Error, PstFindingArea.Structure,
-                    $"The page of the {tree} B-tree at 0x{ib:X} claims {count} entries of {entrySize} bytes on level {level}" +
-                    (expectedLevel >= 0 ? $", where level {expectedLevel} belongs." : "."), ib);
+                    $"The page of the {tree} B-tree at 0x{ib:X} claims {count} entries of {entrySize} bytes on level {level}{(expectedLevel >= 0 ? Invariant($", where level {expectedLevel} belongs.") : ".")}", ib);
                 continue;
             }
 
@@ -850,7 +884,7 @@ internal sealed class PstInspector
     {
         if (!nodes.ContainsKey(Nid.MessageStore.Value))
         {
-            Add("store-missing", PstFindingSeverity.Error, PstFindingArea.Content, "The file has no message store.");
+            Add("store-missing", PstFindingSeverity.Error, PstFindingArea.Content, $"The file has no message store.");
             return;
         }
 
@@ -862,7 +896,7 @@ internal sealed class PstInspector
                 content.StoreKey = Convert.ToHexString(key);
             content.HasPassword = (ValueReader.Int32(Find(store.Properties, PropertyTags.PstPassword)) ?? 0) != 0;
             if (content.HasPassword)
-                Add("store-password", PstFindingSeverity.Information, PstFindingArea.Content, "The store has a password.");
+                Add("store-password", PstFindingSeverity.Information, PstFindingArea.Content, $"The store has a password.");
         }
         catch (Exception ex) when (IsDamage(ex))
         {
@@ -958,8 +992,7 @@ internal sealed class PstInspector
             }
             if (rowsDamaged > 0)
                 Add("row-unreadable", PstFindingSeverity.Warning, PstFindingArea.Content,
-                    $"The list of the messages of the folder {name} has {rowsDamaged:N0} " + (rowsDamaged == 1 ? "row" : "rows") +
-                    $" whose values cannot be read, first {rowDamage}");
+                    $"The list of the messages of the folder {name} has {rowsDamaged:N0} {(rowsDamaged == 1 ? "row" : "rows")} whose values cannot be read, first {rowDamage}");
 
             if (folder.Read && report.MessageCount != folder.Count)
                 Add("folder-count", PstFindingSeverity.Warning, PstFindingArea.Content,
@@ -1010,7 +1043,7 @@ internal sealed class PstInspector
 
             foreach (uint id in listed)
                 Add("row-without-folder", PstFindingSeverity.Warning, PstFindingArea.Content,
-                    $"The folder {name} lists the folder 0x{id:X}, which is not below it" + (folders.ContainsKey(id) ? "." : ": the file does not have it."));
+                    $"The folder {name} lists the folder 0x{id:X}, which is not below it{(folders.ContainsKey(id) ? "." : ": the file does not have it.")}");
         }
         catch (Exception ex) when (IsDamage(ex))
         {
