@@ -73,3 +73,11 @@ The findings of the security review in `docs/security-review-2026-12.md`:
 - Reading a folder's subfolders stops with a format error past 256 levels of nesting, so a folder whose hierarchy
   table lists itself or a folder above it no longer lets a walk descend without end (or overflow a recursive
   caller's stack).
+- A split or resumable export writes its manifest and its compressed parts through a fresh, unpredictably named
+  temporary file (owner-only for the manifest on Unix) and refuses to follow a symbolic link planted at a part's
+  name, so a local user who can write the output directory can no longer make the export overwrite a file
+  elsewhere.
+- The README shows a `nuget.config` with package source mapping that binds `OutlookPst*` to the GitHub Packages
+  feed, so a package of the same name appearing on nuget.org cannot be pulled in its place.
+- The release workflow builds the packages in a job that cannot write packages and publishes them from a separate
+  tag-only job that builds nothing; its checkouts keep no credentials and its actions are pinned by commit.

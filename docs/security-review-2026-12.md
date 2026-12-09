@@ -65,6 +65,9 @@ Jeder Befund unten ist **mit einem lauffähigen Proof of Concept auf `f770f2d` b
 | S7 | 🟢 behoben: Der Text-Report maskiert jede Zeichenkette aus der Datei (C0/C1-Steuerzeichen, DEL, U+2028/2029, Bidi-Steuerzeichen U+202A–202E und U+2066–2069) über `Esc` als `\uXXXX` und setzt Namen und Pfade mit `Q` in Anführungszeichen; das JSON maskiert ohnehin. So kann kein Name, keine Klasse und kein Pfad eine Zeile oder ein Terminal fälschen. | `ReportTests.Control_characters_and_terminal_escapes_from_the_file_are_escaped_in_the_text_report` (alter Code: rohes ESC, U+202E, NUL und die aus einem Ordnernamen gefälschte Befundzeile standen im Text) |
 | S8 | 🟢 behoben: `PstInspector` liest Nachrichtenklasse und Speichername über `NameOf` (auf 256 Zeichen gekürzt) und hält höchstens `MaxClasses` (1.000) verschiedene Klassen auseinander; alle weiteren fallen unter „(other)“. So sprengt weder eine Flut verschiedener Klassen noch eine einzelne riesige Klasse den Speicher des Reports. | `ReportTests.The_report_bounds_how_many_message_classes_it_keeps_and_how_long_each_is` (alter Code: jede der 1.100 Klassen einzeln gehalten, die Klasse selbst ungekürzt) |
 | S11 | 🟢 behoben: `PstFolder` trägt eine Tiefe; `ReadFolders()` wirft ab `PstConstants.MaxFolderDepth` (256) `PstFormatException`, sodass ein Ordner, der sich selbst oder einen Ordner über ihm als Unterordner listet, den Abstieg nach endlich vielen Schritten beendet statt endlos (bzw. im StackOverflow eines rekursiven Aufrufers). Echte Bäume bleiben weit darunter. | `DamagedFileTests.A_folder_whose_hierarchy_table_lists_itself_stops_with_a_format_error_instead_of_descending_without_end` (alter Code: der Abstieg kam 100.000 Ebenen tief ohne Eingriff) |
+| S9 | 🟢 behoben: Manifest und Zip werden unter einem zufälligen Namen mit `CreateNew` (das Manifest auf Unix nur für den Eigentümer) geschrieben und per `File.Move` über die Zieldatei gezogen; Teile öffnet `OpenPartFile` über eine Symlink-Prüfung (`RefuseSymlink`), die einen vorab gelegten Link ablehnt. So schreibt der Export nicht mehr durch einen Link auf eine fremde Datei. | `ExportSessionTests.A_resumable_manifest_does_not_follow_a_symbolic_link_planted_at_its_temp_name`, `ExportSessionTests.A_split_part_does_not_follow_a_symbolic_link_planted_at_its_name` (alter Code: das Opfer wurde durch den Link überschrieben) |
+| S12 | 🟢 behoben: Das README zeigt eine `nuget.config` mit `packageSourceMapping`, die `OutlookPst*` nur vom GitHub-Feed bezieht und alles Übrige (u. a. `MimeKit`) von nuget.org. Ein fremdes Paket gleichen Namens auf nuget.org kann die Pakete so nicht ersetzen. | Doku — `README.md` |
+| S17 | 🟢 behoben: Bauen und Veröffentlichen sind getrennt — der `pack`-Job hat nur `contents: read` und legt die `.nupkg` als Artefakt ab, ein eigener `publish`-Job mit `packages: write` läuft nur bei Tags und baut nichts. Alle Checkouts setzen `persist-credentials: false`, und die Actions sind per Commit-SHA gepinnt. | Config — `.github/workflows/ci.yml`, `fuzz.yml` |
 
 ## Hoch
 
@@ -303,6 +306,11 @@ Jeder Befund unten ist **mit einem lauffähigen Proof of Concept auf `f770f2d` b
     als Fehler melden.
 * **Probe:** `SecProbeWriter`: `Resumable_manifest_temp_follows_a_planted_symlink_and_clobbers_the_victim`,
   `Split_part_file_follows_a_planted_symlink_and_clobbers_the_victim`.
+* 🟢 **Behoben:** Manifest (`SaveManifest`/`WriteToFreshTemp`) und Zip (`PstPartCompressor`) entstehen unter einem
+  zufälligen, nicht vorhersehbaren Namen mit `FileMode.CreateNew` (das Manifest auf Unix nur für den
+  Eigentümer) und werden erst dann über die Zieldatei gezogen. Teile öffnet `OpenPartFile` über
+  `RefuseSymlink`, das einen Symlink am vorhersehbaren Teilnamen mit `IOException` ablehnt; eine
+  gewöhnliche Datei wird wie bisher überschrieben, ein abgebrochener Teil beim Resume neu geschrieben.
 
 ### S10 Empfänger und MIME-Teile einer EML vervielfachen den Speicher
 
@@ -354,6 +362,8 @@ Jeder Befund unten ist **mit einem lauffähigen Proof of Concept auf `f770f2d` b
 * **Fix:**
   * Im README eine `nuget.config` mit `packageSourceMapping` zeigen: `OutlookPst*` nur vom GitHub-Feed.
   * Besser zusätzlich die Namen auf nuget.org belegen oder dort veröffentlichen und das ID-Präfix reservieren.
+* 🟢 **Behoben:** Das README zeigt eine `nuget.config` mit `packageSourceMapping`, die `OutlookPst*` an den
+  GitHub-Feed bindet und alles Übrige von nuget.org bezieht.
 
 ## Niedrig
 
@@ -427,6 +437,10 @@ Jeder Befund unten ist **mit einem lauffähigen Proof of Concept auf `f770f2d` b
     hoch. Ein eigener Job mit `packages: write` läuft nur bei Tags, baut nichts und lädt die Artefakte herunter.
   * `persist-credentials: false` setzen.
   * Die Actions per Commit-SHA pinnen.
+* 🟢 **Behoben:** Der `pack`-Job hat nur noch `contents: read` und lädt die `.nupkg` als Artefakt hoch; ein neuer
+  `publish`-Job mit `packages: write` läuft nur bei Tags, checkt nichts aus und baut nichts, sondern lädt die
+  Artefakte herunter und pusht sie. Alle Checkouts setzen `persist-credentials: false`, und `ci.yml` wie
+  `fuzz.yml` pinnen jede Action per Commit-SHA (der Kommentar nennt den Tag).
 
 ## Nicht bestätigte Verdachte
 

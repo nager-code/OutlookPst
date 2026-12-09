@@ -554,7 +554,7 @@ public sealed class ExportSessionTests : IDisposable
         foreach (bool async in new[] { false, true })
         {
             var path = _dir.File($"zipped-{async}.pst");
-            Directory.CreateDirectory(path + ".zip.tmp"); // in the way of the archive
+            Directory.CreateDirectory(path + ".zip"); // in the way of the archive, so moving the temp onto it fails
             var session = Pst.CreateSplit(path, maxBytesPerFile: 1_000_000, compress: true);
             session.AddMessage("Inbox", StoreWriterTests.Mail("One", read: true), "IPF.Note");
             Exception? failure = async
@@ -690,5 +690,71 @@ public sealed class ExportSessionTests : IDisposable
         session.Complete();
 
         Assert.Throws<InvalidOperationException>(() => session.AddMessage("Inbox", StoreWriterTests.Mail("Late", read: true)));
+    }
+
+    [Fact]
+    public void A_resumable_manifest_does_not_follow_a_symbolic_link_planted_at_its_temp_name()
+    {
+        if (OperatingSystem.IsWindows()) return; // creating a symbolic link needs privilege on Windows
+        string victim = _dir.File("victim.txt");
+        const string secret = "PRE-EXISTING DATA THE CALLER OWNS";
+        File.WriteAllText(victim, secret);
+        byte[] before = File.ReadAllBytes(victim);
+
+        string outPath = _dir.File("export.pst");
+        File.CreateSymbolicLink(outPath + ".resume.tmp", victim); // the old, predictable temp name
+
+        using (var session = PstExportSession.CreateResumable(outPath))
+        {
+            // The manifest is written at construction — to its own file, not through the planted link.
+            Assert.True(File.Exists(outPath + ".resume"));
+            Assert.StartsWith("OutlookPst resumable export", File.ReadLines(outPath + ".resume").First());
+            session.Complete();
+        }
+
+        // The victim behind the link is byte-for-byte unchanged.
+        Assert.Equal(before, File.ReadAllBytes(victim));
+        Assert.Equal(secret, File.ReadAllText(victim));
+    }
+
+    [Fact]
+    public void A_split_part_does_not_follow_a_symbolic_link_planted_at_its_name()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        string victim = _dir.File("victim.bin");
+        byte[] before = Enumerable.Repeat((byte)0xAB, 8192).ToArray();
+        File.WriteAllBytes(victim, before);
+
+        string path = _dir.File("split.pst");
+        File.CreateSymbolicLink(_dir.File("split-002.pst"), victim); // part 2's predictable name
+
+        var payload = new byte[300_000];
+        var session = Pst.CreateSplit(path, maxBytesPerFile: 1_000_000);
+        try
+        {
+            try
+            {
+                for (int i = 0; i < 12; i++)
+                {
+                    var mail = StoreWriterTests.Mail($"Mail {i:D2}", read: true);
+                    mail.Attachments.Add(new AttachmentItem { FileName = "data.bin", Content = payload });
+                    session.AddMessage("Inbox", mail, "IPF.Note");
+                }
+            }
+            catch (InvalidOperationException)
+            {
+            }
+
+            // The export stops and says why, as when any next part cannot be opened; it does not write the part.
+            var failure = Record.Exception(() => session.Complete());
+            Assert.True(failure is IOException or UnauthorizedAccessException, failure?.ToString());
+        }
+        finally
+        {
+            session.Dispose();
+        }
+
+        // The victim behind the link is byte-for-byte unchanged: the export refused the link, not wrote through it.
+        Assert.Equal(before, File.ReadAllBytes(victim));
     }
 }

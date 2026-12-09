@@ -33,6 +33,29 @@ dotnet add package OutlookPst
 
 On Windows the token can be stored encrypted by leaving out `--store-password-in-clear-text`.
 
+The packages live only on this feed, so pin their names to it with package source mapping: a package called
+`OutlookPst`, `OutlookPst.Eml` or `OutlookPst.Pim` that later shows up on nuget.org then cannot be pulled in their
+place, while the dependency `MimeKit` still comes from nuget.org. Put a `nuget.config` next to the solution:
+
+```xml
+<?xml version="1.0" encoding="utf-8"?>
+<configuration>
+  <packageSources>
+    <clear />
+    <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
+    <add key="nager-code" value="https://nuget.pkg.github.com/nager-code/index.json" />
+  </packageSources>
+  <packageSourceMapping>
+    <packageSource key="nager-code">
+      <package pattern="OutlookPst*" />
+    </packageSource>
+    <packageSource key="nuget.org">
+      <package pattern="*" />
+    </packageSource>
+  </packageSourceMapping>
+</configuration>
+```
+
 ## Writing a PST
 
 Compose a small store in memory and write it in one call:

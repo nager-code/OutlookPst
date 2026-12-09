@@ -556,7 +556,28 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
 
     // Makes the N-th part of an export at a path as a new file (see PartPath).
     private static Func<int, PstOutputStream> OpenPartAt(string path) =>
-        i => new PstOutputStream(new FileStream(PartPath(path, i), FileMode.Create, FileAccess.ReadWrite));
+        i => new PstOutputStream(OpenPartFile(PartPath(path, i)));
+
+    // Opens a part file for writing. It refuses to follow a symbolic link planted at the part's (predictable)
+    // name, so a local attacker who can write the output directory cannot have the export truncate a file
+    // elsewhere; a regular file at the path is overwritten as before, and a crashed part is rewritten on resume.
+    private static FileStream OpenPartFile(string file)
+    {
+        RefuseSymlink(file);
+        return new FileStream(file, FileMode.Create, FileAccess.ReadWrite);
+    }
+
+    // Throws when `file` is a symbolic link, whether or not its target exists. It is not a link, or does not
+    // exist, when ResolveLinkTarget returns null or throws that it is missing.
+    private static void RefuseSymlink(string file)
+    {
+        bool isLink;
+        try { isLink = File.ResolveLinkTarget(file, returnFinalTarget: false) != null; }
+        catch (IOException) { isLink = false; }
+        if (isLink)
+            throw new IOException(
+                $"Refusing to write to '{file}': it is a symbolic link. Remove it or export to another path.");
+    }
 
     // A size limit for the parts has room for more than the head of a file; 0, where it is optional, is no limit.
     private static void CheckSizeLimit(long maxBytesPerFile, bool optional)
@@ -1213,9 +1234,34 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
                 lines.Add(FormattableString.Invariant($"part\t{index}\t{name}"));
             foreach (var (path, kind) in _specialFolders)
                 lines.Add("role\t" + kind + "\t" + Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(path)));
-            string temporary = file + ".tmp";
-            File.WriteAllLines(temporary, lines);
-            File.Move(temporary, file, overwrite: true);
+            // A fresh, unpredictably named temporary (owner-only on Unix), then an atomic move over the
+            // manifest: a symbolic link planted at a guessable "{file}.tmp" can no longer have the write follow
+            // it, and the move replaces the manifest itself without following a link planted there.
+            string temporary = WriteToFreshTemp(file, lines);
+            try { File.Move(temporary, file, overwrite: true); }
+            catch { try { File.Delete(temporary); } catch (IOException) { } throw; }
+        }
+    }
+
+    // Writes the lines to a fresh file next to `finalPath`, named with a random part so it cannot be guessed and
+    // pre-empted by a symbolic link, created only if new (CreateNew) and, on Unix, readable only by its owner.
+    private static string WriteToFreshTemp(string finalPath, List<string> lines)
+    {
+        string dir = Path.GetDirectoryName(finalPath) ?? string.Empty;
+        string prefix = Path.GetFileName(finalPath);
+        while (true)
+        {
+            string temp = Path.Combine(dir, prefix + "." + Guid.NewGuid().ToString("N") + ".tmp");
+            var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None };
+            if (!OperatingSystem.IsWindows())
+                options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+            FileStream stream;
+            try { stream = new FileStream(temp, options); }
+            catch (IOException) when (File.Exists(temp)) { continue; } // a name clash, vanishingly unlikely
+            using (stream)
+            using (var writer = new StreamWriter(stream, new System.Text.UTF8Encoding(false)))
+                foreach (string line in lines) writer.WriteLine(line);
+            return temp;
         }
     }
 
