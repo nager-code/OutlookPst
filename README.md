@@ -21,6 +21,18 @@ one implementation instead of a reader from one project and a writer from anothe
 All packages target .NET 10 and work in trimmed and Native AOT applications: they are built with the trimming and
 AOT analyzers, and CI publishes and runs a Native AOT program that uses them.
 
+Releases are published to the GitHub Packages feed of nager-code and listed under *Packages* of this repository:
+a tag `v1.2.0` publishes version 1.2.0 of all three. GitHub Packages asks for a token even for public packages, so
+add the feed once with a personal access token (classic) that has the `read:packages` scope:
+
+```sh
+dotnet nuget add source https://nuget.pkg.github.com/nager-code/index.json --name nager-code \
+  --username <GitHub user> --password <token> --store-password-in-clear-text
+dotnet add package OutlookPst
+```
+
+On Windows the token can be stored encrypted by leaving out `--store-password-in-clear-text`.
+
 ## Writing a PST
 
 Compose a small store in memory and write it in one call:

@@ -69,6 +69,10 @@ jobs:
     name: NuGet packages
     needs: [test, native-aot]
     runs-on: ubuntu-latest
+    # The token of the run may write packages, so that a tag can publish them. Without a tag nothing is pushed.
+    permissions:
+      contents: read
+      packages: write
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-dotnet@v5
@@ -81,8 +85,12 @@ jobs:
           version=""
           if [ "${GITHUB_REF_TYPE}" = "tag" ]; then version="-p:Version=${GITHUB_REF_NAME#v}"; fi
           dotnet pack OutlookPst.slnx -c Release -o packages $version
-      - uses: actions/upload-artifact@v6
-        with:
-          name: packages
-          if-no-files-found: error
-          path: packages/*
+      # A tag publishes the packages to the GitHub Packages feed of the owner, where they are listed with this
+      # repository. Every other run only checks that they can be built. The feed takes no symbol packages.
+      - name: Publish
+        if: github.ref_type == 'tag'
+        shell: bash
+        env:
+          NUGET_FEED: https://nuget.pkg.github.com/${{ github.repository_owner }}/index.json
+          NUGET_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: dotnet nuget push "packages/*.nupkg" --source "$NUGET_FEED" --api-key "$NUGET_TOKEN" --no-symbols --skip-duplicate
