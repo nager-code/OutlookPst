@@ -1087,6 +1087,28 @@ public sealed partial class StoreWriter
         _ndb.AddNode(node?.Nid ?? new Nid(NidType.HierarchyTable, folder.Nid.Index), bid, sub, node?.ParentNid ?? NoNid);
     }
 
+    // In a file changed in place, the rows of the messages added to a folder go to the end of its contents table,
+    // and the table stays where it is: of a folder with very many messages only a few blocks are written. False
+    // when the table has to be written as a whole: rows leave it, change or move into it, it lacks a column the
+    // new rows fill, or it is not laid out for rows to be added (see TableAppend).
+    private bool TryAddRows(FolderState folder, NodeEntry node)
+    {
+        var copied = folder.Source!;
+        if (_updater == null || copied.IsSearchFolder || copied.RemovedRows.Count > 0 || copied.HasChangedRows || copied.MovedIn.Count > 0)
+            return false;
+        var table = TableAppend.Open(_copy!.Nodes, node);
+        if (table == null) return false;
+        foreach (var (id, type) in ContentsColumns)
+            if (!table.HasColumn(Col(id, type))) return false;
+        foreach (var row in RowsOf(folder))
+            if (!table.Add(row.RowId, ContentsCells(row))) return false;
+        if (table.RowsAdded == 0) return false;
+
+        var (bid, sub) = table.Write(_updater);
+        _ndb.AddNode(node.Nid, bid, sub, node.ParentNid);
+        return true;
+    }
+
     private static Dictionary<uint, byte[]> UpdatedHierarchyCells(Dictionary<uint, byte[]> cells, FolderState child)
     {
         cells[Col(PropertyTags.DisplayName, PropertyType.String)] = Utf16(child.Name);
@@ -1104,6 +1126,7 @@ public sealed partial class StoreWriter
     private void WriteContentsTable(FolderState folder, NodeEntry? node)
     {
         var copied = folder.Source!;
+        if (node is { } existing && TryAddRows(folder, existing)) return;
         var tc = new TableContextBuilder();
         TableContext? table = node is { } n ? TableContext.Read(_copy!.Nodes.OpenNode(n)) : null;
         if (table != null) AddColumnsOf(tc, table);

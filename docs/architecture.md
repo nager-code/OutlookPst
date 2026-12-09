@@ -191,6 +191,22 @@ moved folder its row of the old hierarchy table.
 * **Reference counts follow MS-PST 2.6.1.1.7.** A block referred to once counts 2. A node, a subnode list entry, an
   XBLOCK or XXBLOCK entry and an SIBLOCK entry are references; a block whose count drops below 2 is given up, and the
   blocks it lists lose a reference. The Enron files keep to this without exception.
+* **Rows are added to a contents table where it is.** When all that happens to a folder is that messages are added,
+  their rows go to the end of its contents table (`TableAppend`): the last block of the row matrix is written anew
+  and blocks follow it, the values go into the heap, and the row IDs to the end of the row index. Of the heap only
+  the pages that take them are written (`HeapChange`), and above them the lists of blocks that change
+  (`DataTreeChange`, `SubnodeListChange`); every other block of the table is referred to once more and stays. One
+  message added to a folder of 100,000 writes about 55 KB, where the table written as a whole takes 37 MB. A page of
+  the heap is written as Outlook writes it: the page map after the last item, the rest of the block free, a full
+  block unless it is the last page, and its fill level noted. The Enron mailboxes have this layout in each of their
+  376 pages that are not the last one of a table. The last item of each level of the row index grows where it is,
+  and room for it to get full is kept in its page, so values do not fill the page and force it out. An item without
+  room moves to another page and leaves its place to later values; a full one gets a new item beside it.
+  The table is written as a whole, as in a copy, when rows leave it, change or move into it, when it keeps its rows
+  in its heap (a table of few rows), when it lacks a column the new rows fill, when a value is too large for the
+  heap (more than 3580 bytes), and when more than 16 MB are added at once, which are held until they are written.
+  The tables of the Enron mailboxes lack columns this library fills, so the first message added to one of their
+  folders writes the table once, with the columns; the messages after it go to its end.
 * **The header is written last.** `NdbUpdater.Commit` writes, waiting for the disk after each step: the header with
   the maps marked as not valid; the maps with the space taken, the map pages of new regions, the density list
   cleared (Outlook rebuilds it) and the new length; the header with the new B-trees, still marked as not valid; the
@@ -214,6 +230,9 @@ free space in the header agree with the B-trees, and that every block counts its
 mailboxes up to 357 MB and on the Outlook file of java-libpst with a valid density list; read the results with
 XstReader; and stop a change at every write, flush and length change, once with the unflushed writes lost and once
 with them on the disk, checking that the file is as it was or as it would be and that the next change leaves it whole.
+Rows are added to tables at every edge (a block of rows that is full, an item of the index that is full, an index
+that gets a level more, a list of blocks that becomes a list of lists) and to the contents tables of the Enron
+mailboxes; `TableConsistency` then checks every page of the heap and every record of the row index.
 
 ## Threading
 

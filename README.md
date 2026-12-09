@@ -134,7 +134,9 @@ correctly, leaves nothing to find. To prove that a file is unchanged, compare it
 
 A PST is changed in place: messages and folders are moved, renamed, marked as read or unread, given or relieved of
 properties, deleted and added, and everything else stays where it is in the file. Messages and folders are named by
-their node IDs (`PstMessageSummary.Nid`, `PstFolder.Nid`), which stay the same from one opening to the next.
+their node IDs (`PstMessageSummary.Nid`, `PstFolder.Nid`), which stay the same from one opening to the next. A
+message added to a folder goes to the end of the folder's list of messages: that takes a few blocks, however many
+messages the folder has.
 
 ```csharp
 using OutlookPst;
