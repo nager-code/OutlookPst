@@ -261,7 +261,7 @@ public sealed partial class StoreWriter
         if (source == null) throw new ArgumentNullException(nameof(source));
         BeginFrom(source, options ?? new PstCopyOptions(), () =>
         {
-            var writer = new NdbWriter(output);
+            var writer = new NdbWriter(output, RegionLimit);
             writer.ReserveNids(source.Header.Rgnid);
             _writer = writer;
             return (writer, new NodeCopier(source.Nodes, writer));
@@ -372,7 +372,10 @@ public sealed partial class StoreWriter
 
         foreach (var folder in folders.Values.OrderBy(f => f.Nid.Value))
             if (!leftFolders.Contains(folder.Nid.Value))
+            {
                 _allFolders.Add(folder);
+                if (_writer != null) _pendingFolderBytes += CopiedFolderBytes(source.Nodes, folder);
+            }
         _leftOutFolders.UnionWith(leftFolders);
         _topState = top;
         foreach (var (kind, folder) in roles)
@@ -947,6 +950,37 @@ public sealed partial class StoreWriter
 
         if (_named.HasNewNames) BuildNameToIdMap();
         else if (_copyStoreNodes.TryGetValue(Nid.NameToIdMap.Value, out var map)) _copier.CopyNode(map);
+    }
+
+    // At most what writing the nodes of a copied folder again takes: what they take in the source, with the blocks
+    // their data and subnodes lie in, and a quarter more for a table built anew, which may be less compact. A
+    // folder whose nodes cannot be measured counts as many rows of CopiedRowBytes as it has messages.
+    private static long CopiedFolderBytes(NdbReader source, FolderState folder)
+    {
+        var copied = folder.Source!;
+        long bytes = 0, blocks = 0;
+        try
+        {
+            foreach (var node in copied.Nodes.Values)
+            {
+                var data = source.ReadData(node.DataBid);
+                bytes += data.Length;
+                blocks += data.BlockCount + 1;
+                foreach (var subnode in source.ReadSubnodeMap(node.SubnodeBid).Values)
+                {
+                    var subnodeData = source.ReadData(subnode.BidData);
+                    bytes += subnodeData.Length;
+                    blocks += subnodeData.BlockCount + 1;
+                }
+            }
+        }
+        catch (PstFormatException)
+        {
+            bytes = (long)copied.MessageCount * CopiedRowBytes;
+            blocks = 0;
+        }
+        return FolderBytes(folder.Name) + bytes + bytes / 4
+            + blocks * (PstConstants.BlockTrailerSize + PstConstants.BlockAlignment);
     }
 
     private static FolderState? RoleOf(Dictionary<SpecialFolder, FolderState> roles, SpecialFolder kind) =>

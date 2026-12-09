@@ -67,6 +67,14 @@ public sealed partial class StoreWriter : IDisposable
     private int _rowsInMemory;
     private bool _spoolFailed;
 
+    // What completing the store still writes apart from the B-trees, at most: the folders with their property
+    // contexts and tables, and the rows of their contents tables (see BytesToComplete).
+    private long _pendingFolderBytes;
+    private long _pendingRowBytes;
+
+    /// <summary>The allocation map regions the items of a new file may fill; fewer in the tests.</summary>
+    internal int RegionLimit { get; set; } = PstConstants.MaxAMapRegions;
+
     /// <summary>Where the temporary file of the folder listings is made; the directory for temporary files when null.</summary>
     internal string? SpoolDirectory { get; set; }
 
@@ -141,7 +149,7 @@ public sealed partial class StoreWriter : IDisposable
     {
         if (_begun) throw new InvalidOperationException("This StoreWriter has already begun.");
         _begun = true;
-        _ndb = _writer = new NdbWriter(output);
+        _ndb = _writer = new NdbWriter(output, RegionLimit);
         _named = new NamedPropertyRegistry();
         _storeUid = Guid.NewGuid().ToByteArray();
         _nextFolderIdx = 0x401;
@@ -331,7 +339,99 @@ public sealed partial class StoreWriter : IDisposable
         if ((m.Flags & PropertyTags.MsgFlagRead) == 0) folder.UnreadCount++;
         folder.Rows.Add(row);
         _rowsInMemory++;
+        _pendingRowBytes += RowBytes(row);
     }
+
+    // ----- What is still to be written -----
+
+    // At most what the property context of a folder, its three tables and its row in the hierarchy table of its
+    // parent take, apart from the rows of its contents table (a new folder takes about 1.3 KB).
+    private static long FolderBytes(string name) => 4096 + 4L * name.Length;
+
+    // At most what a row of a message in a contents table of a copied folder takes, whose values are not known
+    // before the table is written. Outlook keeps long values of a row (the names of many recipients) in subnodes.
+    private const long CopiedRowBytes = 2048;
+
+    // At most what the store's own nodes take: its property context, the search and receive folder tables, the
+    // nodes of the search root and the finder.
+    private const long StoreBytes = 128 * 1024;
+
+    // At most what a row adds to the contents table of its folder: its cells, its record in the row index, and
+    // each value of variable length in the heap, with half as much again for the room a heap page may leave unused
+    // (two values of a little more than a third of a page fill no more than two thirds of it), or, when it is too
+    // long for the heap, in a block and a subnode of its own.
+    private static long RowBytes(in ContentsRow row) =>
+        ContentsRowBytes + 8 + Variable(16) // the conversation ID
+        + Variable(row.MessageClass) + Variable(row.Subject) + Variable(row.Sender) + Variable(row.DisplayTo)
+        + Variable(row.DisplayCc) + Variable(row.ConversationTopic) + Variable(row.ConversationIndex?.Length ?? 0);
+
+    private static long Variable(string? text) => Variable(2L * (text?.Length ?? 0));
+
+    private static long Variable(long bytes) => bytes <= HeapOnNodeBuilder.MaxItemSize
+        ? (bytes + 2) * 3 / 2
+        : bytes + (bytes / PstConstants.MaxBlockDataSize + 2) * (PstConstants.BlockTrailerSize + PstConstants.BlockAlignment) + 64;
+
+    /// <summary>
+    /// At most how many bytes completing the store adds to a new file: the folders, their tables with the rows of
+    /// every message added, the store's own nodes, the names of the named properties and the two B-trees. An export
+    /// rolls into a new part before this would no longer fit. 0 for a file changed in place, which does not roll.
+    /// </summary>
+    internal long BytesToComplete()
+    {
+        if (_writer == null) return 0;
+        long data = _pendingFolderBytes + _pendingRowBytes + StoreBytes + _named.EncodedBytes;
+        long folders = _allFolders.Count;
+        // Tables and property contexts take many blocks that are not full: one for every 2 KB is more than they take.
+        return _writer.BytesToFinish(data, blocks: data / 2048 + 4 * folders + 64, nodes: 4 * folders + 32);
+    }
+
+    /// <summary>
+    /// At most about how many bytes writing <paramref name="m"/> adds to a new file: its attachments, with the
+    /// messages attached to it, its texts and its properties, and the blocks they take. An export rolls into a new
+    /// part before an item that would not fit. Never fails: what <see cref="AddMessage"/> refuses (an item nested
+    /// too deeply, a list holding null) is counted as far as it can be, and refused there.
+    /// </summary>
+    internal static long EstimatedBytes(MessageItem m)
+    {
+        if (m == null) throw new ArgumentNullException(nameof(m));
+        long bytes = 0;
+        // Iterative, and no deeper than AddMessage allows, as an item may attach itself.
+        var pending = new Stack<(MessageItem Item, int Depth)>();
+        pending.Push((m, 0));
+        while (pending.Count > 0)
+        {
+            var (item, depth) = pending.Pop();
+            // The property context, the tables of recipients and attachments, and what is not counted below.
+            bytes += 8 * 1024 + (item.ConversationIndex?.Length ?? 0) + 2 * (
+                Length(item.MessageClass) + Length(item.Subject) + Length(item.Body) + Length(item.BodyHtml)
+                + Length(item.DisplayTo) + Length(item.DisplayCc) + Length(item.DisplayBcc) + Length(item.SenderName)
+                + Length(item.SenderEmail) + Length(item.ConversationTopic) + Length(item.InReplyTo)
+                + Length(item.References) + Length(item.TransportHeaders) + Length(item.InternetMessageId));
+            foreach (string category in item.Categories) bytes += 16 + 2 * Length(category);
+            foreach (var recipient in item.Recipients.Concat(item.ReplyTo))
+                bytes += 512 + 4 * (Length(recipient?.DisplayName) + Length(recipient?.EmailAddress));
+            foreach (var property in item.Properties) bytes += 16 + (property?.ValueLength ?? 0);
+            foreach (var named in item.NamedProperties) bytes += 16 + (named?.Data.Length ?? 0);
+            foreach (var attachment in item.Attachments)
+            {
+                if (attachment == null) continue;
+                bytes += 1024 + 2 * (Length(attachment.FileName) + Length(attachment.MimeType) + Length(attachment.ContentId));
+                if (attachment.EmbeddedMessage != null)
+                {
+                    if (depth < MaxAttachedMessageDepth) pending.Push((attachment.EmbeddedMessage, depth + 1));
+                }
+                else
+                {
+                    bytes += attachment.OpenContent != null ? Math.Max(0, attachment.ContentLength) : attachment.Content?.Length ?? 0;
+                }
+            }
+        }
+        // Block trailers and alignment, the blocks that list the blocks of a long value, the pages of the
+        // allocation maps, and the end of a region a block does not fit in.
+        return bytes + bytes / 16;
+    }
+
+    private static long Length(string? text) => text?.Length ?? 0;
 
     private static int EffectiveFlags(MessageItem m)
     {
@@ -388,6 +488,8 @@ public sealed partial class StoreWriter : IDisposable
     public PstHeader Complete()
     {
         if (IsDamaged) throw new InvalidOperationException("The store is damaged by an earlier failure and cannot be completed.");
+        // What completes the store may use the space kept for it past the regions the items may fill.
+        _writer?.BeginCompletion();
         if (_copy != null)
         {
             CompleteCopy();
@@ -408,6 +510,7 @@ public sealed partial class StoreWriter : IDisposable
     {
         var fs = new FolderState { Nid = nid, ParentNid = parentNid, Name = name, ContainerClass = containerClass };
         _allFolders.Add(fs);
+        _pendingFolderBytes += FolderBytes(name);
         return fs;
     }
 
@@ -1140,6 +1243,13 @@ public sealed partial class StoreWriter : IDisposable
         (0x0E3C, PropertyType.Binary),        // replication
         (0x0E3D, PropertyType.Binary),        // replication
     };
+
+    // The cells of a row of a contents table: the row ID and its version, each value of a fixed size up to 8 bytes,
+    // and a reference of 4 bytes to any other in the heap; and the bits that say which cells exist. Declared after
+    // ContentsColumns, which it is computed from.
+    private static readonly long ContentsRowBytes = 8
+        + ContentsColumns.Sum(c => PropertyTypes.FixedSize(c.Type) is > 0 and <= 8 ? PropertyTypes.FixedSize(c.Type) : 4)
+        + (ContentsColumns.Length + 2 + 7) / 8;
 
     private static readonly (ushort Id, PropertyType Type)[] AssocContentsColumns =
     {

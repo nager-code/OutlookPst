@@ -148,13 +148,13 @@ public sealed class PstExportSession : IDisposable
     private readonly int _progressInterval;                  // report every N items
     private readonly bool _supportsCheckpoint;               // true when parts get distinct file names
     private readonly bool _canRoll;                          // true when we own the outputs (can open a new part)
-    private readonly long _rollThreshold;                    // roll into the next part at this many bytes
+    private readonly long _rollThreshold;                    // a part stays below this many bytes
+    private readonly int _regionLimit;                       // the regions the items of a part may fill
 
-    // Default size at which an unsplit file-backed export rolls into the next numbered part, and the
-    // ceiling no part may cross (just under the writer's region cap, leaving room for the finalize
-    // pass). Both stay below the 50 GB at which Outlook stops accepting a data file.
+    // Default size an unsplit file-backed export keeps a part below before it rolls into the next numbered part.
+    // No part may grow past the regions the items of a file may fill (PstConstants.MaxSingleFileBytes); completing
+    // it may take some more, and it stays below the size at which Outlook warns that a data file is nearly full.
     private const long DefaultAutoRollBytes = 44L * 1024 * 1024 * 1024;
-    private static readonly long SafeMaxPartBytes = PstConstants.MaxSingleFileBytes - (128L * 1024 * 1024);
 
     private StoreWriter _store;
     private PstOutputStream? _output;                        // null when the file is changed in place
@@ -164,6 +164,7 @@ public sealed class PstExportSession : IDisposable
     private long _itemsWritten;
     private long _itemsInCurrentPart;
     private bool _foldersInCurrentPart;                      // a folder was asked for by name, without an item
+    private bool _currentPartIsCopy;                         // the part holds what a copy took over from its source
     private volatile Exception? _fault;
     private int _completed;
 
@@ -171,7 +172,8 @@ public sealed class PstExportSession : IDisposable
         bool ownsOutputs, long maxBytes, string storeDisplayName, int queueCapacity,
         IProgress<ExportProgress>? progress, int progressInterval,
         bool supportsCheckpoint = false, int startPartIndex = 1, long autoRollBytes = 0,
-        bool compress = false, Action<StoreWriter, PstOutputStream?>? begin = null, InPlaceFile? inPlace = null)
+        bool compress = false, Action<StoreWriter, PstOutputStream?>? begin = null, InPlaceFile? inPlace = null,
+        int regionLimit = PstConstants.MaxAMapRegions)
     {
         _openOutput = openOutput;
         _partName = partName;
@@ -182,15 +184,18 @@ public sealed class PstExportSession : IDisposable
         _progress = progress;
         _progressInterval = progressInterval > 0 ? progressInterval : 1;
         _supportsCheckpoint = supportsCheckpoint;
-        // We roll at the caller's split size if given, otherwise the safe default — but never past the
-        // ceiling. A caller-owned output stream can't roll, so it relies on the writer's backstop instead.
+        // A part stays below the caller's split size if given, otherwise below the default, and never grows past the
+        // regions the items of a file may fill. A caller-owned output stream can't roll; the writer refuses what
+        // does not fit in it.
         _canRoll = ownsOutputs;
+        _regionLimit = regionLimit;
         long requested = maxBytes > 0 ? maxBytes : (autoRollBytes > 0 ? autoRollBytes : DefaultAutoRollBytes);
-        _rollThreshold = Math.Min(requested, SafeMaxPartBytes);
+        _rollThreshold = Math.Min(requested, (long)regionLimit * PstConstants.AMapSpan);
         _partIndex = startPartIndex;
         _inPlace = inPlace;
+        _currentPartIsCopy = begin != null && inPlace == null;
         if (inPlace == null) _output = _openOutput(_partIndex);
-        _store = new StoreWriter { StoreDisplayName = _displayName };
+        _store = new StoreWriter { StoreDisplayName = _displayName, RegionLimit = regionLimit };
         try
         {
             if (begin != null)
@@ -233,15 +238,17 @@ public sealed class PstExportSession : IDisposable
             progress, progressInterval, compress: compress);
     }
 
-    // Test seam: a file-backed session that rolls at a caller-chosen (small) size so the auto-roll
-    // behavior can be exercised without generating multiple gigabytes.
+    // Test seam: a file-backed session that rolls at a caller-chosen (small) size, or whose files may fill fewer
+    // regions, so the auto-roll behavior can be exercised without generating multiple gigabytes.
     internal static PstExportSession CreateWithAutoRoll(string path, long autoRollBytes,
-        string storeDisplayName = "Personal Folders", int queueCapacity = 1024, bool compress = false)
+        string storeDisplayName = "Personal Folders", int queueCapacity = 1024, bool compress = false,
+        int regionLimit = PstConstants.MaxAMapRegions)
     {
         return new PstExportSession(
             i => new PstOutputStream(new FileStream(PartPath(path, i), FileMode.Create, FileAccess.ReadWrite)),
             i => PartPath(path, i), ownsOutputs: true, maxBytes: 0, storeDisplayName, queueCapacity,
-            progress: null, progressInterval: 256, autoRollBytes: autoRollBytes, compress: compress);
+            progress: null, progressInterval: 256, autoRollBytes: autoRollBytes, compress: compress,
+            regionLimit: regionLimit);
     }
 
     /// <summary>
@@ -264,7 +271,12 @@ public sealed class PstExportSession : IDisposable
     /// </exception>
     /// <exception cref="PstFormatException">The source is damaged. The file at <paramref name="path"/> is removed again.</exception>
     public static PstExportSession CreateCopy(PstFile source, string path, PstCopyOptions? options = null,
-        int queueCapacity = 1024, IProgress<ExportProgress>? progress = null, int progressInterval = 256)
+        int queueCapacity = 1024, IProgress<ExportProgress>? progress = null, int progressInterval = 256) =>
+        CreateCopyWithRegionLimit(source, path, options, queueCapacity, progress, progressInterval, PstConstants.MaxAMapRegions);
+
+    // Test seam: a copy whose files may fill fewer regions.
+    internal static PstExportSession CreateCopyWithRegionLimit(PstFile source, string path, PstCopyOptions? options,
+        int queueCapacity, IProgress<ExportProgress>? progress, int progressInterval, int regionLimit)
     {
         if (source == null) throw new ArgumentNullException(nameof(source));
         if (path == null) throw new ArgumentNullException(nameof(path));
@@ -278,7 +290,7 @@ public sealed class PstExportSession : IDisposable
                 i => new PstOutputStream(new FileStream(PartPath(path, i), FileMode.Create, FileAccess.ReadWrite)),
                 i => PartPath(path, i), ownsOutputs: true, maxBytes: 0, options?.StoreDisplayName ?? string.Empty,
                 queueCapacity, progress, progressInterval,
-                begin: (store, output) => store.BeginCopy(output!, source, options));
+                begin: (store, output) => store.BeginCopy(output!, source, options), regionLimit: regionLimit);
         }
         catch
         {
@@ -398,7 +410,9 @@ public sealed class PstExportSession : IDisposable
 
     /// <summary>
     /// Creates a split export: the first file is <paramref name="path"/>, then "name-002.ext",
-    /// "name-003.ext", … each rolled over once the current file reaches <paramref name="maxBytesPerFile"/>.
+    /// "name-003.ext", … A new file is started before an item that would take the current one past
+    /// <paramref name="maxBytesPerFile"/> once it is completed, so every file stays below it, except one that holds
+    /// a single item larger than that. A threshold above <see cref="PstConstants.MaxSingleFileBytes"/> counts as that.
     /// </summary>
     public static PstExportSession CreateSplit(string path, long maxBytesPerFile,
         string storeDisplayName = "Personal Folders", int queueCapacity = 1024,
@@ -658,8 +672,12 @@ public sealed class PstExportSession : IDisposable
                     continue;
                 }
 
-                // A full part is sealed only when another item comes, so the last part is never left empty.
-                if (work.Item != null && _canRoll && _itemsInCurrentPart > 0 && OutputPosition >= _rollThreshold)
+                // A part is sealed only when another item comes that would take it past the threshold once it is
+                // completed, so the last part is never left empty. An item that does not fit in an empty part
+                // either is written to it all the same: the part then grows past a threshold set by the caller,
+                // or, past the size the items of a file may fill, the writer refuses the item.
+                if (work.Item != null && _canRoll && (_itemsInCurrentPart > 0 || _currentPartIsCopy)
+                    && OutputPosition + _store.BytesToComplete() + StoreWriter.EstimatedBytes(work.Item) > _rollThreshold)
                     RollToNextPart();
 
                 var folder = _store.GetOrCreateFolder(work.FolderPath, work.ContainerClass);
@@ -807,7 +825,7 @@ public sealed class PstExportSession : IDisposable
     {
         // The part counts as the current one only once it is open: until then the last one finished is.
         var output = _openOutput(_partIndex + 1);
-        var store = new StoreWriter { StoreDisplayName = _displayName };
+        var store = new StoreWriter { StoreDisplayName = _displayName, RegionLimit = _regionLimit };
         try
         {
             store.Begin(output);
@@ -831,6 +849,7 @@ public sealed class PstExportSession : IDisposable
             _store.SetSpecialFolder(_store.GetOrCreateFolder(path, null), kind);
         _itemsInCurrentPart = 0;
         _foldersInCurrentPart = false;
+        _currentPartIsCopy = false;
     }
 
     // Seals the current part durably and opens the next; used by size-based splitting and Checkpoint.

@@ -124,14 +124,27 @@ public static class PstConstants
     public const int AMapsPerFPMap = 31744;
 
     /// <summary>
-    /// Maximum AMap regions per single file (about 47 GB), just under the 50 GB at which Outlook stops
-    /// accepting a data file. A 20 GB file was opened in Outlook and scanned; larger files follow the
-    /// same map cadence but have not been opened in Outlook.
+    /// Maximum AMap regions the items of a single file may fill (about 47.7 GB). Completing the file may add
+    /// <see cref="CompletionReserveRegions"/> more, so that a file stays under the 47.5 GiB (51.0 GB) at which
+    /// Outlook starts to refuse new items in a data file by default (WarnLargeFileSize) and well under the 50 GiB
+    /// it accepts at most (MaxLargeFileSize). A 20 GB file was opened in Outlook and scanned; larger files follow
+    /// the same map cadence but have not been opened in Outlook.
     /// </summary>
     public const int MaxAMapRegions = 188000;
 
-    /// <summary>The hard byte ceiling for a single file: <see cref="MaxAMapRegions"/> × <see cref="AMapSpan"/>
-    /// (≈ 47 GB). Streaming sessions roll into a new numbered part well before this; it is only a
-    /// backstop for outputs that can't roll (a caller-owned stream, or a single item larger than a part).</summary>
-    public const long MaxSingleFileBytes = (long)MaxAMapRegions * AMapSpan; // ~3,555,328,000
+    /// <summary>
+    /// The regions kept for completing a file beyond <see cref="MaxAMapRegions"/> (about 2 GB): the folders, their
+    /// tables and the B-trees are written when a file is completed, after its items. An export rolls into the
+    /// next part before it needs them; they keep a file whole that was estimated short.
+    /// </summary>
+    internal const int CompletionReserveRegions = MaxAMapRegions / CompletionReserveDivisor;
+
+    // The reserve for completing a file is this part of the regions its items may fill, also with fewer of them.
+    internal const int CompletionReserveDivisor = 24;
+
+    /// <summary>The bytes the items of a single file may fill: <see cref="MaxAMapRegions"/> × <see cref="AMapSpan"/>
+    /// (47,742,976,000). Streaming sessions roll into a new numbered part before an item, with what completing
+    /// the part writes, would go past it; it is a backstop for outputs that can't roll (a caller-owned
+    /// stream).</summary>
+    public const long MaxSingleFileBytes = (long)MaxAMapRegions * AMapSpan;
 }

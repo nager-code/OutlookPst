@@ -65,6 +65,12 @@ public sealed class NamedPropertyRegistry
     /// <summary>True when names were added to those taken over with <see cref="From"/>, or to an empty registry.</summary>
     public bool HasNewNames => _entries.Count > _takenOver;
 
+    // At most what the name-to-ID map of these names takes in a file: its property context with the GUID, entry
+    // and string streams, an entry of 8 bytes in a bucket for each name, and the buckets, counted twice for the
+    // room a heap or a block may leave unused.
+    internal long EncodedBytes =>
+        16L * 1024 + 2 * (16L * _guids.Count + 16L * _entries.Count + _stringStream.Count + 32L * BucketCount);
+
     /// <summary>Resolves a named property to its NPID, assigning a new one on first use.</summary>
     public ushort Resolve(NamedProperty named)
     {
