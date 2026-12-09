@@ -620,6 +620,25 @@ public sealed class ExportSessionTests : IDisposable
     }
 
     [Fact]
+    public void A_size_limit_that_leaves_no_room_for_a_file_is_refused_before_a_file_is_opened()
+    {
+        // A part needs more than the bytes before the first allocation map (0x4400). A split export needs a limit;
+        // for one that is resumed or can be resumed, 0 is none.
+        var path = _dir.File("limit.pst");
+        Assert.Throws<ArgumentOutOfRangeException>("maxBytesPerFile", () => PstExportSession.CreateSplit(path, 0));
+        Assert.Throws<ArgumentOutOfRangeException>("maxBytesPerFile", () => PstExportSession.CreateSplit(path, 0x4400));
+        Assert.Throws<ArgumentOutOfRangeException>("maxBytesPerFile", () => PstExportSession.CreateResumable(path, 0x4400));
+        Assert.Throws<ArgumentOutOfRangeException>("maxBytesPerFile", () => PstExportSession.Resume(path, -1));
+        Assert.Empty(Directory.GetFiles(_dir.Path));
+
+        using (var session = PstExportSession.CreateResumable(path, 0))
+            session.Complete();
+        using (var session = PstExportSession.CreateSplit(path, 0x4401))
+            session.Complete();
+        Assert.True(File.Exists(path));
+    }
+
+    [Fact]
     public void A_progress_handler_that_throws_stops_nothing()
     {
         var path = _dir.File("progress.pst");

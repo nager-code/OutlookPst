@@ -290,7 +290,7 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
         bool compress = false)
     {
         return new PstExportSession(
-            i => new PstOutputStream(new FileStream(PartPath(path, i), FileMode.Create, FileAccess.ReadWrite)),
+            OpenPartAt(path),
             i => PartPath(path, i), ownsOutputs: true, maxBytes: 0, storeDisplayName, queueCapacity,
             progress, progressInterval, compress: compress);
     }
@@ -302,7 +302,7 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
         int regionLimit = PstConstants.MaxAMapRegions)
     {
         return new PstExportSession(
-            i => new PstOutputStream(new FileStream(PartPath(path, i), FileMode.Create, FileAccess.ReadWrite)),
+            OpenPartAt(path),
             i => PartPath(path, i), ownsOutputs: true, maxBytes: 0, storeDisplayName, queueCapacity,
             progress: null, progressInterval: 256, autoRollBytes: autoRollBytes, compress: compress,
             regionLimit: regionLimit);
@@ -349,7 +349,7 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
         try
         {
             return new PstExportSession(
-                i => new PstOutputStream(new FileStream(PartPath(path, i), FileMode.Create, FileAccess.ReadWrite)),
+                OpenPartAt(path),
                 i => PartPath(path, i), ownsOutputs: true, maxBytes: 0, options?.StoreDisplayName ?? string.Empty,
                 queueCapacity, progress, progressInterval,
                 begin: (store, output) => store.BeginCopy(output!, source, options), regionLimit: regionLimit);
@@ -486,10 +486,9 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
         string storeDisplayName = "Personal Folders", int queueCapacity = 1024,
         IProgress<ExportProgress>? progress = null, int progressInterval = 256, bool compress = false)
     {
-        if (maxBytesPerFile <= PstConstants.FirstAMapOffset)
-            throw new ArgumentOutOfRangeException(nameof(maxBytesPerFile), "Threshold is unreasonably small.");
+        CheckSizeLimit(maxBytesPerFile, optional: false);
         return new PstExportSession(
-            i => new PstOutputStream(new FileStream(PartPath(path, i), FileMode.Create, FileAccess.ReadWrite)),
+            OpenPartAt(path),
             i => PartPath(path, i), ownsOutputs: true, maxBytesPerFile, storeDisplayName, queueCapacity,
             progress, progressInterval, supportsCheckpoint: true, compress: compress);
     }
@@ -510,10 +509,9 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
         string storeDisplayName = "Personal Folders", int queueCapacity = 1024,
         IProgress<ExportProgress>? progress = null, int progressInterval = 256, bool compress = false)
     {
-        if (maxBytesPerFile != 0 && maxBytesPerFile <= PstConstants.FirstAMapOffset)
-            throw new ArgumentOutOfRangeException(nameof(maxBytesPerFile), "Threshold is unreasonably small.");
+        CheckSizeLimit(maxBytesPerFile, optional: true);
         var session = new PstExportSession(
-            i => new PstOutputStream(new FileStream(PartPath(path, i), FileMode.Create, FileAccess.ReadWrite)),
+            OpenPartAt(path),
             i => PartPath(path, i), ownsOutputs: true, maxBytesPerFile, storeDisplayName, queueCapacity,
             progress, progressInterval, supportsCheckpoint: true, compress: compress);
         // A new export takes over neither the parts nor the roles of an earlier one at the same place.
@@ -540,13 +538,12 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
         string storeDisplayName = "Personal Folders", int queueCapacity = 1024,
         IProgress<ExportProgress>? progress = null, int progressInterval = 256, bool compress = false)
     {
-        if (maxBytesPerFile != 0 && maxBytesPerFile <= PstConstants.FirstAMapOffset)
-            throw new ArgumentOutOfRangeException(nameof(maxBytesPerFile), "Threshold is unreasonably small.");
+        CheckSizeLimit(maxBytesPerFile, optional: true);
         var manifest = ReadManifest(ManifestPath(path));
         var finished = manifest?.Parts ?? ScanFinishedParts(path);
         int next = finished.Count == 0 ? 1 : finished.Max(p => p.Index) + 1;
         var session = new PstExportSession(
-            i => new PstOutputStream(new FileStream(PartPath(path, i), FileMode.Create, FileAccess.ReadWrite)),
+            OpenPartAt(path),
             i => PartPath(path, i), ownsOutputs: true, maxBytesPerFile, storeDisplayName, queueCapacity,
             progress, progressInterval, supportsCheckpoint: true, startPartIndex: next, compress: compress);
         lock (session._manifestLock) session._manifestParts.AddRange(finished);
@@ -555,6 +552,18 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
         foreach (var (folderPath, kind) in manifest?.Roles ?? [])
             session.SetSpecialFolder(folderPath, kind);
         return session;
+    }
+
+    // Makes the N-th part of an export at a path as a new file (see PartPath).
+    private static Func<int, PstOutputStream> OpenPartAt(string path) =>
+        i => new PstOutputStream(new FileStream(PartPath(path, i), FileMode.Create, FileAccess.ReadWrite));
+
+    // A size limit for the parts has room for more than the head of a file; 0, where it is optional, is no limit.
+    private static void CheckSizeLimit(long maxBytesPerFile, bool optional)
+    {
+        if ((maxBytesPerFile != 0 || !optional) && maxBytesPerFile <= PstConstants.FirstAMapOffset)
+            throw new ArgumentOutOfRangeException(nameof(maxBytesPerFile), maxBytesPerFile,
+                $"A part has to be allowed more than the {PstConstants.FirstAMapOffset} bytes before the first allocation map of a file.");
     }
 
     // The file name of the N-th part: part 1 is the given path; later parts get a "-NNN" suffix.
