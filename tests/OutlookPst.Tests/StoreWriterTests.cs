@@ -44,20 +44,40 @@ public sealed class StoreWriterTests : IDisposable
     }
 
     [Fact]
-    public void The_temporary_file_of_the_rows_is_for_its_owner_alone()
+    public void The_temporary_file_of_the_rows_has_no_name_and_is_for_its_owner_alone()
     {
         if (OperatingSystem.IsWindows()) return; // there the directory for temporary files is the user's own
 
         var spool = _dir.File("spool");
         Directory.CreateDirectory(spool);
-        using var file = new FileStream(_dir.File("mode.pst"), FileMode.Create, FileAccess.ReadWrite);
-        using var output = new PstOutputStream(file);
-        using var store = new StoreWriter { MaxRowsInMemory = 1, SpoolDirectory = spool };
-        store.Begin(output);
-        store.AddMessage(store.GetOrCreateFolder("Inbox", "IPF.Note"), Mail("Quarterly results: confidential", read: true));
+        var path = _dir.File("mode.pst");
+        using (var file = new FileStream(path, FileMode.Create, FileAccess.ReadWrite))
+        using (var output = new PstOutputStream(file))
+        using (var store = new StoreWriter { MaxRowsInMemory = 1, SpoolDirectory = spool })
+        {
+            store.Begin(output);
+            var inbox = store.GetOrCreateFolder("Inbox", "IPF.Note");
+            for (int i = 0; i < 5; i++) store.AddMessage(inbox, Mail($"Quarterly results {i}: confidential", read: true));
 
-        var rows = Assert.Single(Directory.GetFiles(spool));
-        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(rows));
+            // The rows are in the file, and the file is in no directory: a process that is killed or ends without
+            // closing it leaves nothing behind.
+            Assert.Empty(Directory.GetFiles(spool));
+            if (OperatingSystem.IsLinux())
+            {
+                var open = Directory.GetFiles("/proc/self/fd")
+                    .Select(fd => (Fd: fd, Target: new FileInfo(fd).LinkTarget))
+                    .Where(f => f.Target != null && f.Target.StartsWith(spool + "/outlookpst-rows-", StringComparison.Ordinal))
+                    .ToList();
+                var rows = Assert.Single(open);
+                Assert.EndsWith("(deleted)", rows.Target, StringComparison.Ordinal);
+                Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(rows.Fd));
+            }
+            store.Complete();
+        }
+
+        using var pst = PstFile.Open(path);
+        var folder = pst.Store.RootFolder.GetFolders().Single(f => f.Name == "Top of Personal Folders").GetFolders().Single(f => f.Name == "Inbox");
+        Assert.Equal(Enumerable.Range(0, 5).Select(i => $"Quarterly results {i}: confidential"), folder.EnumerateMessages().Select(m => m.Subject));
     }
 
     // ----- a folder with very many messages -----

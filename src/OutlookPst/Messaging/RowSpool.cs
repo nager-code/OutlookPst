@@ -13,6 +13,8 @@ internal sealed class RowSpool : IDisposable
 {
     private readonly FileStream _file;
     private readonly BinaryWriter _writer;
+    // The name of the file where it could not be taken away at once; it is deleted when the spool is closed.
+    private readonly string? _leftOver;
 
     /// <param name="directory">Where the file is made; the directory for temporary files when null.</param>
     public RowSpool(string? directory = null)
@@ -24,13 +26,27 @@ internal sealed class RowSpool : IDisposable
             Access = FileAccess.ReadWrite,
             Share = FileShare.None,
             BufferSize = 1 << 16,
-            Options = FileOptions.DeleteOnClose,
+            Options = OperatingSystem.IsWindows() ? FileOptions.DeleteOnClose : FileOptions.None,
         };
 
         // The rows name subjects, senders and recipients, and the directory for temporary files is one all users
         // of the machine share: on Unix the file is for its owner alone. (On Windows that directory is the user's.)
         if (!OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
         _file = new FileStream(path, options);
+        if (!OperatingSystem.IsWindows())
+        {
+            // On Unix the name goes at once: the open file stays readable and writable, and the system frees it when it
+            // is closed, also when the process is killed or ends without closing it. DeleteOnClose is only a delete in
+            // Dispose there, and would leave the rows on the disk after a crash.
+            try
+            {
+                File.Delete(path);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _leftOver = path;
+            }
+        }
         _writer = new BinaryWriter(_file, Encoding.UTF8, leaveOpen: true);
     }
 
@@ -95,6 +111,17 @@ internal sealed class RowSpool : IDisposable
     public void Dispose()
     {
         _writer.Dispose();
-        _file.Dispose(); // the file is deleted on close
+        _file.Dispose(); // on Windows the file is deleted on close; on Unix it has no name by now
+        if (_leftOver != null)
+        {
+            try
+            {
+                File.Delete(_leftOver);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // What could not be deleted is in the directory for temporary files, and for its owner alone.
+            }
+        }
     }
 }
