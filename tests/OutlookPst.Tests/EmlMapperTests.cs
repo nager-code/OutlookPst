@@ -2,6 +2,7 @@ using System.Text;
 using MimeKit.Tnef;
 using OutlookPst.Eml;
 using OutlookPst.Messaging;
+using OutlookPst.Tests.Support;
 
 namespace OutlookPst.Tests;
 
@@ -159,6 +160,25 @@ public sealed class EmlMapperTests
 
         Assert.Equal("Invite", item.Subject);
         Assert.Equal(expectedClass, item.MessageClass);
+    }
+
+    [Fact]
+    public void An_invitation_with_components_nested_too_deep_inside_its_event_is_read()
+    {
+        // The nesting sits inside the event, so the lines after it still belong to the event.
+        var nesting = new StringBuilder();
+        for (int i = 0; i < 100_000; i++) nesting.Append("BEGIN:X-NESTED\r\n");
+        for (int i = 0; i < 100_000; i++) nesting.Append("END:X-NESTED\r\n");
+        var eml = Encoding.ASCII.GetBytes(
+            "From: a@example.com\r\nTo: b@example.com\r\nSubject: Invite\r\nDate: Mon, 1 Jan 2024 10:00:00 +0000\r\nMIME-Version: 1.0\r\n" +
+            "Content-Type: text/calendar; method=REQUEST; charset=utf-8\r\n\r\n" +
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:x@example.com\r\n" + nesting +
+            "SUMMARY:S\r\nDTSTART:20240101T090000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n");
+
+        var item = SmallStack.Run(() => EmlMapper.ToMessageItem(eml));
+
+        // Only an event with a start that can be read makes the mail an invitation.
+        Assert.Equal("IPM.Schedule.Meeting.Request", item.MessageClass);
     }
 
     [Fact]

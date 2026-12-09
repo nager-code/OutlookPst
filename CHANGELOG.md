@@ -46,3 +46,8 @@ The findings of the review in `docs/review-2026-12.md`, among them:
   at 31 and called the file damaged.
 - `Nid.NormalFolderTemplate` and `Nid.SearchFolderTemplate` have the values of the format, 0xA1 and 0xC1, instead of
   0xA21 and 0xE21.
+
+The findings of the security review in `docs/security-review-2026-12.md`:
+
+- A calendar whose components nest more than 16 levels deep is read without them, instead of ending the process
+  with a stack overflow; this was reachable through a mail with an invitation too.

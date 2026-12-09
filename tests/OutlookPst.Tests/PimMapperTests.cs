@@ -566,6 +566,23 @@ public sealed class PimMapperTests : IDisposable
         Assert.Equal(new DateTime(2024, 3, 31, 2, 0, 0, DateTimeKind.Utc), station.StartUtc);
     }
 
+    [Fact]
+    public void Components_nested_too_deep_are_left_out_and_the_event_after_them_is_read()
+    {
+        // 100,000 components inside each other, closed again, then the event. Walking them by recursion would
+        // overflow the stack, and a stack overflow ends the process.
+        const int depth = 100_000;
+        var ics = new StringBuilder("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n");
+        for (int i = 0; i < depth; i++) ics.Append("BEGIN:X-NESTED\r\nX-LEVEL:").Append(i).Append("\r\n");
+        for (int i = 0; i < depth; i++) ics.Append("END:X-NESTED\r\n");
+        ics.Append("BEGIN:VEVENT\r\nUID:x@example.com\r\nSUMMARY:After the nesting\r\nDTSTART:20260310T120000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n");
+
+        var content = SmallStack.Run(() => IcalMapper.Parse(ics.ToString()));
+
+        Assert.Equal("After the nesting", content.Appointment?.Subject);
+        Assert.Equal(new DateTime(2026, 3, 10, 12, 0, 0, DateTimeKind.Utc), content.Appointment?.StartUtc);
+    }
+
     private static string Event(string lines) =>
         "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:x@example.com\r\nSUMMARY:Lunch\r\n" + lines + "\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
 

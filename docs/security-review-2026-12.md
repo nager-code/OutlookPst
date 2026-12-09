@@ -50,6 +50,12 @@ Jeder Befund unten ist **mit einem lauffähigen Proof of Concept auf `f770f2d` b
 | S16 | Jede Ebene verschachtelter `winmail.dat` kopiert den Inhalt neu | niedrig | durch die Tiefengrenze 32 auf etwa 6× begrenzt |
 | S17 | Der Pack-Job baut mit einem Token, das Pakete schreiben darf | niedrig | kompromittierte Abhängigkeit oder Action |
 
+## Stand der Behebung
+
+| # | Stand | Tests |
+|---|---|---|
+| S1 | 🟢 behoben: Komponenten unterhalb von 16 Ebenen (`IcalMapper.MaxComponentDepth`) werden samt Inhalt ausgelassen; `ReadComponents` zählt nur noch ihre `BEGIN`/`END` mit. Damit ist auch die Rekursion in `Configure` begrenzt. Echte Kalender verschachteln drei bis vier Ebenen. | `PimMapperTests.Components_nested_too_deep_are_left_out_and_the_event_after_them_is_read`, `EmlMapperTests.An_invitation_with_components_nested_too_deep_inside_its_event_is_read` (beide auf einem Thread mit 256 KiB Stack; alter Code: Exit 134, „Stack overflow at IcalMapper+Component.Configure“) |
+
 ## Hoch
 
 ### S1 Verschachtelte iCal-Komponenten beenden den Prozess
@@ -72,6 +78,8 @@ Jeder Befund unten ist **mit einem lauffähigen Proof of Concept auf `f770f2d` b
     `FormatException` melden.
 * **Probe:** `SecProbeConverters`: `Ical_BEGIN_nesting_overflows_the_stack`,
   `Eml_with_a_text_calendar_part_nested_deep_kills_the_process_despite_the_catch_in_MapMeeting`.
+* 🟢 **Behoben:** Komponenten unterhalb von 16 Ebenen werden ausgelassen, ihre `BEGIN`/`END` nur gezählt. Ein
+  Ereignis nach der Verschachtelung wird weiter gelesen.
 
 ### S2 Die Named-Property-Map dekodiert einen Namen 32.768-mal
 

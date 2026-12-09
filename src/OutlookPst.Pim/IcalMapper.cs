@@ -58,9 +58,17 @@ public sealed class IcalContent
 /// trigger counts from the start, or with RELATED=END from the end (of a task: its due date), or is a
 /// point in time.
 /// </para>
+/// <para>
+/// A calendar nests its components three or four levels deep (an alarm in an event in the calendar). A
+/// component more than 16 levels deep is left out with everything in it.
+/// </para>
 /// </remarks>
 public static class IcalMapper
 {
+    // How deep components may nest, the calendar itself counted. Deeper ones are left out, so that neither
+    // reading the file nor walking its components needs a stack that grows with it.
+    internal const int MaxComponentDepth = 16;
+
     // A component of the file: its properties and the components inside it.
     private sealed class Component
     {
@@ -170,19 +178,22 @@ public static class IcalMapper
         var root = new Component();
         var stack = new Stack<Component>();
         stack.Push(root);
+        int ignored = 0; // components open below the deepest one that is kept
         foreach (var line in lines)
         {
             if (line.Name == "BEGIN")
             {
+                if (ignored > 0 || stack.Count > MaxComponentDepth) { ignored++; continue; }
                 var child = new Component { Name = line.Value.Trim().ToUpperInvariant() };
                 stack.Peek().Children.Add(child);
                 stack.Push(child);
             }
             else if (line.Name == "END")
             {
-                if (stack.Count > 1) stack.Pop();
+                if (ignored > 0) ignored--;
+                else if (stack.Count > 1) stack.Pop();
             }
-            else
+            else if (ignored == 0)
             {
                 stack.Peek().Lines.Add(line);
             }
