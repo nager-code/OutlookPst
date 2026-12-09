@@ -78,15 +78,20 @@ public sealed partial class StoreWriter : IDisposable
     /// <summary>The allocation map regions the items of a new file may fill; fewer in the tests.</summary>
     internal int RegionLimit { get; set; } = PstConstants.MaxAMapRegions;
 
-    /// <summary>Where the temporary file of the folder listings is made; the directory for temporary files when null.</summary>
-    internal string? SpoolDirectory { get; set; }
+    /// <summary>
+    /// The directory where the temporary file of the folder listings is made (see <see cref="MaxRowsInMemory"/>); the
+    /// directory for temporary files when null. See <see cref="PstExportSession.SpoolDirectory"/>.
+    /// </summary>
+    public string? SpoolDirectory { get; set; }
 
     /// <summary>
     /// How many rows of the folder listings are kept in memory before they are moved to a temporary
     /// file. Each message adds a row holding its subject, sender and recipient names; the rows are
     /// only needed when the file is completed.
     /// </summary>
-    public int MaxRowsInMemory { get; set; } = 20000;
+    public int MaxRowsInMemory { get; set; } = DefaultMaxRowsInMemory;
+
+    internal const int DefaultMaxRowsInMemory = 20000;
 
     /// <summary>
     /// True when undoing a failed item itself failed, so the output may hold part of that item. The

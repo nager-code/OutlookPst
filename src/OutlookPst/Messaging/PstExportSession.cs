@@ -132,6 +132,33 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
     /// </summary>
     public bool StopOnItemError { get; set; }
 
+    /// <summary>
+    /// The directory where the temporary file is made that holds the listings of the folders (the subject, sender and
+    /// recipients of each message) until a part is completed, once there are too many to keep in memory; the
+    /// directory for temporary files (<see cref="Path.GetTempPath"/>) when null. Name one on an encrypted volume, or
+    /// one with room, where that directory is neither.
+    /// </summary>
+    /// <remarks>
+    /// The file is for the user who runs the export alone, and goes when the part is completed or the session is
+    /// disposed; on Linux and macOS it has no name from the moment it is made, so not even a process that is killed
+    /// leaves it behind. Where it cannot be made, the listings stay in memory. Set this before the items: it counts
+    /// for a temporary file made after it is set.
+    /// </remarks>
+    public string? SpoolDirectory
+    {
+        get => _spoolDirectory;
+        set => _spoolDirectory = value;
+    }
+    private volatile string? _spoolDirectory;
+
+    // How many rows of the listings a store keeps in memory (see StoreWriter.MaxRowsInMemory); fewer in the tests.
+    internal int MaxRowsInMemory
+    {
+        get => _maxRowsInMemory;
+        set => _maxRowsInMemory = value;
+    }
+    private volatile int _maxRowsInMemory = StoreWriter.DefaultMaxRowsInMemory;
+
     /// <summary>The items that could not be written so far and were left out.</summary>
     public IReadOnlyList<ExportItemError> Failures
     {
@@ -747,6 +774,10 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
                 if (work.Item != null && _canRoll && (_itemsInCurrentPart > 0 || _currentPartIsCopy)
                     && OutputPosition + _store.BytesToComplete() + StoreWriter.EstimatedBytes(work.Item) > _rollThreshold)
                     RollToNextPart();
+
+                // Set here, in the writer's thread, so that it counts for every part.
+                _store.SpoolDirectory = _spoolDirectory;
+                _store.MaxRowsInMemory = _maxRowsInMemory;
 
                 // A later part is a new store, where a folder of the source is found by the path it has there.
                 string path = work.FolderPath;

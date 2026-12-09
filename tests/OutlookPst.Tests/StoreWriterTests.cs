@@ -80,6 +80,40 @@ public sealed class StoreWriterTests : IDisposable
         Assert.Equal(Enumerable.Range(0, 5).Select(i => $"Quarterly results {i}: confidential"), folder.EnumerateMessages().Select(m => m.Subject));
     }
 
+    [Fact]
+    public void An_export_makes_the_temporary_file_of_the_rows_in_the_directory_it_is_given()
+    {
+        var spool = _dir.File("spool");
+        Directory.CreateDirectory(spool);
+        var path = _dir.File("session-spool.pst");
+        using (var session = PstExportSession.Create(path))
+        {
+            session.SpoolDirectory = spool;
+            session.MaxRowsInMemory = 1;
+            for (int i = 0; i < 5; i++) session.AddMessage("Inbox", Mail($"Mail {i}", read: true));
+
+            if (OperatingSystem.IsLinux())
+            {
+                // The file has no name; the system still knows where it was made.
+                Assert.True(SpinWait.SpinUntil(() => Directory.GetFiles("/proc/self/fd")
+                    .Select(fd => new FileInfo(fd).LinkTarget)
+                    .Any(target => target != null && target.StartsWith(spool + "/outlookpst-rows-", StringComparison.Ordinal)),
+                    TimeSpan.FromSeconds(30)));
+            }
+            else if (OperatingSystem.IsWindows())
+            {
+                // There the file has its name until it is closed.
+                Assert.True(SpinWait.SpinUntil(() => Directory.GetFiles(spool).Length == 1, TimeSpan.FromSeconds(30)));
+            }
+            session.Complete();
+        }
+
+        Assert.Empty(Directory.GetFiles(spool));
+        using var pst = PstFile.Open(path);
+        var inbox = pst.Store.IpmSubtree!.GetFolders().Single(f => f.Name == "Inbox");
+        Assert.Equal(Enumerable.Range(0, 5).Select(i => $"Mail {i}"), inbox.EnumerateMessages().Select(m => m.Subject));
+    }
+
     // ----- a folder with very many messages -----
 
     [Fact]
