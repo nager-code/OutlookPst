@@ -8,7 +8,7 @@ namespace OutlookPst.Ltp;
 /// hidType (5 bits, MUST be 0 = NID_TYPE_HID), hidIndex (11 bits, 1-based, ≠0), hidBlockIndex
 /// (16 bits, 0-based data block index). Stored little-endian.
 /// </summary>
-public readonly struct Hid : IEquatable<Hid>
+internal readonly struct Hid : IEquatable<Hid>
 {
     /// <summary>The raw 32-bit value.</summary>
     public uint Value { get; }
@@ -55,7 +55,7 @@ public readonly struct Hid : IEquatable<Hid>
 /// Helpers for HNID values (MS-PST 2.3.3.2): a 32-bit value that is an <see cref="Hid"/> when its
 /// low 5 bits (NID_TYPE) are zero, or otherwise a subnode <see cref="Nid"/>.
 /// </summary>
-public static class Hnid
+internal static class Hnid
 {
     /// <summary>Encodes an HID as an HNID value.</summary>
     public static uint FromHid(Hid hid) => hid.Value;

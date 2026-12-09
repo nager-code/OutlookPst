@@ -11,7 +11,7 @@ namespace OutlookPst.Ltp;
 /// and MUST be ≤ 3580 bytes; larger values belong in a subnode. <see cref="Build"/> returns one
 /// payload per block, which the caller stages directly (single block) or as a data-tree (multiple).
 /// </summary>
-public sealed class HeapOnNodeBuilder
+internal sealed class HeapOnNodeBuilder
 {
     /// <summary>HNHDR block signature.</summary>
     public const byte HnSignature = 0xEC;

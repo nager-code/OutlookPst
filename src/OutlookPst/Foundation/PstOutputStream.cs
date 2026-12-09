@@ -9,7 +9,7 @@ namespace OutlookPst.Foundation;
 /// (the first <see cref="PstConstants.HeaderSize"/> bytes) is reserved up front and patched in a
 /// single seek at finalisation; everything else is written sequentially.
 /// </summary>
-public sealed class PstOutputStream : IDisposable
+internal sealed class PstOutputStream : IDisposable
 {
     private readonly Stream _stream;
     private readonly bool _leaveOpen;

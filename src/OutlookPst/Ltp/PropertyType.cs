@@ -3,8 +3,8 @@ using System;
 namespace OutlookPst.Ltp;
 
 /// <summary>
-/// MAPI property types (PtypXxx, [MS-OXCDATA] 2.11.1). A multi-valued type is its single-valued type with
-/// <see cref="PropertyTypes.MultipleFlag"/> set.
+/// MAPI property types (PtypXxx, [MS-OXCDATA] 2.11.1). A multi-valued type is its single-valued type with the flag
+/// 0x1000 (MV_FLAG) set.
 /// </summary>
 public enum PropertyType : ushort
 {
@@ -76,7 +76,7 @@ public enum PropertyType : ushort
 }
 
 /// <summary>Classification helpers for how a property value is stored in a PC/TC.</summary>
-public static class PropertyTypes
+internal static class PropertyTypes
 {
     /// <summary>The bit that marks a multi-valued type.</summary>
     public const ushort MultipleFlag = 0x1000;

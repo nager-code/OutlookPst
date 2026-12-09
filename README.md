@@ -245,6 +245,11 @@ part of the repository. `OUTLOOKPST_TESTDATA` names another folder for them; wit
 the tests that need a missing file are skipped. `OUTLOOKPST_DAMAGE_FACTOR` multiplies the number of randomly
 damaged files the tests read.
 
+The public API of each library is listed in its `PublicAPI.Shipped.txt` (released) and `PublicAPI.Unshipped.txt`
+(not yet released). A build warns about a public type or member that is not listed (RS0016) and about a listed one
+that is gone (RS0017); in CI both fail the build. A change to the API therefore changes `PublicAPI.Unshipped.txt`
+as well (the IDE's code fix adds the lines); on a release its lines move to `PublicAPI.Shipped.txt`.
+
 ## License
 
 MIT, see [LICENSE](LICENSE). The writer started from [PST Builder](https://github.com/duplicati/PST-Builder) (MIT);

@@ -10,7 +10,7 @@ namespace OutlookPst.Messaging;
 /// streams of the Name-to-ID map (MS-PST 2.4.7): the Entry stream (NAMEID records), the GUID stream,
 /// and the String stream. One registry per store; the same (set, id) always resolves to one NPID.
 /// </summary>
-public sealed class NamedPropertyRegistry
+internal sealed class NamedPropertyRegistry
 {
     private const ushort FirstNpid = 0x8000;
 

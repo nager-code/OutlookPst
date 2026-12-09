@@ -1,0 +1,28 @@
+#nullable enable
+OutlookPst.Pim.IcalContent
+OutlookPst.Pim.IcalContent.Appointment.get -> OutlookPst.Messaging.AppointmentItem?
+OutlookPst.Pim.IcalContent.IcalContent() -> void
+OutlookPst.Pim.IcalContent.Method.get -> string?
+OutlookPst.Pim.IcalContent.ReplyResponse.get -> OutlookPst.Messaging.MeetingResponse
+OutlookPst.Pim.IcalContent.Task.get -> OutlookPst.Messaging.TaskItem?
+OutlookPst.Pim.IcalContent.Uid.get -> string?
+OutlookPst.Pim.IcalMapper
+OutlookPst.Pim.PimExtensions
+OutlookPst.Pim.VcardMapper
+static OutlookPst.Pim.IcalMapper.IsTask(string! ics) -> bool
+static OutlookPst.Pim.IcalMapper.Parse(byte[]! ics) -> OutlookPst.Pim.IcalContent!
+static OutlookPst.Pim.IcalMapper.Parse(string! ics) -> OutlookPst.Pim.IcalContent!
+static OutlookPst.Pim.IcalMapper.ToAppointmentItem(byte[]! ics) -> OutlookPst.Messaging.AppointmentItem!
+static OutlookPst.Pim.IcalMapper.ToAppointmentItem(string! ics) -> OutlookPst.Messaging.AppointmentItem!
+static OutlookPst.Pim.IcalMapper.ToTaskItem(byte[]! ics) -> OutlookPst.Messaging.TaskItem!
+static OutlookPst.Pim.IcalMapper.ToTaskItem(string! ics) -> OutlookPst.Messaging.TaskItem!
+static OutlookPst.Pim.PimExtensions.AddIcal(this OutlookPst.Messaging.FolderItem! folder, byte[]! ics) -> OutlookPst.Messaging.MessageItem!
+static OutlookPst.Pim.PimExtensions.AddIcal(this OutlookPst.Messaging.PstExportSession! session, string! folderPath, byte[]! ics) -> void
+static OutlookPst.Pim.PimExtensions.AddIcalAsync(this OutlookPst.Messaging.PstExportSession! session, string! folderPath, byte[]! ics, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+static OutlookPst.Pim.PimExtensions.AddIcalFile(this OutlookPst.Messaging.FolderItem! folder, string! path) -> OutlookPst.Messaging.MessageItem!
+static OutlookPst.Pim.PimExtensions.AddVcard(this OutlookPst.Messaging.FolderItem! folder, byte[]! vcard) -> OutlookPst.Messaging.MessageItem!
+static OutlookPst.Pim.PimExtensions.AddVcard(this OutlookPst.Messaging.PstExportSession! session, string! folderPath, byte[]! vcard) -> void
+static OutlookPst.Pim.PimExtensions.AddVcardAsync(this OutlookPst.Messaging.PstExportSession! session, string! folderPath, byte[]! vcard, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+static OutlookPst.Pim.PimExtensions.AddVcardFile(this OutlookPst.Messaging.FolderItem! folder, string! path) -> OutlookPst.Messaging.MessageItem!
+static OutlookPst.Pim.VcardMapper.ToContactItem(byte[]! vcard) -> OutlookPst.Messaging.ContactItem!
+static OutlookPst.Pim.VcardMapper.ToContactItem(string! vcard) -> OutlookPst.Messaging.ContactItem!

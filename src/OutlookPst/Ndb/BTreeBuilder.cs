@@ -6,7 +6,7 @@ using OutlookPst.Foundation;
 namespace OutlookPst.Ndb;
 
 /// <summary>A leaf entry of the Node BTree (NBTENTRY). MS-PST 2.2.2.7.7.4.</summary>
-public readonly struct NbtLeafEntry
+internal readonly struct NbtLeafEntry
 {
     /// <summary>Node identifier (the BTree key).</summary>
     public Nid Nid { get; }
@@ -30,7 +30,7 @@ public readonly struct NbtLeafEntry
 }
 
 /// <summary>A leaf entry of the Block BTree (BBTENTRY). MS-PST 2.2.2.7.7.3.</summary>
-public readonly struct BbtLeafEntry
+internal readonly struct BbtLeafEntry
 {
     /// <summary>BID of the block (the BTree key).</summary>
     public Bid Bid { get; }
@@ -54,7 +54,7 @@ public readonly struct BbtLeafEntry
 }
 
 /// <summary>A single BTPAGE node in a packed B-tree (leaf or intermediate).</summary>
-public sealed class BTreePageNode
+internal sealed class BTreePageNode
 {
     /// <summary>PAGETRAILER ptype: ptypeNBT (0x81) or ptypeBBT (0x80).</summary>
     public PageType Ptype { get; internal set; }
@@ -78,7 +78,7 @@ public sealed class BTreePageNode
 }
 
 /// <summary>A fully built, packed B-tree: a root plus every page (for layout and serialization).</summary>
-public sealed class BTree
+internal sealed class BTree
 {
     /// <summary>The root page (referenced by the header BREF).</summary>
     public BTreePageNode Root { get; }
@@ -97,7 +97,7 @@ public sealed class BTree
 /// Leaves are filled to capacity greedily; intermediate levels are synthesized until one root
 /// remains. No incremental insert or rebalancing.
 /// </summary>
-public static class BTreeBuilder
+internal static class BTreeBuilder
 {
     /// <summary>Builds the Node BTree from leaf entries.</summary>
     public static BTree BuildNbt(IEnumerable<NbtLeafEntry> entries, Func<Bid> allocPageBid)

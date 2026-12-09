@@ -114,7 +114,7 @@ internal sealed class MessageChange
     public readonly List<NamedProperty> Named = new List<NamedProperty>();
 }
 
-/// <summary>What to change when a file is copied (see <see cref="StoreWriter.BeginCopy"/> and <see cref="PstExportSession.CreateCopy"/>).</summary>
+/// <summary>What to change when a file is copied (see <see cref="PstExportSession.CreateCopy"/>).</summary>
 public sealed class PstCopyOptions : PstChangeOptions
 {
     /// <summary>
@@ -204,7 +204,7 @@ internal sealed class CopiedFolder
     public readonly Dictionary<uint, MovedRow> FoldersMovedIn = new Dictionary<uint, MovedRow>();
 }
 
-public sealed partial class StoreWriter
+internal sealed partial class StoreWriter
 {
     private static readonly Nid ReceiveFolderTableNid = new Nid(0x62B);
     private static readonly Nid SearchActivityListNid = new Nid(0x201);

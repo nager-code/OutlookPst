@@ -1,0 +1,1289 @@
+#nullable enable
+OutlookPst.Foundation.Bid
+OutlookPst.Foundation.Bid.Bid() -> void
+OutlookPst.Foundation.Bid.Bid(ulong index, bool isInternal) -> void
+OutlookPst.Foundation.Bid.Bid(ulong value) -> void
+OutlookPst.Foundation.Bid.Equals(OutlookPst.Foundation.Bid other) -> bool
+OutlookPst.Foundation.Bid.Index.get -> ulong
+OutlookPst.Foundation.Bid.IsInternal.get -> bool
+OutlookPst.Foundation.Bid.Value.get -> ulong
+OutlookPst.Foundation.Nid
+OutlookPst.Foundation.Nid.Equals(OutlookPst.Foundation.Nid other) -> bool
+OutlookPst.Foundation.Nid.Index.get -> uint
+OutlookPst.Foundation.Nid.Nid() -> void
+OutlookPst.Foundation.Nid.Nid(OutlookPst.Foundation.NidType type, uint index) -> void
+OutlookPst.Foundation.Nid.Nid(uint value) -> void
+OutlookPst.Foundation.Nid.Type.get -> OutlookPst.Foundation.NidType
+OutlookPst.Foundation.Nid.Value.get -> uint
+OutlookPst.Foundation.NidType
+OutlookPst.Foundation.NidType.AssocContentsTable = 15 -> OutlookPst.Foundation.NidType
+OutlookPst.Foundation.NidType.AssocMessage = 8 -> OutlookPst.Foundation.NidType
+OutlookPst.Foundation.NidType.Attachment = 5 -> OutlookPst.Foundation.NidType
+OutlookPst.Foundation.NidType.AttachmentTable = 17 -> OutlookPst.Foundation.NidType
+OutlookPst.Foundation.NidType.ContentsTable = 14 -> OutlookPst.Foundation.NidType
+OutlookPst.Foundation.NidType.ContentsTableIndex = 10 -> OutlookPst.Foundation.NidType
+OutlookPst.Foundation.NidType.Hid = 0 -> OutlookPst.Foundation.NidType
+OutlookPst.Foundation.NidType.HierarchyTable = 13 -> OutlookPst.Foundation.NidType
+OutlookPst.Foundation.NidType.Internal = 1 -> OutlookPst.Foundation.NidType
+OutlookPst.Foundation.NidType.Ltp = 31 -> OutlookPst.Foundation.NidType
+OutlookPst.Foundation.NidType.NormalFolder = 2 -> OutlookPst.Foundation.NidType
+OutlookPst.Foundation.NidType.NormalMessage = 4 -> OutlookPst.Foundation.NidType
+OutlookPst.Foundation.NidType.OutgoingQueueTable = 12 -> OutlookPst.Foundation.NidType
+OutlookPst.Foundation.NidType.ReceiveFolderTable = 11 -> OutlookPst.Foundation.NidType
+OutlookPst.Foundation.NidType.RecipientTable = 18 -> OutlookPst.Foundation.NidType
+OutlookPst.Foundation.NidType.SearchContentsTable = 16 -> OutlookPst.Foundation.NidType
+OutlookPst.Foundation.NidType.SearchCriteriaObject = 7 -> OutlookPst.Foundation.NidType
+OutlookPst.Foundation.NidType.SearchFolder = 3 -> OutlookPst.Foundation.NidType
+OutlookPst.Foundation.NidType.SearchTableIndex = 19 -> OutlookPst.Foundation.NidType
+OutlookPst.Foundation.NidType.SearchUpdateQueue = 6 -> OutlookPst.Foundation.NidType
+OutlookPst.Foundation.PstFormatException
+OutlookPst.Foundation.PstFormatException.Offset.get -> long?
+OutlookPst.Foundation.PstFormatException.PstFormatException(string! message) -> void
+OutlookPst.Foundation.PstFormatException.PstFormatException(string! message, System.Exception! innerException) -> void
+OutlookPst.Foundation.PstFormatException.PstFormatException(string! message, long offset) -> void
+OutlookPst.Foundation.PstValueTooLargeException
+OutlookPst.Foundation.PstValueTooLargeException.Length.get -> long
+OutlookPst.Foundation.PstValueTooLargeException.Limit.get -> long
+OutlookPst.Foundation.PstValueTooLargeException.PstValueTooLargeException(long length, long limit) -> void
+OutlookPst.Inspection.PstFinding
+OutlookPst.Inspection.PstFinding.Area.get -> OutlookPst.Inspection.PstFindingArea
+OutlookPst.Inspection.PstFinding.Code.get -> string!
+OutlookPst.Inspection.PstFinding.Meaning.get -> string!
+OutlookPst.Inspection.PstFinding.Message.get -> string!
+OutlookPst.Inspection.PstFinding.Offset.get -> long?
+OutlookPst.Inspection.PstFinding.Severity.get -> OutlookPst.Inspection.PstFindingSeverity
+OutlookPst.Inspection.PstFindingArea
+OutlookPst.Inspection.PstFindingArea.Content = 3 -> OutlookPst.Inspection.PstFindingArea
+OutlookPst.Inspection.PstFindingArea.Header = 0 -> OutlookPst.Inspection.PstFindingArea
+OutlookPst.Inspection.PstFindingArea.Space = 2 -> OutlookPst.Inspection.PstFindingArea
+OutlookPst.Inspection.PstFindingArea.Structure = 1 -> OutlookPst.Inspection.PstFindingArea
+OutlookPst.Inspection.PstFindingSeverity
+OutlookPst.Inspection.PstFindingSeverity.Error = 3 -> OutlookPst.Inspection.PstFindingSeverity
+OutlookPst.Inspection.PstFindingSeverity.Information = 0 -> OutlookPst.Inspection.PstFindingSeverity
+OutlookPst.Inspection.PstFindingSeverity.Notice = 1 -> OutlookPst.Inspection.PstFindingSeverity
+OutlookPst.Inspection.PstFindingSeverity.Warning = 2 -> OutlookPst.Inspection.PstFindingSeverity
+OutlookPst.Inspection.PstReport
+OutlookPst.Inspection.PstReport.Content.get -> OutlookPst.Inspection.PstReportContent?
+OutlookPst.Inspection.PstReport.Created.get -> System.DateTime
+OutlookPst.Inspection.PstReport.FileLength.get -> long
+OutlookPst.Inspection.PstReport.FileModified.get -> System.DateTime?
+OutlookPst.Inspection.PstReport.FilePath.get -> string?
+OutlookPst.Inspection.PstReport.FindingCounts.get -> System.Collections.Generic.IReadOnlyDictionary<string!, int>!
+OutlookPst.Inspection.PstReport.Findings.get -> System.Collections.Generic.IReadOnlyList<OutlookPst.Inspection.PstFinding!>!
+OutlookPst.Inspection.PstReport.Header.get -> OutlookPst.Inspection.PstReportHeader!
+OutlookPst.Inspection.PstReport.Sha256.get -> string?
+OutlookPst.Inspection.PstReport.Storage.get -> OutlookPst.Inspection.PstReportStorage!
+OutlookPst.Inspection.PstReport.ToJson(bool indented = true) -> string!
+OutlookPst.Inspection.PstReport.Verdict.get -> OutlookPst.Inspection.PstReportVerdict
+OutlookPst.Inspection.PstReport.WriteJson(System.Text.Json.Utf8JsonWriter! json) -> void
+OutlookPst.Inspection.PstReport.WriteTo(System.IO.TextWriter! writer) -> void
+OutlookPst.Inspection.PstReportContent
+OutlookPst.Inspection.PstReportContent.AssociatedMessageCount.get -> int
+OutlookPst.Inspection.PstReportContent.Earliest.get -> System.DateTime?
+OutlookPst.Inspection.PstReportContent.FolderCount.get -> int
+OutlookPst.Inspection.PstReportContent.Folders.get -> System.Collections.Generic.IReadOnlyList<OutlookPst.Inspection.PstReportFolder!>!
+OutlookPst.Inspection.PstReportContent.HasPassword.get -> bool
+OutlookPst.Inspection.PstReportContent.LastModification.get -> System.DateTime?
+OutlookPst.Inspection.PstReportContent.Latest.get -> System.DateTime?
+OutlookPst.Inspection.PstReportContent.MessageBytes.get -> long
+OutlookPst.Inspection.PstReportContent.MessageCount.get -> int
+OutlookPst.Inspection.PstReportContent.MessagesByClass.get -> System.Collections.Generic.IReadOnlyDictionary<string!, int>!
+OutlookPst.Inspection.PstReportContent.MessagesNotListed.get -> int
+OutlookPst.Inspection.PstReportContent.MessagesRead.get -> int
+OutlookPst.Inspection.PstReportContent.MessagesUnreadable.get -> int
+OutlookPst.Inspection.PstReportContent.MessagesWithAttachments.get -> int
+OutlookPst.Inspection.PstReportContent.NamedPropertyCount.get -> int
+OutlookPst.Inspection.PstReportContent.SearchFolderCount.get -> int
+OutlookPst.Inspection.PstReportContent.StoreKey.get -> string?
+OutlookPst.Inspection.PstReportContent.StoreName.get -> string?
+OutlookPst.Inspection.PstReportContent.UnreadCount.get -> int
+OutlookPst.Inspection.PstReportFolder
+OutlookPst.Inspection.PstReportFolder.AssociatedCount.get -> int
+OutlookPst.Inspection.PstReportFolder.Earliest.get -> System.DateTime?
+OutlookPst.Inspection.PstReportFolder.IsSearchFolder.get -> bool
+OutlookPst.Inspection.PstReportFolder.Latest.get -> System.DateTime?
+OutlookPst.Inspection.PstReportFolder.MessageBytes.get -> long
+OutlookPst.Inspection.PstReportFolder.MessageCount.get -> int
+OutlookPst.Inspection.PstReportFolder.Nid.get -> OutlookPst.Foundation.Nid
+OutlookPst.Inspection.PstReportFolder.Path.get -> string!
+OutlookPst.Inspection.PstReportFolder.UnreadCount.get -> int
+OutlookPst.Inspection.PstReportHeader
+OutlookPst.Inspection.PstReportHeader.AllocationMapState.get -> int
+OutlookPst.Inspection.PstReportHeader.BlockTreeRoot.get -> long
+OutlookPst.Inspection.PstReportHeader.ChangeCount.get -> uint
+OutlookPst.Inspection.PstReportHeader.ChecksumValid.get -> bool
+OutlookPst.Inspection.PstReportHeader.ClientVersion.get -> int
+OutlookPst.Inspection.PstReportHeader.Encoding.get -> OutlookPst.Ndb.BlockEncoding
+OutlookPst.Inspection.PstReportHeader.FileEnd.get -> long
+OutlookPst.Inspection.PstReportHeader.Format.get -> OutlookPst.Ndb.PstFormat
+OutlookPst.Inspection.PstReportHeader.FreeBytes.get -> long
+OutlookPst.Inspection.PstReportHeader.FreePageBytes.get -> long
+OutlookPst.Inspection.PstReportHeader.FullChecksumValid.get -> bool?
+OutlookPst.Inspection.PstReportHeader.IsOst.get -> bool
+OutlookPst.Inspection.PstReportHeader.LastAllocationMap.get -> long
+OutlookPst.Inspection.PstReportHeader.NextBlockId.get -> ulong
+OutlookPst.Inspection.PstReportHeader.NextPageId.get -> ulong
+OutlookPst.Inspection.PstReportHeader.NodeTreeRoot.get -> long
+OutlookPst.Inspection.PstReportHeader.PlatformAccess.get -> int
+OutlookPst.Inspection.PstReportHeader.PlatformCreate.get -> int
+OutlookPst.Inspection.PstReportHeader.Version.get -> int
+OutlookPst.Inspection.PstReportOptions
+OutlookPst.Inspection.PstReportOptions.CancellationToken.get -> System.Threading.CancellationToken
+OutlookPst.Inspection.PstReportOptions.CancellationToken.init -> void
+OutlookPst.Inspection.PstReportOptions.CheckBlocks.get -> bool
+OutlookPst.Inspection.PstReportOptions.CheckBlocks.init -> void
+OutlookPst.Inspection.PstReportOptions.CheckContent.get -> bool
+OutlookPst.Inspection.PstReportOptions.CheckContent.init -> void
+OutlookPst.Inspection.PstReportOptions.CheckSpace.get -> bool
+OutlookPst.Inspection.PstReportOptions.CheckSpace.init -> void
+OutlookPst.Inspection.PstReportOptions.ComputeHash.get -> bool
+OutlookPst.Inspection.PstReportOptions.ComputeHash.init -> void
+OutlookPst.Inspection.PstReportOptions.MaxFindingsPerCode.get -> int
+OutlookPst.Inspection.PstReportOptions.MaxFindingsPerCode.init -> void
+OutlookPst.Inspection.PstReportOptions.PstReportOptions() -> void
+OutlookPst.Inspection.PstReportOptions.ReadMessages.get -> bool
+OutlookPst.Inspection.PstReportOptions.ReadMessages.init -> void
+OutlookPst.Inspection.PstReportOptions.ScanFreeSpace.get -> bool
+OutlookPst.Inspection.PstReportOptions.ScanFreeSpace.init -> void
+OutlookPst.Inspection.PstReportStorage
+OutlookPst.Inspection.PstReportStorage.AllocatedBytesWithoutOwner.get -> long?
+OutlookPst.Inspection.PstReportStorage.BlockCount.get -> long
+OutlookPst.Inspection.PstReportStorage.BlockTreeDepth.get -> int
+OutlookPst.Inspection.PstReportStorage.BlockTreePages.get -> int
+OutlookPst.Inspection.PstReportStorage.BlocksChecked.get -> long
+OutlookPst.Inspection.PstReportStorage.CompressedBlockCount.get -> long
+OutlookPst.Inspection.PstReportStorage.DataBlockCount.get -> long
+OutlookPst.Inspection.PstReportStorage.DataBytes.get -> long
+OutlookPst.Inspection.PstReportStorage.FreeBytes.get -> long?
+OutlookPst.Inspection.PstReportStorage.FreeBytesHoldingData.get -> long?
+OutlookPst.Inspection.PstReportStorage.HighestBlockId.get -> ulong
+OutlookPst.Inspection.PstReportStorage.HighestPageId.get -> ulong
+OutlookPst.Inspection.PstReportStorage.InternalBlockCount.get -> long
+OutlookPst.Inspection.PstReportStorage.NodeCount.get -> int
+OutlookPst.Inspection.PstReportStorage.NodeTreeDepth.get -> int
+OutlookPst.Inspection.PstReportStorage.NodeTreePages.get -> int
+OutlookPst.Inspection.PstReportStorage.NodesByType.get -> System.Collections.Generic.IReadOnlyDictionary<OutlookPst.Foundation.NidType, int>!
+OutlookPst.Inspection.PstReportStorage.StoredBytes.get -> long
+OutlookPst.Inspection.PstReportStorage.UnreferencedBlockBytes.get -> long
+OutlookPst.Inspection.PstReportStorage.UnreferencedBlockCount.get -> long
+OutlookPst.Inspection.PstReportStorage.UsedBytes.get -> long?
+OutlookPst.Inspection.PstReportVerdict
+OutlookPst.Inspection.PstReportVerdict.Anomalies = 1 -> OutlookPst.Inspection.PstReportVerdict
+OutlookPst.Inspection.PstReportVerdict.Consistent = 0 -> OutlookPst.Inspection.PstReportVerdict
+OutlookPst.Inspection.PstReportVerdict.Damaged = 2 -> OutlookPst.Inspection.PstReportVerdict
+OutlookPst.Ltp.Property
+OutlookPst.Ltp.Property.Data.get -> byte[]!
+OutlookPst.Ltp.Property.PropId.get -> ushort
+OutlookPst.Ltp.Property.Property(ushort propId, OutlookPst.Ltp.PropertyType type, byte[]! data) -> void
+OutlookPst.Ltp.Property.Type.get -> OutlookPst.Ltp.PropertyType
+OutlookPst.Ltp.Property.ValueLength.get -> long
+OutlookPst.Ltp.PropertyContext
+OutlookPst.Ltp.PropertyContext.Contains(ushort id) -> bool
+OutlookPst.Ltp.PropertyContext.Count.get -> int
+OutlookPst.Ltp.PropertyContext.Get(ushort id) -> OutlookPst.Ltp.PropertyValue!
+OutlookPst.Ltp.PropertyContext.Node.get -> OutlookPst.Ndb.Node!
+OutlookPst.Ltp.PropertyContext.TryGetValue(ushort id, out OutlookPst.Ltp.PropertyValue? value) -> bool
+OutlookPst.Ltp.PropertyContext.Values.get -> System.Collections.Generic.IEnumerable<OutlookPst.Ltp.PropertyValue!>!
+OutlookPst.Ltp.PropertyTag
+OutlookPst.Ltp.PropertyTag.Equals(OutlookPst.Ltp.PropertyTag other) -> bool
+OutlookPst.Ltp.PropertyTag.Id.get -> ushort
+OutlookPst.Ltp.PropertyTag.IsNamed.get -> bool
+OutlookPst.Ltp.PropertyTag.PropertyTag() -> void
+OutlookPst.Ltp.PropertyTag.PropertyTag(uint value) -> void
+OutlookPst.Ltp.PropertyTag.PropertyTag(ushort id, OutlookPst.Ltp.PropertyType type) -> void
+OutlookPst.Ltp.PropertyTag.Type.get -> OutlookPst.Ltp.PropertyType
+OutlookPst.Ltp.PropertyTag.Value.get -> uint
+OutlookPst.Ltp.PropertyType
+OutlookPst.Ltp.PropertyType.AppTime = 7 -> OutlookPst.Ltp.PropertyType
+OutlookPst.Ltp.PropertyType.Binary = 258 -> OutlookPst.Ltp.PropertyType
+OutlookPst.Ltp.PropertyType.Boolean = 11 -> OutlookPst.Ltp.PropertyType
+OutlookPst.Ltp.PropertyType.Currency = 6 -> OutlookPst.Ltp.PropertyType
+OutlookPst.Ltp.PropertyType.ErrorCode = 10 -> OutlookPst.Ltp.PropertyType
+OutlookPst.Ltp.PropertyType.Floating32 = 4 -> OutlookPst.Ltp.PropertyType
+OutlookPst.Ltp.PropertyType.Floating64 = 5 -> OutlookPst.Ltp.PropertyType
+OutlookPst.Ltp.PropertyType.Guid = 72 -> OutlookPst.Ltp.PropertyType
+OutlookPst.Ltp.PropertyType.Integer16 = 2 -> OutlookPst.Ltp.PropertyType
+OutlookPst.Ltp.PropertyType.Integer32 = 3 -> OutlookPst.Ltp.PropertyType
+OutlookPst.Ltp.PropertyType.Integer64 = 20 -> OutlookPst.Ltp.PropertyType
+OutlookPst.Ltp.PropertyType.MultipleAppTime = 4103 -> OutlookPst.Ltp.PropertyType
+OutlookPst.Ltp.PropertyType.MultipleBinary = 4354 -> OutlookPst.Ltp.PropertyType
+OutlookPst.Ltp.PropertyType.MultipleCurrency = 4102 -> OutlookPst.Ltp.PropertyType
+OutlookPst.Ltp.PropertyType.MultipleFloating32 = 4100 -> OutlookPst.Ltp.PropertyType
+OutlookPst.Ltp.PropertyType.MultipleFloating64 = 4101 -> OutlookPst.Ltp.PropertyType
+OutlookPst.Ltp.PropertyType.MultipleGuid = 4168 -> OutlookPst.Ltp.PropertyType
+OutlookPst.Ltp.PropertyType.MultipleInteger16 = 4098 -> OutlookPst.Ltp.PropertyType
+OutlookPst.Ltp.PropertyType.MultipleInteger32 = 4099 -> OutlookPst.Ltp.PropertyType
+OutlookPst.Ltp.PropertyType.MultipleInteger64 = 4116 -> OutlookPst.Ltp.PropertyType
+OutlookPst.Ltp.PropertyType.MultipleString = 4127 -> OutlookPst.Ltp.PropertyType
+OutlookPst.Ltp.PropertyType.MultipleString8 = 4126 -> OutlookPst.Ltp.PropertyType
+OutlookPst.Ltp.PropertyType.MultipleTime = 4160 -> OutlookPst.Ltp.PropertyType
+OutlookPst.Ltp.PropertyType.Null = 1 -> OutlookPst.Ltp.PropertyType
+OutlookPst.Ltp.PropertyType.Object = 13 -> OutlookPst.Ltp.PropertyType
+OutlookPst.Ltp.PropertyType.Restriction = 253 -> OutlookPst.Ltp.PropertyType
+OutlookPst.Ltp.PropertyType.RuleAction = 254 -> OutlookPst.Ltp.PropertyType
+OutlookPst.Ltp.PropertyType.ServerId = 251 -> OutlookPst.Ltp.PropertyType
+OutlookPst.Ltp.PropertyType.String = 31 -> OutlookPst.Ltp.PropertyType
+OutlookPst.Ltp.PropertyType.String8 = 30 -> OutlookPst.Ltp.PropertyType
+OutlookPst.Ltp.PropertyType.Time = 64 -> OutlookPst.Ltp.PropertyType
+OutlookPst.Ltp.PropertyType.Unspecified = 0 -> OutlookPst.Ltp.PropertyType
+OutlookPst.Ltp.PropertyValue
+OutlookPst.Ltp.PropertyValue.GetBinary() -> byte[]!
+OutlookPst.Ltp.PropertyValue.GetBinaryArray() -> byte[]![]!
+OutlookPst.Ltp.PropertyValue.GetBoolean() -> bool
+OutlookPst.Ltp.PropertyValue.GetCurrency() -> decimal
+OutlookPst.Ltp.PropertyValue.GetCurrencyArray() -> decimal[]!
+OutlookPst.Ltp.PropertyValue.GetDateTime() -> System.DateTime
+OutlookPst.Ltp.PropertyValue.GetDateTimeArray() -> System.DateTime[]!
+OutlookPst.Ltp.PropertyValue.GetDouble() -> double
+OutlookPst.Ltp.PropertyValue.GetDoubleArray() -> double[]!
+OutlookPst.Ltp.PropertyValue.GetGuid() -> System.Guid
+OutlookPst.Ltp.PropertyValue.GetGuidArray() -> System.Guid[]!
+OutlookPst.Ltp.PropertyValue.GetInt16() -> short
+OutlookPst.Ltp.PropertyValue.GetInt16Array() -> short[]!
+OutlookPst.Ltp.PropertyValue.GetInt32() -> int
+OutlookPst.Ltp.PropertyValue.GetInt32Array() -> int[]!
+OutlookPst.Ltp.PropertyValue.GetInt64() -> long
+OutlookPst.Ltp.PropertyValue.GetInt64Array() -> long[]!
+OutlookPst.Ltp.PropertyValue.GetObjectNode() -> OutlookPst.Ndb.Node!
+OutlookPst.Ltp.PropertyValue.GetRawBytes() -> byte[]!
+OutlookPst.Ltp.PropertyValue.GetSingle() -> float
+OutlookPst.Ltp.PropertyValue.GetSingleArray() -> float[]!
+OutlookPst.Ltp.PropertyValue.GetString(System.Text.Encoding? encoding = null) -> string!
+OutlookPst.Ltp.PropertyValue.GetStringArray(System.Text.Encoding? encoding = null) -> string![]!
+OutlookPst.Ltp.PropertyValue.Id.get -> ushort
+OutlookPst.Ltp.PropertyValue.IsInSubnode.get -> bool
+OutlookPst.Ltp.PropertyValue.Length.get -> long
+OutlookPst.Ltp.PropertyValue.OpenRead() -> System.IO.Stream!
+OutlookPst.Ltp.PropertyValue.Tag.get -> OutlookPst.Ltp.PropertyTag
+OutlookPst.Ltp.PropertyValue.ToObject() -> object!
+OutlookPst.Ltp.PropertyValue.Type.get -> OutlookPst.Ltp.PropertyType
+OutlookPst.Ltp.TableColumn
+OutlookPst.Ltp.TableColumn.Bit.get -> int
+OutlookPst.Ltp.TableColumn.Offset.get -> int
+OutlookPst.Ltp.TableColumn.Size.get -> int
+OutlookPst.Ltp.TableColumn.TableColumn() -> void
+OutlookPst.Ltp.TableColumn.Tag.get -> OutlookPst.Ltp.PropertyTag
+OutlookPst.Ltp.TableContext
+OutlookPst.Ltp.TableContext.Columns.get -> System.Collections.Generic.IReadOnlyList<OutlookPst.Ltp.TableColumn>!
+OutlookPst.Ltp.TableContext.GetRow(int index) -> OutlookPst.Ltp.TableRow!
+OutlookPst.Ltp.TableContext.Node.get -> OutlookPst.Ndb.Node!
+OutlookPst.Ltp.TableContext.RowCount.get -> int
+OutlookPst.Ltp.TableContext.RowSize.get -> int
+OutlookPst.Ltp.TableContext.Rows.get -> System.Collections.Generic.IEnumerable<OutlookPst.Ltp.TableRow!>!
+OutlookPst.Ltp.TableContext.TryFindRow(uint rowId, out OutlookPst.Ltp.TableRow? row) -> bool
+OutlookPst.Ltp.TableRow
+OutlookPst.Ltp.TableRow.Index.get -> int
+OutlookPst.Ltp.TableRow.RowId.get -> uint
+OutlookPst.Ltp.TableRow.Table.get -> OutlookPst.Ltp.TableContext!
+OutlookPst.Ltp.TableRow.TryGetValue(OutlookPst.Ltp.PropertyTag tag, out OutlookPst.Ltp.PropertyValue? value) -> bool
+OutlookPst.Ltp.TableRow.TryGetValue(ushort id, out OutlookPst.Ltp.PropertyValue? value) -> bool
+OutlookPst.Ltp.TableRow.Values.get -> System.Collections.Generic.IEnumerable<OutlookPst.Ltp.PropertyValue!>!
+OutlookPst.Messaging.AppointmentItem
+OutlookPst.Messaging.AppointmentItem.AllDay.get -> bool
+OutlookPst.Messaging.AppointmentItem.AllDay.set -> void
+OutlookPst.Messaging.AppointmentItem.AppointmentItem() -> void
+OutlookPst.Messaging.AppointmentItem.Attendees.get -> System.Collections.Generic.List<OutlookPst.Messaging.AttendeeItem!>!
+OutlookPst.Messaging.AppointmentItem.Body.get -> string?
+OutlookPst.Messaging.AppointmentItem.Body.set -> void
+OutlookPst.Messaging.AppointmentItem.BodyHtml.get -> string?
+OutlookPst.Messaging.AppointmentItem.BodyHtml.set -> void
+OutlookPst.Messaging.AppointmentItem.BusyStatus.get -> int
+OutlookPst.Messaging.AppointmentItem.BusyStatus.set -> void
+OutlookPst.Messaging.AppointmentItem.Categories.get -> System.Collections.Generic.List<string!>!
+OutlookPst.Messaging.AppointmentItem.EndUtc.get -> System.DateTime
+OutlookPst.Messaging.AppointmentItem.EndUtc.set -> void
+OutlookPst.Messaging.AppointmentItem.Importance.get -> int
+OutlookPst.Messaging.AppointmentItem.Importance.set -> void
+OutlookPst.Messaging.AppointmentItem.IsCancelled.get -> bool
+OutlookPst.Messaging.AppointmentItem.IsCancelled.set -> void
+OutlookPst.Messaging.AppointmentItem.Location.get -> string?
+OutlookPst.Messaging.AppointmentItem.Location.set -> void
+OutlookPst.Messaging.AppointmentItem.OrganizerEmail.get -> string?
+OutlookPst.Messaging.AppointmentItem.OrganizerEmail.set -> void
+OutlookPst.Messaging.AppointmentItem.OrganizerName.get -> string?
+OutlookPst.Messaging.AppointmentItem.OrganizerName.set -> void
+OutlookPst.Messaging.AppointmentItem.Recurrence.get -> OutlookPst.Messaging.Recurrence?
+OutlookPst.Messaging.AppointmentItem.Recurrence.set -> void
+OutlookPst.Messaging.AppointmentItem.ReminderMinutesBeforeStart.get -> int?
+OutlookPst.Messaging.AppointmentItem.ReminderMinutesBeforeStart.set -> void
+OutlookPst.Messaging.AppointmentItem.Response.get -> OutlookPst.Messaging.MeetingResponse
+OutlookPst.Messaging.AppointmentItem.Response.set -> void
+OutlookPst.Messaging.AppointmentItem.Sensitivity.get -> int
+OutlookPst.Messaging.AppointmentItem.Sensitivity.set -> void
+OutlookPst.Messaging.AppointmentItem.StartUtc.get -> System.DateTime
+OutlookPst.Messaging.AppointmentItem.StartUtc.set -> void
+OutlookPst.Messaging.AppointmentItem.Subject.get -> string!
+OutlookPst.Messaging.AppointmentItem.Subject.set -> void
+OutlookPst.Messaging.AppointmentItem.TimeZone.get -> OutlookPst.Messaging.PstTimeZone?
+OutlookPst.Messaging.AppointmentItem.TimeZone.set -> void
+OutlookPst.Messaging.AppointmentItem.ToMessageItem() -> OutlookPst.Messaging.MessageItem!
+OutlookPst.Messaging.AttachmentItem
+OutlookPst.Messaging.AttachmentItem.AttachmentItem() -> void
+OutlookPst.Messaging.AttachmentItem.Content.get -> byte[]!
+OutlookPst.Messaging.AttachmentItem.Content.set -> void
+OutlookPst.Messaging.AttachmentItem.ContentId.get -> string?
+OutlookPst.Messaging.AttachmentItem.ContentId.set -> void
+OutlookPst.Messaging.AttachmentItem.ContentLength.get -> long
+OutlookPst.Messaging.AttachmentItem.ContentLength.set -> void
+OutlookPst.Messaging.AttachmentItem.EmbeddedMessage.get -> OutlookPst.Messaging.MessageItem?
+OutlookPst.Messaging.AttachmentItem.EmbeddedMessage.set -> void
+OutlookPst.Messaging.AttachmentItem.FileName.get -> string!
+OutlookPst.Messaging.AttachmentItem.FileName.set -> void
+OutlookPst.Messaging.AttachmentItem.IsContactPhoto.get -> bool
+OutlookPst.Messaging.AttachmentItem.IsContactPhoto.set -> void
+OutlookPst.Messaging.AttachmentItem.IsInline.get -> bool
+OutlookPst.Messaging.AttachmentItem.IsInline.set -> void
+OutlookPst.Messaging.AttachmentItem.MimeType.get -> string?
+OutlookPst.Messaging.AttachmentItem.MimeType.set -> void
+OutlookPst.Messaging.AttachmentItem.OpenContent.get -> System.Func<System.IO.Stream!>?
+OutlookPst.Messaging.AttachmentItem.OpenContent.set -> void
+OutlookPst.Messaging.AttendeeItem
+OutlookPst.Messaging.AttendeeItem.AttendeeItem() -> void
+OutlookPst.Messaging.AttendeeItem.DisplayName.get -> string!
+OutlookPst.Messaging.AttendeeItem.DisplayName.set -> void
+OutlookPst.Messaging.AttendeeItem.EmailAddress.get -> string!
+OutlookPst.Messaging.AttendeeItem.EmailAddress.set -> void
+OutlookPst.Messaging.AttendeeItem.Response.get -> OutlookPst.Messaging.MeetingResponse
+OutlookPst.Messaging.AttendeeItem.Response.set -> void
+OutlookPst.Messaging.AttendeeItem.Type.get -> OutlookPst.Messaging.AttendeeType
+OutlookPst.Messaging.AttendeeItem.Type.set -> void
+OutlookPst.Messaging.AttendeeType
+OutlookPst.Messaging.AttendeeType.Optional = 2 -> OutlookPst.Messaging.AttendeeType
+OutlookPst.Messaging.AttendeeType.Required = 1 -> OutlookPst.Messaging.AttendeeType
+OutlookPst.Messaging.AttendeeType.Resource = 3 -> OutlookPst.Messaging.AttendeeType
+OutlookPst.Messaging.ContactItem
+OutlookPst.Messaging.ContactItem.Anniversary.get -> System.DateTime?
+OutlookPst.Messaging.ContactItem.Anniversary.set -> void
+OutlookPst.Messaging.ContactItem.Assistant.get -> string?
+OutlookPst.Messaging.ContactItem.Assistant.set -> void
+OutlookPst.Messaging.ContactItem.Birthday.get -> System.DateTime?
+OutlookPst.Messaging.ContactItem.Birthday.set -> void
+OutlookPst.Messaging.ContactItem.BusinessAddress.get -> OutlookPst.Messaging.PostalAddress?
+OutlookPst.Messaging.ContactItem.BusinessAddress.set -> void
+OutlookPst.Messaging.ContactItem.BusinessFax.get -> string?
+OutlookPst.Messaging.ContactItem.BusinessFax.set -> void
+OutlookPst.Messaging.ContactItem.BusinessPhone.get -> string?
+OutlookPst.Messaging.ContactItem.BusinessPhone.set -> void
+OutlookPst.Messaging.ContactItem.BusinessPhone2.get -> string?
+OutlookPst.Messaging.ContactItem.BusinessPhone2.set -> void
+OutlookPst.Messaging.ContactItem.Categories.get -> System.Collections.Generic.List<string!>!
+OutlookPst.Messaging.ContactItem.Company.get -> string?
+OutlookPst.Messaging.ContactItem.Company.set -> void
+OutlookPst.Messaging.ContactItem.ContactItem() -> void
+OutlookPst.Messaging.ContactItem.Department.get -> string?
+OutlookPst.Messaging.ContactItem.Department.set -> void
+OutlookPst.Messaging.ContactItem.DisplayName.get -> string!
+OutlookPst.Messaging.ContactItem.DisplayName.set -> void
+OutlookPst.Messaging.ContactItem.Email.get -> string?
+OutlookPst.Messaging.ContactItem.Email.set -> void
+OutlookPst.Messaging.ContactItem.Email2.get -> string?
+OutlookPst.Messaging.ContactItem.Email2.set -> void
+OutlookPst.Messaging.ContactItem.Email3.get -> string?
+OutlookPst.Messaging.ContactItem.Email3.set -> void
+OutlookPst.Messaging.ContactItem.GivenName.get -> string?
+OutlookPst.Messaging.ContactItem.GivenName.set -> void
+OutlookPst.Messaging.ContactItem.HomeAddress.get -> OutlookPst.Messaging.PostalAddress?
+OutlookPst.Messaging.ContactItem.HomeAddress.set -> void
+OutlookPst.Messaging.ContactItem.HomePhone.get -> string?
+OutlookPst.Messaging.ContactItem.HomePhone.set -> void
+OutlookPst.Messaging.ContactItem.ImAddress.get -> string?
+OutlookPst.Messaging.ContactItem.ImAddress.set -> void
+OutlookPst.Messaging.ContactItem.JobTitle.get -> string?
+OutlookPst.Messaging.ContactItem.JobTitle.set -> void
+OutlookPst.Messaging.ContactItem.Manager.get -> string?
+OutlookPst.Messaging.ContactItem.Manager.set -> void
+OutlookPst.Messaging.ContactItem.MiddleName.get -> string?
+OutlookPst.Messaging.ContactItem.MiddleName.set -> void
+OutlookPst.Messaging.ContactItem.MobilePhone.get -> string?
+OutlookPst.Messaging.ContactItem.MobilePhone.set -> void
+OutlookPst.Messaging.ContactItem.NamePrefix.get -> string?
+OutlookPst.Messaging.ContactItem.NamePrefix.set -> void
+OutlookPst.Messaging.ContactItem.NameSuffix.get -> string?
+OutlookPst.Messaging.ContactItem.NameSuffix.set -> void
+OutlookPst.Messaging.ContactItem.Nickname.get -> string?
+OutlookPst.Messaging.ContactItem.Nickname.set -> void
+OutlookPst.Messaging.ContactItem.Notes.get -> string?
+OutlookPst.Messaging.ContactItem.Notes.set -> void
+OutlookPst.Messaging.ContactItem.OfficeLocation.get -> string?
+OutlookPst.Messaging.ContactItem.OfficeLocation.set -> void
+OutlookPst.Messaging.ContactItem.OtherAddress.get -> OutlookPst.Messaging.PostalAddress?
+OutlookPst.Messaging.ContactItem.OtherAddress.set -> void
+OutlookPst.Messaging.ContactItem.OtherPhone.get -> string?
+OutlookPst.Messaging.ContactItem.OtherPhone.set -> void
+OutlookPst.Messaging.ContactItem.Photo.get -> byte[]?
+OutlookPst.Messaging.ContactItem.Photo.set -> void
+OutlookPst.Messaging.ContactItem.Spouse.get -> string?
+OutlookPst.Messaging.ContactItem.Spouse.set -> void
+OutlookPst.Messaging.ContactItem.Surname.get -> string?
+OutlookPst.Messaging.ContactItem.Surname.set -> void
+OutlookPst.Messaging.ContactItem.ToMessageItem() -> OutlookPst.Messaging.MessageItem!
+OutlookPst.Messaging.ContactItem.WebPage.get -> string?
+OutlookPst.Messaging.ContactItem.WebPage.set -> void
+OutlookPst.Messaging.Conversation
+OutlookPst.Messaging.DistributionListItem
+OutlookPst.Messaging.DistributionListItem.Categories.get -> System.Collections.Generic.List<string!>!
+OutlookPst.Messaging.DistributionListItem.DistributionListItem() -> void
+OutlookPst.Messaging.DistributionListItem.Members.get -> System.Collections.Generic.List<OutlookPst.Messaging.DistributionListMember!>!
+OutlookPst.Messaging.DistributionListItem.Name.get -> string!
+OutlookPst.Messaging.DistributionListItem.Name.set -> void
+OutlookPst.Messaging.DistributionListItem.Notes.get -> string?
+OutlookPst.Messaging.DistributionListItem.Notes.set -> void
+OutlookPst.Messaging.DistributionListItem.ToMessageItem() -> OutlookPst.Messaging.MessageItem!
+OutlookPst.Messaging.DistributionListMember
+OutlookPst.Messaging.DistributionListMember.DisplayName.get -> string!
+OutlookPst.Messaging.DistributionListMember.DisplayName.set -> void
+OutlookPst.Messaging.DistributionListMember.DistributionListMember() -> void
+OutlookPst.Messaging.DistributionListMember.EmailAddress.get -> string!
+OutlookPst.Messaging.DistributionListMember.EmailAddress.set -> void
+OutlookPst.Messaging.ExportItemError
+OutlookPst.Messaging.ExportItemError.Error.get -> System.Exception!
+OutlookPst.Messaging.ExportItemError.FolderPath.get -> string!
+OutlookPst.Messaging.ExportItemError.MessageClass.get -> string!
+OutlookPst.Messaging.ExportItemError.Subject.get -> string!
+OutlookPst.Messaging.ExportProgress
+OutlookPst.Messaging.ExportProgress.BytesWritten.get -> long
+OutlookPst.Messaging.ExportProgress.ExportProgress() -> void
+OutlookPst.Messaging.ExportProgress.IsCompleted.get -> bool
+OutlookPst.Messaging.ExportProgress.ItemsWritten.get -> long
+OutlookPst.Messaging.ExportProgress.PartNumber.get -> int
+OutlookPst.Messaging.FolderItem
+OutlookPst.Messaging.FolderItem.AddFolder(string! name) -> OutlookPst.Messaging.FolderItem!
+OutlookPst.Messaging.FolderItem.AddMessage(OutlookPst.Messaging.MessageItem! message) -> OutlookPst.Messaging.MessageItem!
+OutlookPst.Messaging.FolderItem.ContainerClass.get -> string?
+OutlookPst.Messaging.FolderItem.ContainerClass.set -> void
+OutlookPst.Messaging.FolderItem.FolderItem() -> void
+OutlookPst.Messaging.FolderItem.Messages.get -> System.Collections.Generic.List<OutlookPst.Messaging.MessageItem!>!
+OutlookPst.Messaging.FolderItem.Name.get -> string!
+OutlookPst.Messaging.FolderItem.Name.set -> void
+OutlookPst.Messaging.FolderItem.SpecialFolder.get -> OutlookPst.Messaging.SpecialFolder?
+OutlookPst.Messaging.FolderItem.SpecialFolder.set -> void
+OutlookPst.Messaging.FolderItem.Subfolders.get -> System.Collections.Generic.List<OutlookPst.Messaging.FolderItem!>!
+OutlookPst.Messaging.FolderItemExtensions
+OutlookPst.Messaging.FolderPath
+OutlookPst.Messaging.FollowUpFlag
+OutlookPst.Messaging.FollowUpFlag.Complete = 2 -> OutlookPst.Messaging.FollowUpFlag
+OutlookPst.Messaging.FollowUpFlag.Flagged = 1 -> OutlookPst.Messaging.FollowUpFlag
+OutlookPst.Messaging.FollowUpFlag.None = 0 -> OutlookPst.Messaging.FollowUpFlag
+OutlookPst.Messaging.GlobalObjectId
+OutlookPst.Messaging.MeetingResponse
+OutlookPst.Messaging.MeetingResponse.Accepted = 3 -> OutlookPst.Messaging.MeetingResponse
+OutlookPst.Messaging.MeetingResponse.Declined = 4 -> OutlookPst.Messaging.MeetingResponse
+OutlookPst.Messaging.MeetingResponse.None = 0 -> OutlookPst.Messaging.MeetingResponse
+OutlookPst.Messaging.MeetingResponse.NotResponded = 5 -> OutlookPst.Messaging.MeetingResponse
+OutlookPst.Messaging.MeetingResponse.Organizer = 1 -> OutlookPst.Messaging.MeetingResponse
+OutlookPst.Messaging.MeetingResponse.Tentative = 2 -> OutlookPst.Messaging.MeetingResponse
+OutlookPst.Messaging.MessageItem
+OutlookPst.Messaging.MessageItem.Attachments.get -> System.Collections.Generic.List<OutlookPst.Messaging.AttachmentItem!>!
+OutlookPst.Messaging.MessageItem.Body.get -> string!
+OutlookPst.Messaging.MessageItem.Body.set -> void
+OutlookPst.Messaging.MessageItem.BodyHtml.get -> string?
+OutlookPst.Messaging.MessageItem.BodyHtml.set -> void
+OutlookPst.Messaging.MessageItem.Categories.get -> System.Collections.Generic.List<string!>!
+OutlookPst.Messaging.MessageItem.ConversationIndex.get -> byte[]?
+OutlookPst.Messaging.MessageItem.ConversationIndex.set -> void
+OutlookPst.Messaging.MessageItem.ConversationTopic.get -> string?
+OutlookPst.Messaging.MessageItem.ConversationTopic.set -> void
+OutlookPst.Messaging.MessageItem.CreationTimeUtc.get -> System.DateTime
+OutlookPst.Messaging.MessageItem.CreationTimeUtc.set -> void
+OutlookPst.Messaging.MessageItem.DeliveryTimeUtc.get -> System.DateTime
+OutlookPst.Messaging.MessageItem.DeliveryTimeUtc.set -> void
+OutlookPst.Messaging.MessageItem.DisplayBcc.get -> string!
+OutlookPst.Messaging.MessageItem.DisplayBcc.set -> void
+OutlookPst.Messaging.MessageItem.DisplayCc.get -> string!
+OutlookPst.Messaging.MessageItem.DisplayCc.set -> void
+OutlookPst.Messaging.MessageItem.DisplayTo.get -> string!
+OutlookPst.Messaging.MessageItem.DisplayTo.set -> void
+OutlookPst.Messaging.MessageItem.FlagCompleteTimeUtc.get -> System.DateTime?
+OutlookPst.Messaging.MessageItem.FlagCompleteTimeUtc.set -> void
+OutlookPst.Messaging.MessageItem.Flags.get -> int
+OutlookPst.Messaging.MessageItem.Flags.set -> void
+OutlookPst.Messaging.MessageItem.FollowUpFlag.get -> OutlookPst.Messaging.FollowUpFlag
+OutlookPst.Messaging.MessageItem.FollowUpFlag.set -> void
+OutlookPst.Messaging.MessageItem.Importance.get -> int
+OutlookPst.Messaging.MessageItem.Importance.set -> void
+OutlookPst.Messaging.MessageItem.InReplyTo.get -> string?
+OutlookPst.Messaging.MessageItem.InReplyTo.set -> void
+OutlookPst.Messaging.MessageItem.InternetMessageId.get -> string?
+OutlookPst.Messaging.MessageItem.InternetMessageId.set -> void
+OutlookPst.Messaging.MessageItem.IsDraft.get -> bool
+OutlookPst.Messaging.MessageItem.IsDraft.set -> void
+OutlookPst.Messaging.MessageItem.IsFromMe.get -> bool
+OutlookPst.Messaging.MessageItem.IsFromMe.set -> void
+OutlookPst.Messaging.MessageItem.LastModificationTimeUtc.get -> System.DateTime
+OutlookPst.Messaging.MessageItem.LastModificationTimeUtc.set -> void
+OutlookPst.Messaging.MessageItem.MessageClass.get -> string!
+OutlookPst.Messaging.MessageItem.MessageClass.set -> void
+OutlookPst.Messaging.MessageItem.MessageItem() -> void
+OutlookPst.Messaging.MessageItem.NamedProperties.get -> System.Collections.Generic.List<OutlookPst.Messaging.NamedProperty!>!
+OutlookPst.Messaging.MessageItem.Properties.get -> System.Collections.Generic.List<OutlookPst.Ltp.Property!>!
+OutlookPst.Messaging.MessageItem.Recipients.get -> System.Collections.Generic.List<OutlookPst.Messaging.RecipientItem!>!
+OutlookPst.Messaging.MessageItem.References.get -> string?
+OutlookPst.Messaging.MessageItem.References.set -> void
+OutlookPst.Messaging.MessageItem.ReplyTo.get -> System.Collections.Generic.List<OutlookPst.Messaging.RecipientItem!>!
+OutlookPst.Messaging.MessageItem.SenderEmail.get -> string!
+OutlookPst.Messaging.MessageItem.SenderEmail.set -> void
+OutlookPst.Messaging.MessageItem.SenderName.get -> string!
+OutlookPst.Messaging.MessageItem.SenderName.set -> void
+OutlookPst.Messaging.MessageItem.Sensitivity.get -> int
+OutlookPst.Messaging.MessageItem.Sensitivity.set -> void
+OutlookPst.Messaging.MessageItem.Subject.get -> string!
+OutlookPst.Messaging.MessageItem.Subject.set -> void
+OutlookPst.Messaging.MessageItem.SubmitTimeUtc.get -> System.DateTime
+OutlookPst.Messaging.MessageItem.SubmitTimeUtc.set -> void
+OutlookPst.Messaging.MessageItem.TransportHeaders.get -> string?
+OutlookPst.Messaging.MessageItem.TransportHeaders.set -> void
+OutlookPst.Messaging.NamedProperty
+OutlookPst.Messaging.NamedProperty.Data.get -> byte[]!
+OutlookPst.Messaging.NamedProperty.Lid.get -> uint?
+OutlookPst.Messaging.NamedProperty.Name.get -> string?
+OutlookPst.Messaging.NamedProperty.Set.get -> System.Guid
+OutlookPst.Messaging.NamedProperty.Type.get -> OutlookPst.Ltp.PropertyType
+OutlookPst.Messaging.NamedPropertyMap
+OutlookPst.Messaging.NamedPropertyMap.Count.get -> int
+OutlookPst.Messaging.NamedPropertyMap.Entries.get -> System.Collections.Generic.IEnumerable<System.Collections.Generic.KeyValuePair<ushort, OutlookPst.Messaging.PropertyName>>!
+OutlookPst.Messaging.NamedPropertyMap.TryGetId(OutlookPst.Messaging.PropertyName name, out ushort id) -> bool
+OutlookPst.Messaging.NamedPropertyMap.TryGetName(ushort id, out OutlookPst.Messaging.PropertyName name) -> bool
+OutlookPst.Messaging.NoteItem
+OutlookPst.Messaging.NoteItem.Body.get -> string!
+OutlookPst.Messaging.NoteItem.Body.set -> void
+OutlookPst.Messaging.NoteItem.Color.get -> int
+OutlookPst.Messaging.NoteItem.Color.set -> void
+OutlookPst.Messaging.NoteItem.NoteItem() -> void
+OutlookPst.Messaging.NoteItem.Subject.get -> string!
+OutlookPst.Messaging.NoteItem.Subject.set -> void
+OutlookPst.Messaging.NoteItem.ToMessageItem() -> OutlookPst.Messaging.MessageItem!
+OutlookPst.Messaging.PostalAddress
+OutlookPst.Messaging.PostalAddress.City.get -> string?
+OutlookPst.Messaging.PostalAddress.City.set -> void
+OutlookPst.Messaging.PostalAddress.Country.get -> string?
+OutlookPst.Messaging.PostalAddress.Country.set -> void
+OutlookPst.Messaging.PostalAddress.IsEmpty.get -> bool
+OutlookPst.Messaging.PostalAddress.PostalAddress() -> void
+OutlookPst.Messaging.PostalAddress.PostalCode.get -> string?
+OutlookPst.Messaging.PostalAddress.PostalCode.set -> void
+OutlookPst.Messaging.PostalAddress.State.get -> string?
+OutlookPst.Messaging.PostalAddress.State.set -> void
+OutlookPst.Messaging.PostalAddress.Street.get -> string?
+OutlookPst.Messaging.PostalAddress.Street.set -> void
+OutlookPst.Messaging.PropertyName
+OutlookPst.Messaging.PropertyName.Equals(OutlookPst.Messaging.PropertyName other) -> bool
+OutlookPst.Messaging.PropertyName.IsString.get -> bool
+OutlookPst.Messaging.PropertyName.Lid.get -> uint
+OutlookPst.Messaging.PropertyName.Name.get -> string?
+OutlookPst.Messaging.PropertyName.PropertyName() -> void
+OutlookPst.Messaging.PropertyName.PropertySet.get -> System.Guid
+OutlookPst.Messaging.PropertySets
+OutlookPst.Messaging.PropertyTags
+OutlookPst.Messaging.PstAddress
+OutlookPst.Messaging.PstAddress.AddressType.get -> string?
+OutlookPst.Messaging.PstAddress.DisplayName.get -> string?
+OutlookPst.Messaging.PstAddress.EmailAddress.get -> string?
+OutlookPst.Messaging.PstAddress.SmtpAddress.get -> string?
+OutlookPst.Messaging.PstAttachMethod
+OutlookPst.Messaging.PstAttachMethod.ByReference = 2 -> OutlookPst.Messaging.PstAttachMethod
+OutlookPst.Messaging.PstAttachMethod.ByReferenceOnly = 4 -> OutlookPst.Messaging.PstAttachMethod
+OutlookPst.Messaging.PstAttachMethod.ByValue = 1 -> OutlookPst.Messaging.PstAttachMethod
+OutlookPst.Messaging.PstAttachMethod.ByWebReference = 7 -> OutlookPst.Messaging.PstAttachMethod
+OutlookPst.Messaging.PstAttachMethod.EmbeddedMessage = 5 -> OutlookPst.Messaging.PstAttachMethod
+OutlookPst.Messaging.PstAttachMethod.None = 0 -> OutlookPst.Messaging.PstAttachMethod
+OutlookPst.Messaging.PstAttachMethod.Ole = 6 -> OutlookPst.Messaging.PstAttachMethod
+OutlookPst.Messaging.PstAttachment
+OutlookPst.Messaging.PstAttachment.ContentId.get -> string?
+OutlookPst.Messaging.PstAttachment.ContentLength.get -> long
+OutlookPst.Messaging.PstAttachment.ContentLocation.get -> string?
+OutlookPst.Messaging.PstAttachment.DisplayName.get -> string?
+OutlookPst.Messaging.PstAttachment.FileName.get -> string?
+OutlookPst.Messaging.PstAttachment.Flags.get -> int
+OutlookPst.Messaging.PstAttachment.GetContent() -> byte[]!
+OutlookPst.Messaging.PstAttachment.IsContactPhoto.get -> bool
+OutlookPst.Messaging.PstAttachment.IsHidden.get -> bool
+OutlookPst.Messaging.PstAttachment.IsMessage.get -> bool
+OutlookPst.Messaging.PstAttachment.IsRenderedInBody.get -> bool
+OutlookPst.Messaging.PstAttachment.Method.get -> OutlookPst.Messaging.PstAttachMethod
+OutlookPst.Messaging.PstAttachment.MimeType.get -> string?
+OutlookPst.Messaging.PstAttachment.Nid.get -> OutlookPst.Foundation.Nid
+OutlookPst.Messaging.PstAttachment.OpenMessage() -> OutlookPst.Messaging.PstMessage!
+OutlookPst.Messaging.PstAttachment.OpenRead() -> System.IO.Stream!
+OutlookPst.Messaging.PstAttachment.Properties.get -> OutlookPst.Ltp.PropertyContext!
+OutlookPst.Messaging.PstAttachment.RenderingPosition.get -> int
+OutlookPst.Messaging.PstAttachment.Size.get -> long
+OutlookPst.Messaging.PstBodyFormat
+OutlookPst.Messaging.PstBodyFormat.ClearSigned = 4 -> OutlookPst.Messaging.PstBodyFormat
+OutlookPst.Messaging.PstBodyFormat.Html = 3 -> OutlookPst.Messaging.PstBodyFormat
+OutlookPst.Messaging.PstBodyFormat.PlainText = 1 -> OutlookPst.Messaging.PstBodyFormat
+OutlookPst.Messaging.PstBodyFormat.Rtf = 2 -> OutlookPst.Messaging.PstBodyFormat
+OutlookPst.Messaging.PstBodyFormat.Undefined = 0 -> OutlookPst.Messaging.PstBodyFormat
+OutlookPst.Messaging.PstChangeOptions
+OutlookPst.Messaging.PstChangeOptions.CancellationToken.get -> System.Threading.CancellationToken
+OutlookPst.Messaging.PstChangeOptions.CancellationToken.set -> void
+OutlookPst.Messaging.PstChangeOptions.LeaveOut.get -> System.Collections.Generic.ICollection<OutlookPst.Foundation.Nid>!
+OutlookPst.Messaging.PstChangeOptions.MarkAsRead(OutlookPst.Foundation.Nid message, bool read = true) -> void
+OutlookPst.Messaging.PstChangeOptions.Move(OutlookPst.Foundation.Nid item, OutlookPst.Foundation.Nid folder) -> void
+OutlookPst.Messaging.PstChangeOptions.RemoveProperty(OutlookPst.Foundation.Nid message, ushort propertyId) -> void
+OutlookPst.Messaging.PstChangeOptions.RenameFolder(OutlookPst.Foundation.Nid folder, string! name) -> void
+OutlookPst.Messaging.PstChangeOptions.SetProperty(OutlookPst.Foundation.Nid message, OutlookPst.Ltp.Property! property) -> void
+OutlookPst.Messaging.PstChangeOptions.SetProperty(OutlookPst.Foundation.Nid message, OutlookPst.Messaging.NamedProperty! property) -> void
+OutlookPst.Messaging.PstChangeOptions.StoreDisplayName.get -> string?
+OutlookPst.Messaging.PstChangeOptions.StoreDisplayName.set -> void
+OutlookPst.Messaging.PstCopyOptions
+OutlookPst.Messaging.PstCopyOptions.DamagedMessage.get -> System.Action<OutlookPst.Foundation.Nid, OutlookPst.Foundation.PstFormatException!>?
+OutlookPst.Messaging.PstCopyOptions.DamagedMessage.set -> void
+OutlookPst.Messaging.PstCopyOptions.Progress.get -> System.IProgress<OutlookPst.Messaging.PstCopyProgress>?
+OutlookPst.Messaging.PstCopyOptions.Progress.set -> void
+OutlookPst.Messaging.PstCopyOptions.PstCopyOptions() -> void
+OutlookPst.Messaging.PstCopyProgress
+OutlookPst.Messaging.PstCopyProgress.Deconstruct(out int NodesCopied, out int NodeCount) -> void
+OutlookPst.Messaging.PstCopyProgress.Equals(OutlookPst.Messaging.PstCopyProgress other) -> bool
+OutlookPst.Messaging.PstCopyProgress.NodeCount.get -> int
+OutlookPst.Messaging.PstCopyProgress.NodeCount.init -> void
+OutlookPst.Messaging.PstCopyProgress.NodesCopied.get -> int
+OutlookPst.Messaging.PstCopyProgress.NodesCopied.init -> void
+OutlookPst.Messaging.PstCopyProgress.PstCopyProgress() -> void
+OutlookPst.Messaging.PstCopyProgress.PstCopyProgress(int NodesCopied, int NodeCount) -> void
+OutlookPst.Messaging.PstExportResult
+OutlookPst.Messaging.PstExportResult.Failures.get -> System.Collections.Generic.IReadOnlyList<OutlookPst.Messaging.ExportItemError!>!
+OutlookPst.Messaging.PstExportResult.Parts.get -> System.Collections.Generic.IReadOnlyList<OutlookPst.Messaging.PstPart!>!
+OutlookPst.Messaging.PstExportSession
+OutlookPst.Messaging.PstExportSession.AddAppointment(string! folderPath, OutlookPst.Messaging.AppointmentItem! appointment) -> void
+OutlookPst.Messaging.PstExportSession.AddAppointmentAsync(string! folderPath, OutlookPst.Messaging.AppointmentItem! appointment, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+OutlookPst.Messaging.PstExportSession.AddContact(string! folderPath, OutlookPst.Messaging.ContactItem! contact) -> void
+OutlookPst.Messaging.PstExportSession.AddContactAsync(string! folderPath, OutlookPst.Messaging.ContactItem! contact, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+OutlookPst.Messaging.PstExportSession.AddDistributionList(string! folderPath, OutlookPst.Messaging.DistributionListItem! list) -> void
+OutlookPst.Messaging.PstExportSession.AddDistributionListAsync(string! folderPath, OutlookPst.Messaging.DistributionListItem! list, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task!
+OutlookPst.Messaging.PstExportSession.AddMessage(string! folderPath, OutlookPst.Messaging.MessageItem! item, string? containerClass = null) -> void
+OutlookPst.Messaging.PstExportSession.AddMessageAsync(string! folderPath, OutlookPst.Messaging.MessageItem! item, string? containerClass = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+OutlookPst.Messaging.PstExportSession.AddNote(string! folderPath, OutlookPst.Messaging.NoteItem! note) -> void
+OutlookPst.Messaging.PstExportSession.AddNoteAsync(string! folderPath, OutlookPst.Messaging.NoteItem! note, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+OutlookPst.Messaging.PstExportSession.AddTask(string! folderPath, OutlookPst.Messaging.TaskItem! task) -> void
+OutlookPst.Messaging.PstExportSession.AddTaskAsync(string! folderPath, OutlookPst.Messaging.TaskItem! task, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+OutlookPst.Messaging.PstExportSession.Checkpoint() -> OutlookPst.Messaging.PstPart?
+OutlookPst.Messaging.PstExportSession.CheckpointAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<OutlookPst.Messaging.PstPart?>!
+OutlookPst.Messaging.PstExportSession.Complete() -> OutlookPst.Messaging.PstExportResult!
+OutlookPst.Messaging.PstExportSession.CompleteAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<OutlookPst.Messaging.PstExportResult!>!
+OutlookPst.Messaging.PstExportSession.Dispose() -> void
+OutlookPst.Messaging.PstExportSession.DisposeAsync() -> System.Threading.Tasks.ValueTask
+OutlookPst.Messaging.PstExportSession.EnsureFolder(string! folderPath, string? containerClass = null) -> void
+OutlookPst.Messaging.PstExportSession.EnsureFolderAsync(string! folderPath, string? containerClass = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+OutlookPst.Messaging.PstExportSession.Failures.get -> System.Collections.Generic.IReadOnlyList<OutlookPst.Messaging.ExportItemError!>!
+OutlookPst.Messaging.PstExportSession.Position.get -> long
+OutlookPst.Messaging.PstExportSession.SetSpecialFolder(string! folderPath, OutlookPst.Messaging.SpecialFolder kind) -> void
+OutlookPst.Messaging.PstExportSession.SetSpecialFolderAsync(string! folderPath, OutlookPst.Messaging.SpecialFolder kind, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task!
+OutlookPst.Messaging.PstExportSession.SpoolDirectory.get -> string?
+OutlookPst.Messaging.PstExportSession.SpoolDirectory.set -> void
+OutlookPst.Messaging.PstExportSession.StopOnItemError.get -> bool
+OutlookPst.Messaging.PstExportSession.StopOnItemError.set -> void
+OutlookPst.Messaging.PstExportSession.TotalBytesWritten.get -> long
+OutlookPst.Messaging.PstFolder
+OutlookPst.Messaging.PstFolder.ContainerClass.get -> string?
+OutlookPst.Messaging.PstFolder.ContentCount.get -> int
+OutlookPst.Messaging.PstFolder.EnumerateAssociatedMessages() -> System.Collections.Generic.IEnumerable<OutlookPst.Messaging.PstMessageSummary!>!
+OutlookPst.Messaging.PstFolder.EnumerateMessages() -> System.Collections.Generic.IEnumerable<OutlookPst.Messaging.PstMessageSummary!>!
+OutlookPst.Messaging.PstFolder.GetFolders() -> System.Collections.Generic.IReadOnlyList<OutlookPst.Messaging.PstFolder!>!
+OutlookPst.Messaging.PstFolder.HasSubfolders.get -> bool
+OutlookPst.Messaging.PstFolder.IsHidden.get -> bool
+OutlookPst.Messaging.PstFolder.IsSearchFolder.get -> bool
+OutlookPst.Messaging.PstFolder.Name.get -> string!
+OutlookPst.Messaging.PstFolder.Nid.get -> OutlookPst.Foundation.Nid
+OutlookPst.Messaging.PstFolder.Parent.get -> OutlookPst.Messaging.PstFolder?
+OutlookPst.Messaging.PstFolder.Properties.get -> OutlookPst.Ltp.PropertyContext!
+OutlookPst.Messaging.PstFolder.SpecialFolder.get -> OutlookPst.Messaging.SpecialFolder?
+OutlookPst.Messaging.PstFolder.Store.get -> OutlookPst.Messaging.PstStore!
+OutlookPst.Messaging.PstFolder.UnreadCount.get -> int
+OutlookPst.Messaging.PstImportance
+OutlookPst.Messaging.PstImportance.High = 2 -> OutlookPst.Messaging.PstImportance
+OutlookPst.Messaging.PstImportance.Low = 0 -> OutlookPst.Messaging.PstImportance
+OutlookPst.Messaging.PstImportance.Normal = 1 -> OutlookPst.Messaging.PstImportance
+OutlookPst.Messaging.PstMessage
+OutlookPst.Messaging.PstMessage.BodyFormat.get -> OutlookPst.Messaging.PstBodyFormat
+OutlookPst.Messaging.PstMessage.Categories.get -> System.Collections.Generic.IReadOnlyList<string!>!
+OutlookPst.Messaging.PstMessage.ConversationIndex.get -> byte[]?
+OutlookPst.Messaging.PstMessage.ConversationTopic.get -> string?
+OutlookPst.Messaging.PstMessage.CreationTime.get -> System.DateTime?
+OutlookPst.Messaging.PstMessage.DisplayBcc.get -> string?
+OutlookPst.Messaging.PstMessage.DisplayCc.get -> string?
+OutlookPst.Messaging.PstMessage.DisplayTo.get -> string?
+OutlookPst.Messaging.PstMessage.Flags.get -> OutlookPst.Messaging.PstMessageFlags
+OutlookPst.Messaging.PstMessage.FollowUpFlag.get -> OutlookPst.Messaging.FollowUpFlag
+OutlookPst.Messaging.PstMessage.From.get -> OutlookPst.Messaging.PstAddress?
+OutlookPst.Messaging.PstMessage.GetAttachments() -> System.Collections.Generic.IReadOnlyList<OutlookPst.Messaging.PstAttachment!>!
+OutlookPst.Messaging.PstMessage.GetBodyHtml() -> string?
+OutlookPst.Messaging.PstMessage.GetBodyRtf() -> string?
+OutlookPst.Messaging.PstMessage.GetBodyText() -> string?
+OutlookPst.Messaging.PstMessage.GetRecipients() -> System.Collections.Generic.IReadOnlyList<OutlookPst.Messaging.PstRecipient!>!
+OutlookPst.Messaging.PstMessage.GetReplyTo() -> System.Collections.Generic.IReadOnlyList<OutlookPst.Messaging.PstAddress!>!
+OutlookPst.Messaging.PstMessage.HasAttachments.get -> bool
+OutlookPst.Messaging.PstMessage.Importance.get -> OutlookPst.Messaging.PstImportance
+OutlookPst.Messaging.PstMessage.InReplyTo.get -> string?
+OutlookPst.Messaging.PstMessage.InternetMessageId.get -> string?
+OutlookPst.Messaging.PstMessage.IsAttached.get -> bool
+OutlookPst.Messaging.PstMessage.IsDraft.get -> bool
+OutlookPst.Messaging.PstMessage.IsRead.get -> bool
+OutlookPst.Messaging.PstMessage.LastModificationTime.get -> System.DateTime?
+OutlookPst.Messaging.PstMessage.MessageClass.get -> string?
+OutlookPst.Messaging.PstMessage.Nid.get -> OutlookPst.Foundation.Nid
+OutlookPst.Messaging.PstMessage.NormalizedSubject.get -> string?
+OutlookPst.Messaging.PstMessage.Properties.get -> OutlookPst.Ltp.PropertyContext!
+OutlookPst.Messaging.PstMessage.ReceivedTime.get -> System.DateTime?
+OutlookPst.Messaging.PstMessage.References.get -> string?
+OutlookPst.Messaging.PstMessage.Sender.get -> OutlookPst.Messaging.PstAddress?
+OutlookPst.Messaging.PstMessage.Sensitivity.get -> OutlookPst.Messaging.PstSensitivity
+OutlookPst.Messaging.PstMessage.SentTime.get -> System.DateTime?
+OutlookPst.Messaging.PstMessage.Size.get -> long?
+OutlookPst.Messaging.PstMessage.Store.get -> OutlookPst.Messaging.PstStore!
+OutlookPst.Messaging.PstMessage.Subject.get -> string?
+OutlookPst.Messaging.PstMessage.SubjectPrefix.get -> string?
+OutlookPst.Messaging.PstMessage.TransportHeaders.get -> string?
+OutlookPst.Messaging.PstMessage.TryGetNamedValue(OutlookPst.Messaging.PropertyName name, out OutlookPst.Ltp.PropertyValue? value) -> bool
+OutlookPst.Messaging.PstMessageFlags
+OutlookPst.Messaging.PstMessageFlags.Associated = 64 -> OutlookPst.Messaging.PstMessageFlags
+OutlookPst.Messaging.PstMessageFlags.EverRead = 1024 -> OutlookPst.Messaging.PstMessageFlags
+OutlookPst.Messaging.PstMessageFlags.FromMe = 32 -> OutlookPst.Messaging.PstMessageFlags
+OutlookPst.Messaging.PstMessageFlags.HasAttachments = 16 -> OutlookPst.Messaging.PstMessageFlags
+OutlookPst.Messaging.PstMessageFlags.Internet = 8192 -> OutlookPst.Messaging.PstMessageFlags
+OutlookPst.Messaging.PstMessageFlags.None = 0 -> OutlookPst.Messaging.PstMessageFlags
+OutlookPst.Messaging.PstMessageFlags.NotifyRead = 256 -> OutlookPst.Messaging.PstMessageFlags
+OutlookPst.Messaging.PstMessageFlags.NotifyUnread = 512 -> OutlookPst.Messaging.PstMessageFlags
+OutlookPst.Messaging.PstMessageFlags.Read = 1 -> OutlookPst.Messaging.PstMessageFlags
+OutlookPst.Messaging.PstMessageFlags.Resend = 128 -> OutlookPst.Messaging.PstMessageFlags
+OutlookPst.Messaging.PstMessageFlags.Submitted = 4 -> OutlookPst.Messaging.PstMessageFlags
+OutlookPst.Messaging.PstMessageFlags.Unmodified = 2 -> OutlookPst.Messaging.PstMessageFlags
+OutlookPst.Messaging.PstMessageFlags.Unsent = 8 -> OutlookPst.Messaging.PstMessageFlags
+OutlookPst.Messaging.PstMessageFlags.Untrusted = 32768 -> OutlookPst.Messaging.PstMessageFlags
+OutlookPst.Messaging.PstMessageSummary
+OutlookPst.Messaging.PstMessageSummary.ConversationTopic.get -> string?
+OutlookPst.Messaging.PstMessageSummary.DisplayCc.get -> string?
+OutlookPst.Messaging.PstMessageSummary.DisplayTo.get -> string?
+OutlookPst.Messaging.PstMessageSummary.Flags.get -> OutlookPst.Messaging.PstMessageFlags
+OutlookPst.Messaging.PstMessageSummary.Folder.get -> OutlookPst.Messaging.PstFolder!
+OutlookPst.Messaging.PstMessageSummary.HasAttachments.get -> bool
+OutlookPst.Messaging.PstMessageSummary.Importance.get -> OutlookPst.Messaging.PstImportance
+OutlookPst.Messaging.PstMessageSummary.IsRead.get -> bool
+OutlookPst.Messaging.PstMessageSummary.LastModificationTime.get -> System.DateTime?
+OutlookPst.Messaging.PstMessageSummary.MessageClass.get -> string?
+OutlookPst.Messaging.PstMessageSummary.Nid.get -> OutlookPst.Foundation.Nid
+OutlookPst.Messaging.PstMessageSummary.Open() -> OutlookPst.Messaging.PstMessage!
+OutlookPst.Messaging.PstMessageSummary.ReceivedTime.get -> System.DateTime?
+OutlookPst.Messaging.PstMessageSummary.Row.get -> OutlookPst.Ltp.TableRow!
+OutlookPst.Messaging.PstMessageSummary.SenderName.get -> string?
+OutlookPst.Messaging.PstMessageSummary.Sensitivity.get -> OutlookPst.Messaging.PstSensitivity
+OutlookPst.Messaging.PstMessageSummary.SentTime.get -> System.DateTime?
+OutlookPst.Messaging.PstMessageSummary.Size.get -> long?
+OutlookPst.Messaging.PstMessageSummary.Subject.get -> string?
+OutlookPst.Messaging.PstPart
+OutlookPst.Messaging.PstPart.Length.get -> long
+OutlookPst.Messaging.PstPart.Name.get -> string!
+OutlookPst.Messaging.PstPart.WhenReady.get -> System.Threading.Tasks.Task!
+OutlookPst.Messaging.PstRecipient
+OutlookPst.Messaging.PstRecipient.Row.get -> OutlookPst.Ltp.TableRow!
+OutlookPst.Messaging.PstRecipient.Type.get -> OutlookPst.Messaging.PstRecipientType
+OutlookPst.Messaging.PstRecipientType
+OutlookPst.Messaging.PstRecipientType.Bcc = 3 -> OutlookPst.Messaging.PstRecipientType
+OutlookPst.Messaging.PstRecipientType.Cc = 2 -> OutlookPst.Messaging.PstRecipientType
+OutlookPst.Messaging.PstRecipientType.Originator = 0 -> OutlookPst.Messaging.PstRecipientType
+OutlookPst.Messaging.PstRecipientType.To = 1 -> OutlookPst.Messaging.PstRecipientType
+OutlookPst.Messaging.PstSensitivity
+OutlookPst.Messaging.PstSensitivity.Confidential = 3 -> OutlookPst.Messaging.PstSensitivity
+OutlookPst.Messaging.PstSensitivity.Normal = 0 -> OutlookPst.Messaging.PstSensitivity
+OutlookPst.Messaging.PstSensitivity.Personal = 1 -> OutlookPst.Messaging.PstSensitivity
+OutlookPst.Messaging.PstSensitivity.Private = 2 -> OutlookPst.Messaging.PstSensitivity
+OutlookPst.Messaging.PstStore
+OutlookPst.Messaging.PstStore.DisplayName.get -> string!
+OutlookPst.Messaging.PstStore.File.get -> OutlookPst.PstFile!
+OutlookPst.Messaging.PstStore.GetFolder(OutlookPst.Foundation.Nid nid) -> OutlookPst.Messaging.PstFolder!
+OutlookPst.Messaging.PstStore.GetMessage(OutlookPst.Foundation.Nid nid) -> OutlookPst.Messaging.PstMessage!
+OutlookPst.Messaging.PstStore.GetSpecialFolder(OutlookPst.Messaging.SpecialFolder kind) -> OutlookPst.Messaging.PstFolder?
+OutlookPst.Messaging.PstStore.IpmSubtree.get -> OutlookPst.Messaging.PstFolder?
+OutlookPst.Messaging.PstStore.Properties.get -> OutlookPst.Ltp.PropertyContext!
+OutlookPst.Messaging.PstStore.RootFolder.get -> OutlookPst.Messaging.PstFolder!
+OutlookPst.Messaging.PstStore.TryGetFolder(OutlookPst.Foundation.Nid nid, out OutlookPst.Messaging.PstFolder? folder) -> bool
+OutlookPst.Messaging.PstStore.TryGetNid(System.ReadOnlySpan<byte> entryId, out OutlookPst.Foundation.Nid nid) -> bool
+OutlookPst.Messaging.PstTimeZone
+OutlookPst.Messaging.PstTimeZone.BiasMinutes.get -> int
+OutlookPst.Messaging.PstTimeZone.DaylightBiasMinutes.get -> int
+OutlookPst.Messaging.PstTimeZone.DaylightStart.get -> OutlookPst.Messaging.PstTimeZoneTransition
+OutlookPst.Messaging.PstTimeZone.HasDaylightTime.get -> bool
+OutlookPst.Messaging.PstTimeZone.Name.get -> string!
+OutlookPst.Messaging.PstTimeZone.PstTimeZone(string! name, int biasMinutes, int daylightBiasMinutes, OutlookPst.Messaging.PstTimeZoneTransition daylightStart, OutlookPst.Messaging.PstTimeZoneTransition standardStart) -> void
+OutlookPst.Messaging.PstTimeZone.StandardStart.get -> OutlookPst.Messaging.PstTimeZoneTransition
+OutlookPst.Messaging.PstTimeZone.ToLocal(System.DateTime utc) -> System.DateTime
+OutlookPst.Messaging.PstTimeZone.ToTimeZoneDefinition() -> byte[]!
+OutlookPst.Messaging.PstTimeZone.ToTimeZoneStruct() -> byte[]!
+OutlookPst.Messaging.PstTimeZone.ToUtc(System.DateTime local) -> System.DateTime
+OutlookPst.Messaging.PstTimeZoneTransition
+OutlookPst.Messaging.PstTimeZoneTransition.DayOfWeek.get -> System.DayOfWeek
+OutlookPst.Messaging.PstTimeZoneTransition.Hour.get -> int
+OutlookPst.Messaging.PstTimeZoneTransition.Minute.get -> int
+OutlookPst.Messaging.PstTimeZoneTransition.Month.get -> int
+OutlookPst.Messaging.PstTimeZoneTransition.PstTimeZoneTransition() -> void
+OutlookPst.Messaging.PstTimeZoneTransition.PstTimeZoneTransition(int month, System.DayOfWeek dayOfWeek, int week, int hour, int minute) -> void
+OutlookPst.Messaging.PstTimeZoneTransition.Week.get -> int
+OutlookPst.Messaging.PstUpdateOptions
+OutlookPst.Messaging.PstUpdateOptions.CreateMissingFolders.get -> bool
+OutlookPst.Messaging.PstUpdateOptions.CreateMissingFolders.set -> void
+OutlookPst.Messaging.PstUpdateOptions.PstUpdateOptions() -> void
+OutlookPst.Messaging.RecipientItem
+OutlookPst.Messaging.RecipientItem.AddressType.get -> string!
+OutlookPst.Messaging.RecipientItem.AddressType.set -> void
+OutlookPst.Messaging.RecipientItem.DisplayName.get -> string!
+OutlookPst.Messaging.RecipientItem.DisplayName.set -> void
+OutlookPst.Messaging.RecipientItem.EmailAddress.get -> string!
+OutlookPst.Messaging.RecipientItem.EmailAddress.set -> void
+OutlookPst.Messaging.RecipientItem.IsOrganizer.get -> bool
+OutlookPst.Messaging.RecipientItem.IsOrganizer.set -> void
+OutlookPst.Messaging.RecipientItem.RecipientItem() -> void
+OutlookPst.Messaging.RecipientItem.RecipientType.get -> int
+OutlookPst.Messaging.RecipientItem.RecipientType.set -> void
+OutlookPst.Messaging.RecipientItem.TrackStatus.get -> int?
+OutlookPst.Messaging.RecipientItem.TrackStatus.set -> void
+OutlookPst.Messaging.Recurrence
+OutlookPst.Messaging.Recurrence.Count.get -> int
+OutlookPst.Messaging.Recurrence.Count.set -> void
+OutlookPst.Messaging.Recurrence.Days.get -> OutlookPst.Messaging.RecurrenceDays
+OutlookPst.Messaging.Recurrence.Days.set -> void
+OutlookPst.Messaging.Recurrence.DeletedOccurrencesUtc.get -> System.Collections.Generic.List<System.DateTime>!
+OutlookPst.Messaging.Recurrence.End.get -> OutlookPst.Messaging.RecurrenceEnd
+OutlookPst.Messaging.Recurrence.End.set -> void
+OutlookPst.Messaging.Recurrence.Exceptions.get -> System.Collections.Generic.List<OutlookPst.Messaging.RecurrenceException!>!
+OutlookPst.Messaging.Recurrence.FirstDayOfWeek.get -> System.DayOfWeek
+OutlookPst.Messaging.Recurrence.FirstDayOfWeek.set -> void
+OutlookPst.Messaging.Recurrence.Frequency.get -> OutlookPst.Messaging.RecurrenceFrequency
+OutlookPst.Messaging.Recurrence.Frequency.set -> void
+OutlookPst.Messaging.Recurrence.Interval.get -> int
+OutlookPst.Messaging.Recurrence.Interval.set -> void
+OutlookPst.Messaging.Recurrence.Recurrence() -> void
+OutlookPst.Messaging.Recurrence.UntilUtc.get -> System.DateTime
+OutlookPst.Messaging.Recurrence.UntilUtc.set -> void
+OutlookPst.Messaging.Recurrence.WeekOfMonth.get -> int
+OutlookPst.Messaging.Recurrence.WeekOfMonth.set -> void
+OutlookPst.Messaging.RecurrenceDays
+OutlookPst.Messaging.RecurrenceDays.Friday = 32 -> OutlookPst.Messaging.RecurrenceDays
+OutlookPst.Messaging.RecurrenceDays.Monday = 2 -> OutlookPst.Messaging.RecurrenceDays
+OutlookPst.Messaging.RecurrenceDays.None = 0 -> OutlookPst.Messaging.RecurrenceDays
+OutlookPst.Messaging.RecurrenceDays.Saturday = 64 -> OutlookPst.Messaging.RecurrenceDays
+OutlookPst.Messaging.RecurrenceDays.Sunday = 1 -> OutlookPst.Messaging.RecurrenceDays
+OutlookPst.Messaging.RecurrenceDays.Thursday = 16 -> OutlookPst.Messaging.RecurrenceDays
+OutlookPst.Messaging.RecurrenceDays.Tuesday = 4 -> OutlookPst.Messaging.RecurrenceDays
+OutlookPst.Messaging.RecurrenceDays.Wednesday = 8 -> OutlookPst.Messaging.RecurrenceDays
+OutlookPst.Messaging.RecurrenceEnd
+OutlookPst.Messaging.RecurrenceEnd.AfterCount = 1 -> OutlookPst.Messaging.RecurrenceEnd
+OutlookPst.Messaging.RecurrenceEnd.ByDate = 2 -> OutlookPst.Messaging.RecurrenceEnd
+OutlookPst.Messaging.RecurrenceEnd.Never = 0 -> OutlookPst.Messaging.RecurrenceEnd
+OutlookPst.Messaging.RecurrenceException
+OutlookPst.Messaging.RecurrenceException.EndUtc.get -> System.DateTime
+OutlookPst.Messaging.RecurrenceException.EndUtc.set -> void
+OutlookPst.Messaging.RecurrenceException.Location.get -> string?
+OutlookPst.Messaging.RecurrenceException.Location.set -> void
+OutlookPst.Messaging.RecurrenceException.OriginalStartUtc.get -> System.DateTime
+OutlookPst.Messaging.RecurrenceException.OriginalStartUtc.set -> void
+OutlookPst.Messaging.RecurrenceException.RecurrenceException() -> void
+OutlookPst.Messaging.RecurrenceException.StartUtc.get -> System.DateTime
+OutlookPst.Messaging.RecurrenceException.StartUtc.set -> void
+OutlookPst.Messaging.RecurrenceException.Subject.get -> string?
+OutlookPst.Messaging.RecurrenceException.Subject.set -> void
+OutlookPst.Messaging.RecurrenceFrequency
+OutlookPst.Messaging.RecurrenceFrequency.Daily = 0 -> OutlookPst.Messaging.RecurrenceFrequency
+OutlookPst.Messaging.RecurrenceFrequency.Monthly = 2 -> OutlookPst.Messaging.RecurrenceFrequency
+OutlookPst.Messaging.RecurrenceFrequency.Weekly = 1 -> OutlookPst.Messaging.RecurrenceFrequency
+OutlookPst.Messaging.RecurrenceFrequency.Yearly = 3 -> OutlookPst.Messaging.RecurrenceFrequency
+OutlookPst.Messaging.SpecialFolder
+OutlookPst.Messaging.SpecialFolder.Calendar = 5 -> OutlookPst.Messaging.SpecialFolder
+OutlookPst.Messaging.SpecialFolder.Contacts = 6 -> OutlookPst.Messaging.SpecialFolder
+OutlookPst.Messaging.SpecialFolder.DeletedItems = 3 -> OutlookPst.Messaging.SpecialFolder
+OutlookPst.Messaging.SpecialFolder.Drafts = 4 -> OutlookPst.Messaging.SpecialFolder
+OutlookPst.Messaging.SpecialFolder.Inbox = 0 -> OutlookPst.Messaging.SpecialFolder
+OutlookPst.Messaging.SpecialFolder.Journal = 9 -> OutlookPst.Messaging.SpecialFolder
+OutlookPst.Messaging.SpecialFolder.Notes = 8 -> OutlookPst.Messaging.SpecialFolder
+OutlookPst.Messaging.SpecialFolder.Outbox = 1 -> OutlookPst.Messaging.SpecialFolder
+OutlookPst.Messaging.SpecialFolder.SentItems = 2 -> OutlookPst.Messaging.SpecialFolder
+OutlookPst.Messaging.SpecialFolder.Tasks = 7 -> OutlookPst.Messaging.SpecialFolder
+OutlookPst.Messaging.TaskItem
+OutlookPst.Messaging.TaskItem.Body.get -> string?
+OutlookPst.Messaging.TaskItem.Body.set -> void
+OutlookPst.Messaging.TaskItem.Categories.get -> System.Collections.Generic.List<string!>!
+OutlookPst.Messaging.TaskItem.Complete.get -> bool
+OutlookPst.Messaging.TaskItem.Complete.set -> void
+OutlookPst.Messaging.TaskItem.CompletedUtc.get -> System.DateTime?
+OutlookPst.Messaging.TaskItem.CompletedUtc.set -> void
+OutlookPst.Messaging.TaskItem.DueUtc.get -> System.DateTime?
+OutlookPst.Messaging.TaskItem.DueUtc.set -> void
+OutlookPst.Messaging.TaskItem.Importance.get -> int
+OutlookPst.Messaging.TaskItem.Importance.set -> void
+OutlookPst.Messaging.TaskItem.PercentComplete.get -> double
+OutlookPst.Messaging.TaskItem.PercentComplete.set -> void
+OutlookPst.Messaging.TaskItem.Recurrence.get -> OutlookPst.Messaging.Recurrence?
+OutlookPst.Messaging.TaskItem.Recurrence.set -> void
+OutlookPst.Messaging.TaskItem.ReminderUtc.get -> System.DateTime?
+OutlookPst.Messaging.TaskItem.ReminderUtc.set -> void
+OutlookPst.Messaging.TaskItem.Sensitivity.get -> int
+OutlookPst.Messaging.TaskItem.Sensitivity.set -> void
+OutlookPst.Messaging.TaskItem.StartUtc.get -> System.DateTime?
+OutlookPst.Messaging.TaskItem.StartUtc.set -> void
+OutlookPst.Messaging.TaskItem.Status.get -> int
+OutlookPst.Messaging.TaskItem.Status.set -> void
+OutlookPst.Messaging.TaskItem.Subject.get -> string!
+OutlookPst.Messaging.TaskItem.Subject.set -> void
+OutlookPst.Messaging.TaskItem.TaskItem() -> void
+OutlookPst.Messaging.TaskItem.ToMessageItem() -> OutlookPst.Messaging.MessageItem!
+OutlookPst.Ndb.BlockEncoding
+OutlookPst.Ndb.BlockEncoding.Cyclic = 2 -> OutlookPst.Ndb.BlockEncoding
+OutlookPst.Ndb.BlockEncoding.None = 0 -> OutlookPst.Ndb.BlockEncoding
+OutlookPst.Ndb.BlockEncoding.Permute = 1 -> OutlookPst.Ndb.BlockEncoding
+OutlookPst.Ndb.BlockEntry
+OutlookPst.Ndb.BlockEntry.Bid.get -> OutlookPst.Foundation.Bid
+OutlookPst.Ndb.BlockEntry.BlockEntry() -> void
+OutlookPst.Ndb.BlockEntry.BlockEntry(OutlookPst.Foundation.Bid bid, long offset, int storedSize, int size, ushort refCount) -> void
+OutlookPst.Ndb.BlockEntry.IsCompressed.get -> bool
+OutlookPst.Ndb.BlockEntry.Offset.get -> long
+OutlookPst.Ndb.BlockEntry.RefCount.get -> ushort
+OutlookPst.Ndb.BlockEntry.Size.get -> int
+OutlookPst.Ndb.BlockEntry.StoredSize.get -> int
+OutlookPst.Ndb.NdbReader
+OutlookPst.Ndb.NdbReader.Encoding.get -> OutlookPst.Ndb.BlockEncoding
+OutlookPst.Ndb.NdbReader.EnumerateBlocks() -> System.Collections.Generic.IEnumerable<OutlookPst.Ndb.BlockEntry>!
+OutlookPst.Ndb.NdbReader.EnumerateNodes() -> System.Collections.Generic.IEnumerable<OutlookPst.Ndb.NodeEntry>!
+OutlookPst.Ndb.NdbReader.FileLength.get -> long
+OutlookPst.Ndb.NdbReader.Format.get -> OutlookPst.Ndb.PstFormat
+OutlookPst.Ndb.NdbReader.GetNode(OutlookPst.Foundation.Nid nid) -> OutlookPst.Ndb.Node!
+OutlookPst.Ndb.NdbReader.OpenNode(OutlookPst.Ndb.NodeEntry entry) -> OutlookPst.Ndb.Node!
+OutlookPst.Ndb.NdbReader.ReadBlock(OutlookPst.Foundation.Bid bid) -> byte[]!
+OutlookPst.Ndb.NdbReader.ReadBlock(OutlookPst.Ndb.BlockEntry entry) -> byte[]!
+OutlookPst.Ndb.NdbReader.ReadData(OutlookPst.Foundation.Bid bid) -> OutlookPst.Ndb.NodeData!
+OutlookPst.Ndb.NdbReader.TryFindBlock(OutlookPst.Foundation.Bid bid, out OutlookPst.Ndb.BlockEntry entry) -> bool
+OutlookPst.Ndb.NdbReader.TryFindNode(OutlookPst.Foundation.Nid nid, out OutlookPst.Ndb.NodeEntry entry) -> bool
+OutlookPst.Ndb.NdbReader.TryGetNode(OutlookPst.Foundation.Nid nid, out OutlookPst.Ndb.Node? node) -> bool
+OutlookPst.Ndb.Node
+OutlookPst.Ndb.Node.DataBid.get -> OutlookPst.Foundation.Bid
+OutlookPst.Ndb.Node.GetSubnode(OutlookPst.Foundation.Nid nid) -> OutlookPst.Ndb.Node!
+OutlookPst.Ndb.Node.IsSubnode.get -> bool
+OutlookPst.Ndb.Node.Nid.get -> OutlookPst.Foundation.Nid
+OutlookPst.Ndb.Node.ParentNid.get -> OutlookPst.Foundation.Nid
+OutlookPst.Ndb.Node.ReadData() -> OutlookPst.Ndb.NodeData!
+OutlookPst.Ndb.Node.Reader.get -> OutlookPst.Ndb.NdbReader!
+OutlookPst.Ndb.Node.SubnodeBid.get -> OutlookPst.Foundation.Bid
+OutlookPst.Ndb.Node.SubnodeIds.get -> System.Collections.Generic.IReadOnlyCollection<OutlookPst.Foundation.Nid>!
+OutlookPst.Ndb.Node.TryGetSubnode(OutlookPst.Foundation.Nid nid, out OutlookPst.Ndb.Node? node) -> bool
+OutlookPst.Ndb.NodeData
+OutlookPst.Ndb.NodeData.BlockCount.get -> int
+OutlookPst.Ndb.NodeData.GetBlockEntry(int index) -> OutlookPst.Ndb.BlockEntry
+OutlookPst.Ndb.NodeData.Length.get -> long
+OutlookPst.Ndb.NodeData.OpenRead() -> System.IO.Stream!
+OutlookPst.Ndb.NodeData.ReadBlock(int index) -> byte[]!
+OutlookPst.Ndb.NodeData.ToArray() -> byte[]!
+OutlookPst.Ndb.NodeEntry
+OutlookPst.Ndb.NodeEntry.DataBid.get -> OutlookPst.Foundation.Bid
+OutlookPst.Ndb.NodeEntry.Nid.get -> OutlookPst.Foundation.Nid
+OutlookPst.Ndb.NodeEntry.NodeEntry() -> void
+OutlookPst.Ndb.NodeEntry.NodeEntry(OutlookPst.Foundation.Nid nid, OutlookPst.Foundation.Bid dataBid, OutlookPst.Foundation.Bid subnodeBid, OutlookPst.Foundation.Nid parentNid) -> void
+OutlookPst.Ndb.NodeEntry.ParentNid.get -> OutlookPst.Foundation.Nid
+OutlookPst.Ndb.NodeEntry.SubnodeBid.get -> OutlookPst.Foundation.Bid
+OutlookPst.Ndb.PstFormat
+OutlookPst.Ndb.PstFormat.Ansi = 0 -> OutlookPst.Ndb.PstFormat
+OutlookPst.Ndb.PstFormat.Unicode = 1 -> OutlookPst.Ndb.PstFormat
+OutlookPst.Ndb.PstFormat.Unicode4K = 2 -> OutlookPst.Ndb.PstFormat
+OutlookPst.Pst
+OutlookPst.PstFile
+OutlookPst.PstFile.CreateReport(OutlookPst.Inspection.PstReportOptions? options = null) -> OutlookPst.Inspection.PstReport!
+OutlookPst.PstFile.Dispose() -> void
+OutlookPst.PstFile.Encoding.get -> OutlookPst.Ndb.BlockEncoding
+OutlookPst.PstFile.Format.get -> OutlookPst.Ndb.PstFormat
+OutlookPst.PstFile.GetNode(OutlookPst.Foundation.Nid nid) -> OutlookPst.Ndb.Node!
+OutlookPst.PstFile.IsOst.get -> bool
+OutlookPst.PstFile.NamedProperties.get -> OutlookPst.Messaging.NamedPropertyMap!
+OutlookPst.PstFile.Nodes.get -> OutlookPst.Ndb.NdbReader!
+OutlookPst.PstFile.ReadPropertyContext(OutlookPst.Foundation.Nid nid) -> OutlookPst.Ltp.PropertyContext!
+OutlookPst.PstFile.ReadTableContext(OutlookPst.Foundation.Nid nid) -> OutlookPst.Ltp.TableContext!
+OutlookPst.PstFile.Store.get -> OutlookPst.Messaging.PstStore!
+OutlookPst.PstReadOptions
+OutlookPst.PstReadOptions.AnsiEncoding.get -> System.Text.Encoding!
+OutlookPst.PstReadOptions.AnsiEncoding.init -> void
+OutlookPst.PstReadOptions.MaxValueLength.get -> long
+OutlookPst.PstReadOptions.MaxValueLength.init -> void
+OutlookPst.PstReadOptions.PstReadOptions() -> void
+OutlookPst.PstReadOptions.VerifyChecksums.get -> bool
+OutlookPst.PstReadOptions.VerifyChecksums.init -> void
+const OutlookPst.Foundation.Bid.IndexShift = 2 -> ulong
+const OutlookPst.Foundation.Bid.InternalMask = 2 -> ulong
+const OutlookPst.Foundation.Bid.ReservedMask = 1 -> ulong
+const OutlookPst.Foundation.Nid.MaxIndex = 134217727 -> uint
+const OutlookPst.Foundation.Nid.TypeBits = 5 -> int
+const OutlookPst.Foundation.Nid.TypeMask = 31 -> uint
+const OutlookPst.Ltp.PropertyContext.ClientSignature = 188 -> byte
+const OutlookPst.Ltp.TableContext.ClientSignature = 124 -> byte
+const OutlookPst.Ltp.TableContext.WideClientSignature = 172 -> byte
+const OutlookPst.Messaging.Conversation.IndexHeaderSize = 22 -> int
+const OutlookPst.Messaging.PropertyTags.AddressBookDisplayNamePrintable = 14847 -> ushort
+const OutlookPst.Messaging.PropertyTags.AddressType = 12290 -> ushort
+const OutlookPst.Messaging.PropertyTags.Assistant = 14896 -> ushort
+const OutlookPst.Messaging.PropertyTags.AttachByValue = 1 -> int
+const OutlookPst.Messaging.PropertyTags.AttachContentId = 14098 -> ushort
+const OutlookPst.Messaging.PropertyTags.AttachDataBinary = 14081 -> ushort
+const OutlookPst.Messaging.PropertyTags.AttachDataObject = 14081 -> ushort
+const OutlookPst.Messaging.PropertyTags.AttachEmbeddedMessage = 5 -> int
+const OutlookPst.Messaging.PropertyTags.AttachFilename = 14084 -> ushort
+const OutlookPst.Messaging.PropertyTags.AttachFlagMhtmlRef = 4 -> int
+const OutlookPst.Messaging.PropertyTags.AttachFlags = 14100 -> ushort
+const OutlookPst.Messaging.PropertyTags.AttachLongFilename = 14087 -> ushort
+const OutlookPst.Messaging.PropertyTags.AttachMethod = 14085 -> ushort
+const OutlookPst.Messaging.PropertyTags.AttachMimeTag = 14094 -> ushort
+const OutlookPst.Messaging.PropertyTags.AttachNumber = 3617 -> ushort
+const OutlookPst.Messaging.PropertyTags.AttachSize = 3616 -> ushort
+const OutlookPst.Messaging.PropertyTags.AttachmentContactPhoto = 32767 -> ushort
+const OutlookPst.Messaging.PropertyTags.AttachmentHidden = 32766 -> ushort
+const OutlookPst.Messaging.PropertyTags.Birthday = 14914 -> ushort
+const OutlookPst.Messaging.PropertyTags.Body = 4096 -> ushort
+const OutlookPst.Messaging.PropertyTags.Business2TelephoneNumber = 14875 -> ushort
+const OutlookPst.Messaging.PropertyTags.BusinessFaxNumber = 14884 -> ushort
+const OutlookPst.Messaging.PropertyTags.BusinessHomePage = 14929 -> ushort
+const OutlookPst.Messaging.PropertyTags.BusinessTelephoneNumber = 14856 -> ushort
+const OutlookPst.Messaging.PropertyTags.ClientSubmitTime = 57 -> ushort
+const OutlookPst.Messaging.PropertyTags.CodepageUtf8 = 65001 -> int
+const OutlookPst.Messaging.PropertyTags.CompanyName = 14870 -> ushort
+const OutlookPst.Messaging.PropertyTags.ContainerClass = 13843 -> ushort
+const OutlookPst.Messaging.PropertyTags.ContentCount = 13826 -> ushort
+const OutlookPst.Messaging.PropertyTags.ContentUnreadCount = 13827 -> ushort
+const OutlookPst.Messaging.PropertyTags.ConversationIndex = 113 -> ushort
+const OutlookPst.Messaging.PropertyTags.ConversationTopic = 112 -> ushort
+const OutlookPst.Messaging.PropertyTags.CreationTime = 12295 -> ushort
+const OutlookPst.Messaging.PropertyTags.DepartmentName = 14872 -> ushort
+const OutlookPst.Messaging.PropertyTags.DisplayBcc = 3586 -> ushort
+const OutlookPst.Messaging.PropertyTags.DisplayCc = 3587 -> ushort
+const OutlookPst.Messaging.PropertyTags.DisplayName = 12289 -> ushort
+const OutlookPst.Messaging.PropertyTags.DisplayNamePrefix = 14917 -> ushort
+const OutlookPst.Messaging.PropertyTags.DisplayTo = 3588 -> ushort
+const OutlookPst.Messaging.PropertyTags.DisplayType = 14592 -> ushort
+const OutlookPst.Messaging.PropertyTags.EmailAddress = 12291 -> ushort
+const OutlookPst.Messaging.PropertyTags.EndDate = 97 -> ushort
+const OutlookPst.Messaging.PropertyTags.EntryId = 4095 -> ushort
+const OutlookPst.Messaging.PropertyTags.FinderEntryId = 13799 -> ushort
+const OutlookPst.Messaging.PropertyTags.FlagCompleteTime = 4241 -> ushort
+const OutlookPst.Messaging.PropertyTags.FlagStatus = 4240 -> ushort
+const OutlookPst.Messaging.PropertyTags.FlagStatusComplete = 1 -> int
+const OutlookPst.Messaging.PropertyTags.FlagStatusFlagged = 2 -> int
+const OutlookPst.Messaging.PropertyTags.FolderMaskCommonViews = 64 -> int
+const OutlookPst.Messaging.PropertyTags.FolderMaskFinder = 128 -> int
+const OutlookPst.Messaging.PropertyTags.FolderMaskInbox = 2 -> int
+const OutlookPst.Messaging.PropertyTags.FolderMaskIpmSubtree = 1 -> int
+const OutlookPst.Messaging.PropertyTags.FolderMaskOutbox = 4 -> int
+const OutlookPst.Messaging.PropertyTags.FolderMaskSentmail = 16 -> int
+const OutlookPst.Messaging.PropertyTags.FolderMaskViews = 32 -> int
+const OutlookPst.Messaging.PropertyTags.FolderMaskWastebasket = 8 -> int
+const OutlookPst.Messaging.PropertyTags.FollowupIcon = 4245 -> ushort
+const OutlookPst.Messaging.PropertyTags.FollowupIconRed = 6 -> int
+const OutlookPst.Messaging.PropertyTags.Generation = 14853 -> ushort
+const OutlookPst.Messaging.PropertyTags.GivenName = 14854 -> ushort
+const OutlookPst.Messaging.PropertyTags.HomeAddressCity = 14937 -> ushort
+const OutlookPst.Messaging.PropertyTags.HomeAddressCountry = 14938 -> ushort
+const OutlookPst.Messaging.PropertyTags.HomeAddressPostalCode = 14939 -> ushort
+const OutlookPst.Messaging.PropertyTags.HomeAddressStateOrProvince = 14940 -> ushort
+const OutlookPst.Messaging.PropertyTags.HomeAddressStreet = 14941 -> ushort
+const OutlookPst.Messaging.PropertyTags.HomeTelephoneNumber = 14857 -> ushort
+const OutlookPst.Messaging.PropertyTags.Html = 4115 -> ushort
+const OutlookPst.Messaging.PropertyTags.Importance = 23 -> ushort
+const OutlookPst.Messaging.PropertyTags.ImportanceHigh = 2 -> int
+const OutlookPst.Messaging.PropertyTags.ImportanceLow = 0 -> int
+const OutlookPst.Messaging.PropertyTags.ImportanceNormal = 1 -> int
+const OutlookPst.Messaging.PropertyTags.InReplyToId = 4162 -> ushort
+const OutlookPst.Messaging.PropertyTags.InternetCodepage = 16350 -> ushort
+const OutlookPst.Messaging.PropertyTags.InternetMessageId = 4149 -> ushort
+const OutlookPst.Messaging.PropertyTags.InternetReferences = 4153 -> ushort
+const OutlookPst.Messaging.PropertyTags.IpmAppointmentEntryId = 14032 -> ushort
+const OutlookPst.Messaging.PropertyTags.IpmContactEntryId = 14033 -> ushort
+const OutlookPst.Messaging.PropertyTags.IpmDraftsEntryId = 14039 -> ushort
+const OutlookPst.Messaging.PropertyTags.IpmJournalEntryId = 14034 -> ushort
+const OutlookPst.Messaging.PropertyTags.IpmNoteEntryId = 14035 -> ushort
+const OutlookPst.Messaging.PropertyTags.IpmOutboxEntryId = 13794 -> ushort
+const OutlookPst.Messaging.PropertyTags.IpmSentMailEntryId = 13796 -> ushort
+const OutlookPst.Messaging.PropertyTags.IpmSubTreeEntryId = 13792 -> ushort
+const OutlookPst.Messaging.PropertyTags.IpmTaskEntryId = 14036 -> ushort
+const OutlookPst.Messaging.PropertyTags.IpmWastebasketEntryId = 13795 -> ushort
+const OutlookPst.Messaging.PropertyTags.JobTitle = 14871 -> ushort
+const OutlookPst.Messaging.PropertyTags.LastModificationTime = 12296 -> ushort
+const OutlookPst.Messaging.PropertyTags.ManagerName = 14926 -> ushort
+const OutlookPst.Messaging.PropertyTags.MessageClass = 26 -> ushort
+const OutlookPst.Messaging.PropertyTags.MessageDeliveryTime = 3590 -> ushort
+const OutlookPst.Messaging.PropertyTags.MessageFlags = 3591 -> ushort
+const OutlookPst.Messaging.PropertyTags.MessageSize = 3592 -> ushort
+const OutlookPst.Messaging.PropertyTags.MessageStatus = 3607 -> ushort
+const OutlookPst.Messaging.PropertyTags.MiddleName = 14916 -> ushort
+const OutlookPst.Messaging.PropertyTags.MobileTelephoneNumber = 14876 -> ushort
+const OutlookPst.Messaging.PropertyTags.MsgFlagFromMe = 32 -> int
+const OutlookPst.Messaging.PropertyTags.MsgFlagHasAttach = 16 -> int
+const OutlookPst.Messaging.PropertyTags.MsgFlagRead = 1 -> int
+const OutlookPst.Messaging.PropertyTags.MsgFlagUnsent = 8 -> int
+const OutlookPst.Messaging.PropertyTags.NameidBucketBase = 4096 -> ushort
+const OutlookPst.Messaging.PropertyTags.NameidBucketCount = 1 -> ushort
+const OutlookPst.Messaging.PropertyTags.NameidStreamEntry = 3 -> ushort
+const OutlookPst.Messaging.PropertyTags.NameidStreamGuid = 2 -> ushort
+const OutlookPst.Messaging.PropertyTags.NameidStreamString = 4 -> ushort
+const OutlookPst.Messaging.PropertyTags.NativeBody = 4118 -> ushort
+const OutlookPst.Messaging.PropertyTags.Nickname = 14927 -> ushort
+const OutlookPst.Messaging.PropertyTags.ObjectType = 4094 -> ushort
+const OutlookPst.Messaging.PropertyTags.ObjectTypeAttachment = 7 -> int
+const OutlookPst.Messaging.PropertyTags.ObjectTypeMailUser = 6 -> int
+const OutlookPst.Messaging.PropertyTags.OfficeLocation = 14873 -> ushort
+const OutlookPst.Messaging.PropertyTags.OtherAddressCity = 14943 -> ushort
+const OutlookPst.Messaging.PropertyTags.OtherAddressCountry = 14944 -> ushort
+const OutlookPst.Messaging.PropertyTags.OtherAddressPostalCode = 14945 -> ushort
+const OutlookPst.Messaging.PropertyTags.OtherAddressStateOrProvince = 14946 -> ushort
+const OutlookPst.Messaging.PropertyTags.OtherAddressStreet = 14947 -> ushort
+const OutlookPst.Messaging.PropertyTags.OtherTelephoneNumber = 14879 -> ushort
+const OutlookPst.Messaging.PropertyTags.PstHiddenCount = 26165 -> ushort
+const OutlookPst.Messaging.PropertyTags.PstHiddenUnread = 26166 -> ushort
+const OutlookPst.Messaging.PropertyTags.PstIdsToPids = 26362 -> ushort
+const OutlookPst.Messaging.PropertyTags.PstLrNoRestrictions = 26163 -> ushort
+const OutlookPst.Messaging.PropertyTags.PstPassword = 26623 -> ushort
+const OutlookPst.Messaging.PropertyTags.PstStoreVersion = 26364 -> ushort
+const OutlookPst.Messaging.PropertyTags.ReceiveFolderNid = 26117 -> ushort
+const OutlookPst.Messaging.PropertyTags.RecipFlagOrganizer = 2 -> int
+const OutlookPst.Messaging.PropertyTags.RecipFlagSendable = 1 -> int
+const OutlookPst.Messaging.PropertyTags.RecipTypeBcc = 3 -> int
+const OutlookPst.Messaging.PropertyTags.RecipTypeCc = 2 -> int
+const OutlookPst.Messaging.PropertyTags.RecipTypeTo = 1 -> int
+const OutlookPst.Messaging.PropertyTags.RecipientFlags = 24573 -> ushort
+const OutlookPst.Messaging.PropertyTags.RecipientTrackStatus = 24575 -> ushort
+const OutlookPst.Messaging.PropertyTags.RecipientType = 3093 -> ushort
+const OutlookPst.Messaging.PropertyTags.RecordKey = 4089 -> ushort
+const OutlookPst.Messaging.PropertyTags.RenderingPosition = 14091 -> ushort
+const OutlookPst.Messaging.PropertyTags.RenderingPositionNone = -1 -> int
+const OutlookPst.Messaging.PropertyTags.ReplFlags = 3640 -> ushort
+const OutlookPst.Messaging.PropertyTags.ReplVersionHistory = 3636 -> ushort
+const OutlookPst.Messaging.PropertyTags.ReplyRecipientEntries = 79 -> ushort
+const OutlookPst.Messaging.PropertyTags.ReplyRecipientNames = 80 -> ushort
+const OutlookPst.Messaging.PropertyTags.Responsibility = 3599 -> ushort
+const OutlookPst.Messaging.PropertyTags.SearchKey = 12299 -> ushort
+const OutlookPst.Messaging.PropertyTags.SendRichInfo = 14912 -> ushort
+const OutlookPst.Messaging.PropertyTags.SenderAddressType = 3102 -> ushort
+const OutlookPst.Messaging.PropertyTags.SenderEmailAddress = 3103 -> ushort
+const OutlookPst.Messaging.PropertyTags.SenderEntryId = 3097 -> ushort
+const OutlookPst.Messaging.PropertyTags.SenderName = 3098 -> ushort
+const OutlookPst.Messaging.PropertyTags.SenderSearchKey = 3101 -> ushort
+const OutlookPst.Messaging.PropertyTags.SenderSmtpAddress = 23809 -> ushort
+const OutlookPst.Messaging.PropertyTags.Sensitivity = 54 -> ushort
+const OutlookPst.Messaging.PropertyTags.SensitivityConfidential = 3 -> int
+const OutlookPst.Messaging.PropertyTags.SensitivityNormal = 0 -> int
+const OutlookPst.Messaging.PropertyTags.SensitivityPersonal = 1 -> int
+const OutlookPst.Messaging.PropertyTags.SensitivityPrivate = 2 -> int
+const OutlookPst.Messaging.PropertyTags.SentRepresentingAddressType = 100 -> ushort
+const OutlookPst.Messaging.PropertyTags.SentRepresentingEmailAddress = 101 -> ushort
+const OutlookPst.Messaging.PropertyTags.SentRepresentingEntryId = 65 -> ushort
+const OutlookPst.Messaging.PropertyTags.SentRepresentingName = 66 -> ushort
+const OutlookPst.Messaging.PropertyTags.SentRepresentingSearchKey = 59 -> ushort
+const OutlookPst.Messaging.PropertyTags.SentRepresentingSmtpAddress = 23810 -> ushort
+const OutlookPst.Messaging.PropertyTags.SpouseName = 14920 -> ushort
+const OutlookPst.Messaging.PropertyTags.StartDate = 96 -> ushort
+const OutlookPst.Messaging.PropertyTags.Subfolders = 13834 -> ushort
+const OutlookPst.Messaging.PropertyTags.Subject = 55 -> ushort
+const OutlookPst.Messaging.PropertyTags.Surname = 14865 -> ushort
+const OutlookPst.Messaging.PropertyTags.ToDoItemFlags = 3627 -> ushort
+const OutlookPst.Messaging.PropertyTags.ToDoTimeFlagged = 1 -> int
+const OutlookPst.Messaging.PropertyTags.TransportMessageHeaders = 125 -> ushort
+const OutlookPst.Messaging.PropertyTags.ValidFolderMask = 13791 -> ushort
+const OutlookPst.Messaging.PropertyTags.WeddingAnniversary = 14913 -> ushort
+override OutlookPst.Foundation.Bid.Equals(object? obj) -> bool
+override OutlookPst.Foundation.Bid.GetHashCode() -> int
+override OutlookPst.Foundation.Bid.ToString() -> string!
+override OutlookPst.Foundation.Nid.Equals(object? obj) -> bool
+override OutlookPst.Foundation.Nid.GetHashCode() -> int
+override OutlookPst.Foundation.Nid.ToString() -> string!
+override OutlookPst.Inspection.PstFinding.ToString() -> string!
+override OutlookPst.Inspection.PstReport.ToString() -> string!
+override OutlookPst.Ltp.PropertyTag.Equals(object? obj) -> bool
+override OutlookPst.Ltp.PropertyTag.GetHashCode() -> int
+override OutlookPst.Ltp.PropertyTag.ToString() -> string!
+override OutlookPst.Ltp.PropertyValue.ToString() -> string!
+override OutlookPst.Ltp.TableColumn.ToString() -> string!
+override OutlookPst.Messaging.PropertyName.Equals(object? obj) -> bool
+override OutlookPst.Messaging.PropertyName.GetHashCode() -> int
+override OutlookPst.Messaging.PropertyName.ToString() -> string!
+override OutlookPst.Messaging.PstAddress.ToString() -> string!
+override OutlookPst.Messaging.PstAttachment.ToString() -> string!
+override OutlookPst.Messaging.PstCopyProgress.GetHashCode() -> int
+override OutlookPst.Messaging.PstFolder.ToString() -> string!
+override OutlookPst.Messaging.PstMessage.ToString() -> string!
+override OutlookPst.Messaging.PstMessageSummary.ToString() -> string!
+override OutlookPst.Ndb.BlockEntry.ToString() -> string!
+override OutlookPst.Ndb.Node.ToString() -> string!
+override OutlookPst.Ndb.NodeEntry.ToString() -> string!
+static OutlookPst.Foundation.Bid.operator !=(OutlookPst.Foundation.Bid a, OutlookPst.Foundation.Bid b) -> bool
+static OutlookPst.Foundation.Bid.operator ==(OutlookPst.Foundation.Bid a, OutlookPst.Foundation.Bid b) -> bool
+static OutlookPst.Foundation.Nid.operator !=(OutlookPst.Foundation.Nid a, OutlookPst.Foundation.Nid b) -> bool
+static OutlookPst.Foundation.Nid.operator ==(OutlookPst.Foundation.Nid a, OutlookPst.Foundation.Nid b) -> bool
+static OutlookPst.Inspection.PstReport.Create(OutlookPst.PstFile! pst, OutlookPst.Inspection.PstReportOptions? options = null) -> OutlookPst.Inspection.PstReport!
+static OutlookPst.Inspection.PstReport.Create(string! path, OutlookPst.Inspection.PstReportOptions? options = null) -> OutlookPst.Inspection.PstReport!
+static OutlookPst.Ltp.Property.Binary(ushort propId, byte[]! value) -> OutlookPst.Ltp.Property!
+static OutlookPst.Ltp.Property.BinaryStream(ushort propId, System.Func<System.IO.Stream!>! open, long length) -> OutlookPst.Ltp.Property!
+static OutlookPst.Ltp.Property.Bool(ushort propId, bool value) -> OutlookPst.Ltp.Property!
+static OutlookPst.Ltp.Property.EncodeMultipleBinary(System.Collections.Generic.IReadOnlyList<byte[]!>! values) -> byte[]!
+static OutlookPst.Ltp.Property.EncodeMultipleUnicode(System.Collections.Generic.IReadOnlyList<string!>! values) -> byte[]!
+static OutlookPst.Ltp.Property.Int16(ushort propId, short value) -> OutlookPst.Ltp.Property!
+static OutlookPst.Ltp.Property.Int32(ushort propId, int value) -> OutlookPst.Ltp.Property!
+static OutlookPst.Ltp.Property.Int64(ushort propId, long value) -> OutlookPst.Ltp.Property!
+static OutlookPst.Ltp.Property.MultipleUnicode(ushort propId, System.Collections.Generic.IReadOnlyList<string!>! values) -> OutlookPst.Ltp.Property!
+static OutlookPst.Ltp.Property.Time(ushort propId, System.DateTime utc) -> OutlookPst.Ltp.Property!
+static OutlookPst.Ltp.Property.Unicode(ushort propId, string! value) -> OutlookPst.Ltp.Property!
+static OutlookPst.Ltp.PropertyContext.Read(OutlookPst.Ndb.Node! node) -> OutlookPst.Ltp.PropertyContext!
+static OutlookPst.Ltp.PropertyTag.operator !=(OutlookPst.Ltp.PropertyTag a, OutlookPst.Ltp.PropertyTag b) -> bool
+static OutlookPst.Ltp.PropertyTag.operator ==(OutlookPst.Ltp.PropertyTag a, OutlookPst.Ltp.PropertyTag b) -> bool
+static OutlookPst.Ltp.TableContext.Read(OutlookPst.Ndb.Node! node) -> OutlookPst.Ltp.TableContext!
+static OutlookPst.Messaging.AttachmentItem.FromFile(string! path, string? fileName = null, string? mimeType = null) -> OutlookPst.Messaging.AttachmentItem!
+static OutlookPst.Messaging.AttachmentItem.FromStream(string! fileName, System.Func<System.IO.Stream!>! open, long length, string? mimeType = null) -> OutlookPst.Messaging.AttachmentItem!
+static OutlookPst.Messaging.Conversation.CreateIndex(System.DateTime timeUtc, System.Guid conversation) -> byte[]!
+static OutlookPst.Messaging.Conversation.IdFromText(string! text) -> System.Guid
+static OutlookPst.Messaging.Conversation.StripSubjectPrefixes(string! subject) -> string!
+static OutlookPst.Messaging.FolderItemExtensions.AddAppointment(this OutlookPst.Messaging.FolderItem! folder, OutlookPst.Messaging.AppointmentItem! appt) -> OutlookPst.Messaging.MessageItem!
+static OutlookPst.Messaging.FolderItemExtensions.AddContact(this OutlookPst.Messaging.FolderItem! folder, OutlookPst.Messaging.ContactItem! contact) -> OutlookPst.Messaging.MessageItem!
+static OutlookPst.Messaging.FolderItemExtensions.AddDistributionList(this OutlookPst.Messaging.FolderItem! folder, OutlookPst.Messaging.DistributionListItem! list) -> OutlookPst.Messaging.MessageItem!
+static OutlookPst.Messaging.FolderItemExtensions.AddNote(this OutlookPst.Messaging.FolderItem! folder, OutlookPst.Messaging.NoteItem! note) -> OutlookPst.Messaging.MessageItem!
+static OutlookPst.Messaging.FolderItemExtensions.AddTask(this OutlookPst.Messaging.FolderItem! folder, OutlookPst.Messaging.TaskItem! task) -> OutlookPst.Messaging.MessageItem!
+static OutlookPst.Messaging.FolderPath.FromNames(params string![]! names) -> string!
+static OutlookPst.Messaging.FolderPath.FromNid(OutlookPst.Foundation.Nid folder, params string![]! names) -> string!
+static OutlookPst.Messaging.FolderPath.FromSpecialFolder(OutlookPst.Messaging.SpecialFolder kind, params string![]! names) -> string!
+static OutlookPst.Messaging.FolderPath.Split(string! path) -> string![]!
+static OutlookPst.Messaging.GlobalObjectId.FromUid(string! uid) -> byte[]!
+static OutlookPst.Messaging.NamedProperty.Bool(System.Guid set, uint lid, bool value) -> OutlookPst.Messaging.NamedProperty!
+static OutlookPst.Messaging.NamedProperty.Double(System.Guid set, uint lid, double value) -> OutlookPst.Messaging.NamedProperty!
+static OutlookPst.Messaging.NamedProperty.Int32(System.Guid set, uint lid, int value) -> OutlookPst.Messaging.NamedProperty!
+static OutlookPst.Messaging.NamedProperty.MultipleText(System.Guid set, string! name, System.Collections.Generic.IReadOnlyList<string!>! values) -> OutlookPst.Messaging.NamedProperty!
+static OutlookPst.Messaging.NamedProperty.Numeric(System.Guid set, uint lid, OutlookPst.Ltp.PropertyType type, byte[]! data) -> OutlookPst.Messaging.NamedProperty!
+static OutlookPst.Messaging.NamedProperty.String(System.Guid set, string! name, OutlookPst.Ltp.PropertyType type, byte[]! data) -> OutlookPst.Messaging.NamedProperty!
+static OutlookPst.Messaging.NamedProperty.Text(System.Guid set, uint lid, string! value) -> OutlookPst.Messaging.NamedProperty!
+static OutlookPst.Messaging.NamedProperty.Time(System.Guid set, uint lid, System.DateTime utc) -> OutlookPst.Messaging.NamedProperty!
+static OutlookPst.Messaging.NamedPropertyMap.Empty.get -> OutlookPst.Messaging.NamedPropertyMap!
+static OutlookPst.Messaging.NamedPropertyMap.Read(OutlookPst.Ltp.PropertyContext! map) -> OutlookPst.Messaging.NamedPropertyMap!
+static OutlookPst.Messaging.PropertyName.FromLid(System.Guid propertySet, uint lid) -> OutlookPst.Messaging.PropertyName
+static OutlookPst.Messaging.PropertyName.FromName(System.Guid propertySet, string! name) -> OutlookPst.Messaging.PropertyName
+static OutlookPst.Messaging.PropertyName.operator !=(OutlookPst.Messaging.PropertyName a, OutlookPst.Messaging.PropertyName b) -> bool
+static OutlookPst.Messaging.PropertyName.operator ==(OutlookPst.Messaging.PropertyName a, OutlookPst.Messaging.PropertyName b) -> bool
+static OutlookPst.Messaging.PstCopyProgress.operator !=(OutlookPst.Messaging.PstCopyProgress left, OutlookPst.Messaging.PstCopyProgress right) -> bool
+static OutlookPst.Messaging.PstCopyProgress.operator ==(OutlookPst.Messaging.PstCopyProgress left, OutlookPst.Messaging.PstCopyProgress right) -> bool
+static OutlookPst.Messaging.PstExportSession.Create(System.IO.Stream! output, string! storeDisplayName = "Personal Folders", int queueCapacity = 1024, System.IProgress<OutlookPst.Messaging.ExportProgress>? progress = null, int progressInterval = 256) -> OutlookPst.Messaging.PstExportSession!
+static OutlookPst.Messaging.PstExportSession.Create(string! path, string! storeDisplayName = "Personal Folders", int queueCapacity = 1024, System.IProgress<OutlookPst.Messaging.ExportProgress>? progress = null, int progressInterval = 256, bool compress = false) -> OutlookPst.Messaging.PstExportSession!
+static OutlookPst.Messaging.PstExportSession.CreateCopy(OutlookPst.PstFile! source, string! path, OutlookPst.Messaging.PstCopyOptions? options = null, int queueCapacity = 1024, System.IProgress<OutlookPst.Messaging.ExportProgress>? progress = null, int progressInterval = 256) -> OutlookPst.Messaging.PstExportSession!
+static OutlookPst.Messaging.PstExportSession.CreateResumable(string! path, long maxBytesPerFile = 0, string! storeDisplayName = "Personal Folders", int queueCapacity = 1024, System.IProgress<OutlookPst.Messaging.ExportProgress>? progress = null, int progressInterval = 256, bool compress = false) -> OutlookPst.Messaging.PstExportSession!
+static OutlookPst.Messaging.PstExportSession.CreateSplit(string! path, long maxBytesPerFile, string! storeDisplayName = "Personal Folders", int queueCapacity = 1024, System.IProgress<OutlookPst.Messaging.ExportProgress>? progress = null, int progressInterval = 256, bool compress = false) -> OutlookPst.Messaging.PstExportSession!
+static OutlookPst.Messaging.PstExportSession.Resume(string! path, long maxBytesPerFile = 0, string! storeDisplayName = "Personal Folders", int queueCapacity = 1024, System.IProgress<OutlookPst.Messaging.ExportProgress>? progress = null, int progressInterval = 256, bool compress = false) -> OutlookPst.Messaging.PstExportSession!
+static OutlookPst.Messaging.PstExportSession.Update(string! path, OutlookPst.Messaging.PstUpdateOptions? options = null, int queueCapacity = 1024, System.IProgress<OutlookPst.Messaging.ExportProgress>? progress = null, int progressInterval = 256) -> OutlookPst.Messaging.PstExportSession!
+static OutlookPst.Messaging.PstTimeZone.FromTimeZoneInfo(System.TimeZoneInfo! zone, int year, string! name) -> OutlookPst.Messaging.PstTimeZone!
+static OutlookPst.Pst.Create(string! path, string! storeDisplayName = "Personal Folders", int queueCapacity = 1024, System.IProgress<OutlookPst.Messaging.ExportProgress>? progress = null, int progressInterval = 256, bool compress = false) -> OutlookPst.Messaging.PstExportSession!
+static OutlookPst.Pst.CreateSplit(string! path, long maxBytesPerFile, string! storeDisplayName = "Personal Folders", int queueCapacity = 1024, System.IProgress<OutlookPst.Messaging.ExportProgress>? progress = null, int progressInterval = 256, bool compress = false) -> OutlookPst.Messaging.PstExportSession!
+static OutlookPst.Pst.Write(string! path, System.Action<OutlookPst.Messaging.FolderItem!>! compose, string! storeDisplayName = "Personal Folders") -> void
+static OutlookPst.PstFile.Open(System.IO.Stream! stream, bool leaveOpen = false, OutlookPst.PstReadOptions? options = null) -> OutlookPst.PstFile!
+static OutlookPst.PstFile.Open(string! path, OutlookPst.PstReadOptions? options = null) -> OutlookPst.PstFile!
+static OutlookPst.PstReadOptions.Default.get -> OutlookPst.PstReadOptions!
+static readonly OutlookPst.Foundation.Nid.MessageStore -> OutlookPst.Foundation.Nid
+static readonly OutlookPst.Foundation.Nid.NameToIdMap -> OutlookPst.Foundation.Nid
+static readonly OutlookPst.Foundation.Nid.NormalFolderTemplate -> OutlookPst.Foundation.Nid
+static readonly OutlookPst.Foundation.Nid.RootFolder -> OutlookPst.Foundation.Nid
+static readonly OutlookPst.Foundation.Nid.SearchFolderTemplate -> OutlookPst.Foundation.Nid
+static readonly OutlookPst.Foundation.Nid.SearchManagementQueue -> OutlookPst.Foundation.Nid
+static readonly OutlookPst.Messaging.PropertySets.Address -> System.Guid
+static readonly OutlookPst.Messaging.PropertySets.Appointment -> System.Guid
+static readonly OutlookPst.Messaging.PropertySets.Common -> System.Guid
+static readonly OutlookPst.Messaging.PropertySets.Mapi -> System.Guid
+static readonly OutlookPst.Messaging.PropertySets.Meeting -> System.Guid
+static readonly OutlookPst.Messaging.PropertySets.Note -> System.Guid
+static readonly OutlookPst.Messaging.PropertySets.PublicStrings -> System.Guid
+static readonly OutlookPst.Messaging.PropertySets.Task -> System.Guid
+static readonly OutlookPst.Messaging.PstTimeZone.Utc -> OutlookPst.Messaging.PstTimeZone!
+~override OutlookPst.Messaging.PstCopyProgress.Equals(object obj) -> bool
+~override OutlookPst.Messaging.PstCopyProgress.ToString() -> string

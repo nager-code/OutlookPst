@@ -7,7 +7,7 @@ namespace OutlookPst.Rtf;
 /// <summary>
 /// Compressed RTF (MS-OXRTFCP), the form in which a message keeps its RTF body (PidTagRtfCompressed, 0x1009).
 /// </summary>
-public static class CompressedRtf
+internal static class CompressedRtf
 {
     /// <summary>COMPTYPE of compressed content ("LZFu").</summary>
     private const uint Compressed = 0x75465A4C;

@@ -10,7 +10,7 @@ namespace OutlookPst.Ltp;
 /// directly (<see cref="Data"/>) or read on demand from a stream (<see cref="StreamSource"/>), so a
 /// large attachment never has to be materialised as a single array.
 /// </summary>
-public readonly struct LtpSubnode
+internal readonly struct LtpSubnode
 {
     /// <summary>Local subnode NID referenced by the HNID in the PC/TC.</summary>
     public Nid Nid { get; }
@@ -44,7 +44,7 @@ public readonly struct LtpSubnode
 /// A Table Context row matrix spilled to a subnode. Unlike a generic subnode value this MUST be
 /// blocked on row boundaries (MS-PST 2.3.4.3.1): each data block holds an integral number of rows.
 /// </summary>
-public readonly struct RowMatrixSpill
+internal readonly struct RowMatrixSpill
 {
     /// <summary>Local subnode NID (= TCINFO.hnidRows).</summary>
     public Nid Nid { get; }
@@ -67,7 +67,7 @@ public readonly struct RowMatrixSpill
 /// subnode tree. The caller stages <see cref="MainBlocks"/> as the node's data (single block, or a
 /// data-tree when the HN spans multiple blocks) and wires the subnodes via an SLBLOCK.
 /// </summary>
-public sealed class LtpContent
+internal sealed class LtpContent
 {
     /// <summary>The HN block payloads (one entry = single block; more = a data-tree).</summary>
     public IReadOnlyList<byte[]> MainBlocks { get; }

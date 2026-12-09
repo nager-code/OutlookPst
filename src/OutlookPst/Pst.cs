@@ -11,15 +11,15 @@ namespace OutlookPst;
 /// (<see cref="Write"/>), or open a streaming session and add items as they arrive
 /// (<see cref="Create"/> / <see cref="CreateSplit"/>).
 ///
-/// <para>These are thin, discoverable shortcuts over <see cref="StoreWriter"/> and
-/// <see cref="PstExportSession"/>; reach for those directly when you need the full set of knobs.</para>
+/// <para>These are thin, discoverable shortcuts over <see cref="PstExportSession"/>; reach for it directly when you
+/// need the full set of knobs.</para>
 /// </summary>
 public static class Pst
 {
     /// <summary>
     /// Builds a complete PST from an in-memory folder tree in one call. Compose the store inside
     /// <paramref name="compose"/> — add subfolders and messages under the supplied "Top of Personal
-    /// Folders" node — then this writes the file at <paramref name="path"/> and returns its header.
+    /// Folders" node — then this writes the file at <paramref name="path"/>.
     /// Best for small/medium exports where holding the tree in memory is fine; for large or streamed
     /// exports use <see cref="Create"/>.
     /// </summary>
@@ -37,7 +37,7 @@ public static class Pst
     /// });
     /// </code>
     /// </example>
-    public static PstHeader Write(string path, Action<FolderItem> compose, string storeDisplayName = "Personal Folders")
+    public static void Write(string path, Action<FolderItem> compose, string storeDisplayName = "Personal Folders")
     {
         if (path == null) throw new ArgumentNullException(nameof(path));
         if (compose == null) throw new ArgumentNullException(nameof(compose));
@@ -49,15 +49,13 @@ public static class Pst
         string temporary = target + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            PstHeader header;
             using (var file = new FileStream(temporary, FileMode.CreateNew, FileAccess.ReadWrite))
             using (var output = new PstOutputStream(file))
             {
-                header = store.Write(output);
+                store.Write(output);
                 output.FlushToDisk(); // on the disk before it takes the place of the file there
             }
             File.Move(temporary, target, overwrite: true);
-            return header;
         }
         catch
         {

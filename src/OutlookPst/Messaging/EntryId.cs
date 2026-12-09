@@ -8,7 +8,7 @@ namespace OutlookPst.Messaging;
 /// Builds PST EntryIDs (MS-PST 2.4.3.2). An EntryID is 24 bytes: 4 zero flag bytes, the 16-byte
 /// store provider UID (= PidTagRecordKey), then the 4-byte NID of the referenced object.
 /// </summary>
-public static class EntryId
+internal static class EntryId
 {
     // The provider id that marks an entry id as a "one-off": an address that stands on its own
     // instead of pointing into an address book (MS-OXCDATA 2.2.5.1).

@@ -78,7 +78,7 @@ public sealed class PstFile : IDisposable
     public NdbReader Nodes { get; }
 
     /// <summary>The header of the file.</summary>
-    public PstHeader Header => Nodes.Header;
+    internal PstHeader Header => Nodes.Header;
 
     /// <summary>The variant of the format.</summary>
     public PstFormat Format => Nodes.Format;

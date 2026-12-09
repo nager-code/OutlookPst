@@ -12,6 +12,22 @@
     <PackageTags>pst;outlook;ms-pst;mapi;email</PackageTags>
     <!-- No symbol package: the symbols are in the DLLs (DebugType embedded), and the feed takes none. -->
   </PropertyGroup>
+  <!--
+    The public API of each library is listed in its PublicAPI.Shipped.txt (released) and PublicAPI.Unshipped.txt (not
+    yet released). A public type or member that is not listed, or a listed one that is gone, is a warning (RS0016,
+    RS0017), so in CI a change to the API cannot go in unnoticed. On a release the lines of Unshipped move to Shipped.
+    RS0026 (more than one overload with optional parameters) is off: every such pair differs in the type of a
+    parameter that must be given (a path or a stream, a folder or a session, bytes or a MimeMessage), so no call is
+    ambiguous, and a new overload shows in the API files anyway.
+  -->
+  <PropertyGroup>
+    <NoWarn>$(NoWarn);RS0026</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis.PublicApiAnalyzers" PrivateAssets="all" />
+    <AdditionalFiles Include="PublicAPI.Shipped.txt" />
+    <AdditionalFiles Include="PublicAPI.Unshipped.txt" />
+  </ItemGroup>
   <ItemGroup>
     <None Include="$(MSBuildThisFileDirectory)..\README.md" Pack="true" PackagePath="\" Visible="false" />
     <None Include="$(MSBuildThisFileDirectory)..\LICENSE" Pack="true" PackagePath="\" Visible="false" />

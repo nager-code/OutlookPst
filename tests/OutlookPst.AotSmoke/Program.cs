@@ -134,16 +134,29 @@ try
             return Fail("the mail added in place is not in the Inbox");
     }
 
-    // Compressed RTF (an uncompressed one, MS-OXRTFCP 2.1.3.1) with HTML in it, in a code page from the provider.
+    // A body in compressed RTF only (an uncompressed one, MS-OXRTFCP 2.1.3.1) with HTML in it, in a code page from
+    // the provider, through a PST written to a stream.
     var rtf = Encoding.ASCII.GetBytes(@"{\rtf1\ansi\ansicpg1251\fromhtml1 {\*\htmltag <p>}\'cf\'f0\'e8\'e2\'e5\'f2{\*\htmltag </p>}}");
     var compressed = new byte[16 + rtf.Length];
     BitConverter.TryWriteBytes(compressed.AsSpan(0), rtf.Length + 12);
     BitConverter.TryWriteBytes(compressed.AsSpan(4), rtf.Length);
     "MELA"u8.CopyTo(compressed.AsSpan(8));
     rtf.CopyTo(compressed, 16);
-    if (!OutlookPst.Rtf.RtfEncapsulation.TryExtractHtml(OutlookPst.Rtf.CompressedRtf.Decompress(compressed), out var html)
-        || html != "<p>\u041F\u0440\u0438\u0432\u0435\u0442</p>")
-        return Fail("the HTML in an RTF body does not read back");
+    using (var stream = new MemoryStream())
+    {
+        using (var session = PstExportSession.Create(stream))
+        {
+            var mail = new MessageItem { Subject = "RTF" };
+            mail.Properties.Add(Property.Binary(0x1009, compressed)); // PidTagRtfCompressed
+            session.AddMessage("Inbox", mail);
+            if (session.Complete().Failures.Count > 0) return Fail("the mail with an RTF body failed");
+        }
+        stream.Position = 0;
+        using var pst = PstFile.Open(stream, leaveOpen: true);
+        var html = pst.Store.IpmSubtree?.GetFolders().Single(f => f.Name == "Inbox").EnumerateMessages().Single().Open().GetBodyHtml();
+        if (html != "<p>\u041F\u0440\u0438\u0432\u0435\u0442</p>")
+            return Fail("the HTML in an RTF body does not read back: " + html);
+    }
 
     Console.WriteLine($"OK: {new FileInfo(path).Length} bytes written and read back");
     return 0;

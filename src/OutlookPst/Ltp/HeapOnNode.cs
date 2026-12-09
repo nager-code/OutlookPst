@@ -10,7 +10,7 @@ namespace OutlookPst.Ltp;
 /// the node is one page of the heap, with a page map at its end that gives where each item starts and ends. The
 /// pages are read and their maps checked when the heap is read; items are slices of the pages.
 /// </summary>
-public sealed class HeapOnNode
+internal sealed class HeapOnNode
 {
     /// <summary>The signature of a heap (<c>bSig</c> in HNHDR).</summary>
     public const byte Signature = 0xEC;

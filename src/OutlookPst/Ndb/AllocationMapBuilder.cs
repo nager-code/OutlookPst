@@ -14,7 +14,7 @@ namespace OutlookPst.Ndb;
 /// <c>[regionStart, dataEnd)</c> are allocated and the remainder is free. Multi-region files with
 /// blocks that would straddle an AMap boundary are a deferred enhancement.
 /// </remarks>
-public static class AllocationMapBuilder
+internal static class AllocationMapBuilder
 {
     /// <summary>
     /// Builds one AMap page located at <paramref name="amapIb"/>. <paramref name="allocatedEnd"/> is

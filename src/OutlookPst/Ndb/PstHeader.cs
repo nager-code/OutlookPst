@@ -9,7 +9,7 @@ namespace OutlookPst.Ndb;
 /// what the writer is to write. The writer writes Unicode files without encoding only; the other values of
 /// <see cref="Format"/> and <see cref="Encoding"/> come from files that were read.
 /// </summary>
-public sealed class PstHeader
+internal sealed class PstHeader
 {
     /// <summary>The variant of the format.</summary>
     public PstFormat Format { get; set; } = PstFormat.Unicode;
@@ -62,7 +62,7 @@ public sealed class PstHeader
 }
 
 /// <summary>Serializes a <see cref="PstHeader"/> to its 564-byte on-disk image, including both CRCs.</summary>
-public static class HeaderWriter
+internal static class HeaderWriter
 {
     /// <summary>Builds the 564-byte header buffer.</summary>
     public static byte[] Serialize(PstHeader h)

@@ -16,7 +16,7 @@ namespace OutlookPst.Ltp;
 /// subnode tree (their HNID becomes a subnode NID); the caller wires those via
 /// <see cref="LtpContent.Subnodes"/>.
 /// </remarks>
-public sealed class PropertyContextBuilder
+internal sealed class PropertyContextBuilder
 {
     private const byte BthType = 0xB5;
     private const byte PcKeySize = 2;   // cbKey: wPropId

@@ -10,7 +10,7 @@ namespace OutlookPst.Ltp;
 /// Row ID BTH + a Row Matrix, all layered on a Heap-on-Node. The row matrix of a small table is a heap
 /// allocation (<c>hnidRows</c> = HID); a larger one goes to a subnode, in blocks of whole rows.
 /// </summary>
-public sealed class TableContextBuilder
+internal sealed class TableContextBuilder
 {
     /// <summary>PidTagLtpRowId property tag (Integer32) — the required first column / row key.</summary>
     public const uint TagLtpRowId = 0x67F20003;

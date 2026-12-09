@@ -11,7 +11,7 @@ namespace OutlookPst.Ndb;
 /// their fixed cadence (placeholder first, patched once the region's extent is known). <see cref="Finalize"/>
 /// packs and streams the NBT/BBT pages, patches the final AMap, and writes the header. Append-only.
 /// </summary>
-public sealed class NdbWriter : NdbOutput
+internal sealed class NdbWriter : NdbOutput
 {
     private const ulong FirstBlockBidRaw = 4; // advances by 4
     private const ulong FirstPageBid = 4;     // page counter advances by 1

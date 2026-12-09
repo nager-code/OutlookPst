@@ -16,8 +16,10 @@ public sealed class PstPart
 {
     /// <summary>The file name/identifier of this part.</summary>
     public string Name { get; }
-    /// <summary>The finalized header of this part.</summary>
-    public PstHeader Header { get; }
+    /// <summary>The size of the PST of this part in bytes, before it is compressed.</summary>
+    public long Length => (long)Header.IbFileEof;
+    // The header the part was completed with.
+    internal PstHeader Header { get; }
     /// <summary>
     /// Completes when the file of this part is final: at once, or when its background compression has finished.
     /// Already-completed when compression is off (the part is durable the moment it's returned).
@@ -458,13 +460,19 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
         private int _disposed;
     }
 
-    /// <summary>Creates a session that writes to <paramref name="output"/> (caller keeps ownership; no splitting).</summary>
-    public static PstExportSession Create(PstOutputStream output, string storeDisplayName = "Personal Folders",
+    /// <summary>
+    /// Creates a session that writes the PST to <paramref name="output"/>, which has to be writable, seekable and
+    /// empty. The caller keeps the stream: it is neither closed nor removed, also when the export fails, and the
+    /// export does not roll into parts.
+    /// </summary>
+    /// <exception cref="ArgumentException"><paramref name="output"/> cannot be written or cannot seek.</exception>
+    public static PstExportSession Create(Stream output, string storeDisplayName = "Personal Folders",
         int queueCapacity = 1024, IProgress<ExportProgress>? progress = null, int progressInterval = 256)
     {
         if (output == null) throw new ArgumentNullException(nameof(output));
+        var wrapped = new PstOutputStream(output, leaveOpen: true);
         return new PstExportSession(
-            i => i == 1 ? output : throw new InvalidOperationException("Caller-owned output cannot be split."),
+            i => i == 1 ? wrapped : throw new InvalidOperationException("Caller-owned output cannot be split."),
             _ => "(stream)", ownsOutputs: false, maxBytes: 0, storeDisplayName, queueCapacity, progress, progressInterval);
     }
 
@@ -472,7 +480,7 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
     /// Creates a split export: the first file is <paramref name="path"/>, then "name-002.ext",
     /// "name-003.ext", … A new file is started before an item that would take the current one past
     /// <paramref name="maxBytesPerFile"/> once it is completed, so every file stays below it, except one that holds
-    /// a single item larger than that. A threshold above <see cref="PstConstants.MaxSingleFileBytes"/> counts as that.
+    /// a single item larger than that. A threshold above the size a PST may grow to (about 47 GB) counts as that.
     /// </summary>
     public static PstExportSession CreateSplit(string path, long maxBytesPerFile,
         string storeDisplayName = "Personal Folders", int queueCapacity = 1024,

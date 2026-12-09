@@ -7,7 +7,7 @@ namespace OutlookPst.Ndb;
 /// Serializes a <see cref="BTreePageNode"/> into its 512-byte BTPAGE image (MS-PST 2.2.2.7.7).
 /// Child IBs must be assigned before serializing an intermediate page.
 /// </summary>
-public static class BTreePageSerializer
+internal static class BTreePageSerializer
 {
     /// <summary>Produces the 512-byte page image. Requires <see cref="BTreePageNode.Ib"/> assigned.</summary>
     public static byte[] Serialize(BTreePageNode page)

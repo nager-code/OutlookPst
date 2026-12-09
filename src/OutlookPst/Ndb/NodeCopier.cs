@@ -15,7 +15,7 @@ namespace OutlookPst.Ndb;
 /// file can be 4 bytes larger, those of a file with 4 KB pages (an OST) up to 64 KB, so their nodes would have to be
 /// laid out anew. A block that several nodes share is copied for each of them.
 /// </remarks>
-public sealed class NodeCopier : INodeCarrier
+internal sealed class NodeCopier : INodeCarrier
 {
     private readonly NdbReader _source;
     private readonly NdbOutput _target;

@@ -8,7 +8,7 @@ namespace OutlookPst.Ndb;
 /// (payload + alignment padding + BLOCKTRAILER) is produced at finalisation by
 /// <see cref="BlockSerializer"/>; the file offset (IB) is assigned during the layout pass.
 /// </summary>
-public sealed class Block
+internal sealed class Block
 {
     /// <summary>The block identifier (internal bit set for XBLOCK/XXBLOCK/SLBLOCK/SIBLOCK).</summary>
     public Bid Bid { get; }
@@ -41,7 +41,7 @@ public sealed class Block
 /// Serializes a <see cref="Block"/> to its on-disk image: payload, padding, then the 16-byte
 /// BLOCKTRAILER (cb, wSig, dwCRC, bid). MS-PST 2.2.2.8.1.
 /// </summary>
-public static class BlockSerializer
+internal static class BlockSerializer
 {
     /// <summary>Writes the full on-disk block image (length == <see cref="Block.TotalSize"/>).</summary>
     public static byte[] Serialize(Block block)

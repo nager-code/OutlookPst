@@ -3,7 +3,7 @@ namespace OutlookPst.Foundation;
 /// <summary>
 /// Page types (<c>ptype</c>) stored in a PAGETRAILER. MS-PST 2.2.2.7.1.
 /// </summary>
-public enum PageType : byte
+internal enum PageType : byte
 {
     /// <summary>Block BTree page.</summary>
     Bbt = 0x80,
@@ -24,7 +24,7 @@ public enum PageType : byte
 /// <summary>
 /// Layout constants for the Unicode (64-bit) PST file format. MS-PST 2.2.2.x.
 /// </summary>
-public static class PstConstants
+internal static class PstConstants
 {
     /// <summary>Magic value at the start of the header: "!BDN".</summary>
     public const uint Magic = 0x4E444221; // little-endian bytes 21 42 44 4E -> '!','B','D','N'

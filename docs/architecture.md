@@ -15,6 +15,13 @@ it, and each type names the section of the specification it implements, so the c
  Foundation  identifiers (NID, BID, BREF, HID), constants, CRC, little-endian I/O
 ```
 
+Public are the reading side of the lower layers (`PstFile`, `NdbReader`, `PropertyContext`, `TableContext` and the
+identifiers), the messaging layer as callers use it (store, folders, messages, the item models and
+`PstExportSession`), and the inspection. The writing side of every layer (`NdbWriter`, the builders, `StoreWriter`)
+and the raw structures of the format (`PstHeader`, `Block`, the heap and its B-tree) are internal, so they can change
+without breaking callers. `src/*/PublicAPI.*.txt` list the public API, and the build checks that the list and the
+code agree.
+
 ## The writer
 
 The writer streams a new file from front to back:

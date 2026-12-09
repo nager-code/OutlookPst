@@ -12,7 +12,7 @@ namespace OutlookPst.Foundation;
 /// performance optimization; it yields identical results to the single-table loop implemented
 /// here. Slicing-by-8 is a deferred optimization for very large mailboxes.
 /// </remarks>
-public static class Crc
+internal static class Crc
 {
     /// <summary>Computes the MS-PST CRC over <paramref name="data"/> with the required zero seed.</summary>
     public static uint Compute(ReadOnlySpan<byte> data) => Compute(0u, data);

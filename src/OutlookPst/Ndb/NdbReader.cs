@@ -45,7 +45,7 @@ public sealed class NdbReader
     }
 
     /// <summary>The header of the file.</summary>
-    public PstHeader Header { get; }
+    internal PstHeader Header { get; }
 
     /// <summary>The variant of the format.</summary>
     public PstFormat Format => Header.Format;
@@ -208,7 +208,7 @@ public sealed class NdbReader
     /// <summary>
     /// Reads the subnodes a node's subnode block lists (MS-PST 2.2.2.8.3.3): an SLBLOCK, or an SIBLOCK over SLBLOCKs.
     /// </summary>
-    public IReadOnlyDictionary<Nid, SlEntry> ReadSubnodes(Bid bid) => ReadSubnodeMap(bid);
+    internal IReadOnlyDictionary<Nid, SlEntry> ReadSubnodes(Bid bid) => ReadSubnodeMap(bid);
 
     internal Dictionary<Nid, SlEntry> ReadSubnodeMap(Bid bid)
     {

@@ -9,7 +9,7 @@ namespace OutlookPst.Foundation;
 /// integers are little-endian; this centralizes that and tracks a cursor so structure layout
 /// reads top-to-bottom. Bounds are enforced by the underlying span slices.
 /// </summary>
-public ref struct SpanWriter
+internal ref struct SpanWriter
 {
     private readonly Span<byte> _buffer;
     private int _pos;

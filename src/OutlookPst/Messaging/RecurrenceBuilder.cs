@@ -16,7 +16,7 @@ namespace OutlookPst.Messaging;
 /// Everything in the value is in the local time of the appointment's time zone: the pattern says
 /// "at nine o'clock", and the zone says what that is in UTC on a given day.
 /// </remarks>
-public static class RecurrenceBuilder
+internal static class RecurrenceBuilder
 {
     private static readonly DateTime Epoch1601 = new DateTime(1601, 1, 1, 0, 0, 0, DateTimeKind.Unspecified);
     private const uint NeverEndDate = 0x5AE980DF;

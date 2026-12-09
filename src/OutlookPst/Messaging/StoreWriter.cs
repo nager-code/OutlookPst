@@ -9,7 +9,7 @@ using OutlookPst.Ndb;
 namespace OutlookPst.Messaging;
 
 /// <summary>Opaque handle to a folder within a streaming export (see <see cref="StoreWriter"/>).</summary>
-public sealed class FolderState
+internal sealed class FolderState
 {
     internal Nid Nid;
     internal Nid ParentNid;
@@ -55,7 +55,7 @@ internal struct ContentsRow
 /// message bodies are written to disk as they arrive and only lightweight per-folder/per-node metadata
 /// is retained in memory.
 /// </summary>
-public sealed partial class StoreWriter : IDisposable
+internal sealed partial class StoreWriter : IDisposable
 {
     /// <summary>
     /// The largest value a single attachment, or a whole message, may have: MAPI states sizes as
