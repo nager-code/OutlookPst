@@ -380,6 +380,43 @@ public sealed class PimMapperTests : IDisposable
         Assert.Null(IcalMapper.ToAppointmentItem(Event("DTSTART:20260302T090000"), TimeZoneInfo.Utc).TimeZone);
     }
 
+    private static int? ReminderOfEvent(params string[] alarms) =>
+        IcalMapper.ToAppointmentItem(Event("DTSTART:20260302T100000Z\r\nDTEND:20260302T120000Z\r\n"
+            + string.Concat(alarms.Select(alarm => $"BEGIN:VALARM\r\n{alarm}\r\nEND:VALARM\r\n")).TrimEnd())).ReminderMinutesBeforeStart;
+
+    [Fact]
+    public void An_event_is_reminded_by_the_first_alarm_that_fires_before_it_starts()
+    {
+        Assert.Equal(15, ReminderOfEvent("ACTION:DISPLAY\r\nTRIGGER:-PT15M"));
+        // from the end: 150 minutes before the end of a two-hour event is 30 before its start
+        Assert.Equal(30, ReminderOfEvent("ACTION:DISPLAY\r\nTRIGGER;RELATED=END:-PT150M"));
+        // at a time
+        Assert.Equal(30, ReminderOfEvent("ACTION:DISPLAY\r\nTRIGGER;VALUE=DATE-TIME:20260302T093000Z"));
+        // 15 minutes before the end is after the start, which a reminder cannot be: the next alarm then
+        Assert.Null(ReminderOfEvent("ACTION:DISPLAY\r\nTRIGGER;RELATED=END:-PT15M"));
+        Assert.Equal(10, ReminderOfEvent("ACTION:DISPLAY\r\nTRIGGER;RELATED=END:-PT15M", "ACTION:DISPLAY\r\nTRIGGER:-PT10M"));
+        // a message before a mail
+        Assert.Equal(15, ReminderOfEvent("ACTION:EMAIL\r\nTRIGGER:-P1D", "ACTION:DISPLAY\r\nTRIGGER:-PT15M"));
+        Assert.Equal(1440, ReminderOfEvent("ACTION:EMAIL\r\nTRIGGER:-P1D"));
+    }
+
+    private static DateTime? ReminderOfTask(string times, string trigger) =>
+        IcalMapper.ToTaskItem($"BEGIN:VCALENDAR\r\nBEGIN:VTODO\r\nSUMMARY:t\r\n{times}\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\n{trigger}\r\nEND:VALARM\r\nEND:VTODO\r\nEND:VCALENDAR\r\n").ReminderUtc;
+
+    [Fact]
+    public void A_task_is_reminded_from_its_start_or_with_RELATED_END_from_its_due_date()
+    {
+        const string both = "DTSTART:20260302T100000Z\r\nDUE:20260305T100000Z";
+        var beforeStart = new DateTime(2026, 3, 2, 9, 45, 0, DateTimeKind.Utc);
+        var beforeDue = new DateTime(2026, 3, 5, 9, 45, 0, DateTimeKind.Utc);
+        Assert.Equal(beforeStart, ReminderOfTask(both, "TRIGGER:-PT15M")); // RFC 5545: from the start unless said otherwise
+        Assert.Equal(beforeStart, ReminderOfTask(both, "TRIGGER;RELATED=START:-PT15M"));
+        Assert.Equal(beforeDue, ReminderOfTask(both, "TRIGGER;RELATED=END:-PT15M"));
+        // a task with only a due date is reminded before that
+        Assert.Equal(beforeDue, ReminderOfTask("DUE:20260305T100000Z", "TRIGGER:-PT15M"));
+        Assert.Equal(new DateTime(2026, 3, 4, 8, 0, 0, DateTimeKind.Utc), ReminderOfTask(both, "TRIGGER;VALUE=DATE-TIME:20260304T080000Z"));
+    }
+
     [Fact]
     public void The_numbers_of_a_rule_are_read_alike_in_every_culture()
     {

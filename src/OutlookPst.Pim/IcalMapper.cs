@@ -52,6 +52,12 @@ public sealed class IcalContent
 /// position of the month (BYDAY=1MO,3MO or BYSETPOS=1,-1). The event then keeps its first occurrence.
 /// An end of the rule that cannot be read is left out too, so the series does not end.
 /// </para>
+/// <para>
+/// Outlook has one reminder, and for an event it comes before the start. It is taken from the first
+/// alarm that can be one, those that show a message or play a sound before those that send a mail. A
+/// trigger counts from the start, or with RELATED=END from the end (of a task: its due date), or is a
+/// point in time.
+/// </para>
 /// </remarks>
 public static class IcalMapper
 {
@@ -240,10 +246,16 @@ public static class IcalMapper
             });
         }
 
-        var trigger = e.Children.FirstOrDefault(c => c.Name == "VALARM")?.First("TRIGGER");
-        var before = trigger != null ? ParseDuration(trigger.Value) : null;
-        if (before.HasValue && before.Value <= TimeSpan.Zero && Move(a.StartUtc, before.Value) != null)
-            a.ReminderMinutesBeforeStart = (int)(-before.Value).TotalMinutes;
+        // Outlook reminds once, before the start: the first alarm that does that.
+        foreach (var trigger in Triggers(e))
+        {
+            var fires = FireTime(trigger, a.StartUtc, a.EndUtc, e.Home);
+            if (fires.HasValue && fires.Value <= a.StartUtc)
+            {
+                a.ReminderMinutesBeforeStart = (int)(a.StartUtc - fires.Value).TotalMinutes;
+                break;
+            }
+        }
 
         a.Sensitivity = ToSensitivity(e.Value("CLASS"));
         a.Importance = ToImportance(e.Value("PRIORITY"));
@@ -299,16 +311,34 @@ public static class IcalMapper
         var rule = e.Value("RRULE");
         if (rule != null) t.Recurrence = ParseRRule(rule, (start ?? due)?.Param("TZID"), e.Home);
 
-        // A reminder is a point in time, or a time before the due date (or the start, when there is no due date).
-        var trigger = e.Children.FirstOrDefault(c => c.Name == "VALARM")?.First("TRIGGER");
-        if (trigger != null)
+        // A reminder is a point in time, or a time from the start, or with RELATED=END from the due date.
+        foreach (var trigger in Triggers(e))
         {
-            var offset = ParseDuration(trigger.Value);
-            DateTime? anchor = t.DueUtc ?? t.StartUtc;
-            if (offset.HasValue) { if (anchor.HasValue) t.ReminderUtc = Move(anchor.Value, offset.Value); }
-            else if (TryParseTime(trigger, e.Home, out var reminder, out _)) t.ReminderUtc = reminder;
+            t.ReminderUtc = FireTime(trigger, t.StartUtc, t.DueUtc, e.Home);
+            if (t.ReminderUtc.HasValue) break;
         }
         return t;
+    }
+
+    // The triggers of the alarms of an item, those that show a message or play a sound first: that is
+    // what a reminder of Outlook does, and an alarm that sends a mail is often an extra one.
+    private static IEnumerable<ContentLine> Triggers(Component e) =>
+        e.Children.Where(c => c.Name == "VALARM")
+            .OrderBy(c => (c.Value("ACTION")?.Trim().ToUpperInvariant() ?? "DISPLAY") is "DISPLAY" or "AUDIO" ? 0 : 1)
+            .Select(c => c.First("TRIGGER"))
+            .Where(trigger => trigger != null)!;
+
+    // When a trigger fires: at a point in time, or a duration from the start or, with RELATED=END, from the
+    // end (of a task: its due date). The start stands in for a missing end and the other way round, so a
+    // task with only a due date is reminded before that. Null when it cannot be read.
+    private static DateTime? FireTime(ContentLine trigger, DateTime? start, DateTime? end, TimeZoneInfo? home)
+    {
+        var offset = ParseDuration(trigger.Value);
+        if (offset == null)
+            return TryParseTime(trigger, home, out var at, out _) ? at : null;
+        bool fromEnd = string.Equals(trigger.Param("RELATED")?.Trim(), "END", StringComparison.OrdinalIgnoreCase);
+        DateTime? anchor = fromEnd ? end ?? start : start ?? end;
+        return anchor.HasValue ? Move(anchor.Value, offset.Value) : null;
     }
 
     // Null for a rule a PST cannot hold, so that it does not become another one: a rule by the hour, minute
