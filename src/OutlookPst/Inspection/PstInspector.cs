@@ -178,21 +178,22 @@ internal sealed class PstInspector
         header.BlockTreeRoot = ToLong(h.BrefBbt.Ib);
 
         bool ansi = h.Format == PstFormat.Ansi;
-        var raw = new byte[ansi ? 512 : PstConstants.HeaderSize];
+        var raw = new byte[ansi ? HeaderLayout.AnsiSize : PstConstants.HeaderSize];
         _reader.ReadRaw(0, raw); // the reader has read as much before
-        header.PlatformCreate = raw[14];
-        header.PlatformAccess = raw[15];
-        header.ChecksumValid = Crc.Compute(raw.AsSpan(8, 471)) == BinaryPrimitives.ReadUInt32LittleEndian(raw.AsSpan(4));
+        header.PlatformCreate = raw[HeaderLayout.PlatformCreate];
+        header.PlatformAccess = raw[HeaderLayout.PlatformAccess];
+        header.ChecksumValid = HeaderLayout.ComputePartialCrc(raw) == BinaryPrimitives.ReadUInt32LittleEndian(raw.AsSpan(HeaderLayout.PartialCrc));
         if (!ansi)
-            header.FullChecksumValid = Crc.Compute(raw.AsSpan(8, 516)) == BinaryPrimitives.ReadUInt32LittleEndian(raw.AsSpan(524));
+            header.FullChecksumValid = HeaderLayout.ComputeFullCrc(raw) == BinaryPrimitives.ReadUInt32LittleEndian(raw.AsSpan(HeaderLayout.FullCrc));
         if (!header.ChecksumValid || header.FullChecksumValid == false)
             Add("header-checksum", PstFindingSeverity.Error, PstFindingArea.Header,
                 $"The header does not match its checksum.", 0);
 
-        byte sentinel = raw[ansi ? 460 : 512];
+        int sentinelAt = ansi ? HeaderLayout.AnsiSentinel : HeaderLayout.Sentinel;
+        byte sentinel = raw[sentinelAt];
         if (sentinel != 0x80)
             Add("header-values", PstFindingSeverity.Notice, PstFindingArea.Header,
-                $"The sentinel byte of the header is 0x{sentinel:X2}; Outlook writes 0x80.", ansi ? 460 : 512);
+                $"The sentinel byte of the header is 0x{sentinel:X2}; Outlook writes 0x80.", sentinelAt);
 
         if (h.IbFileEof > (ulong)_fileLength)
             Add("file-truncated", PstFindingSeverity.Error, PstFindingArea.Header,

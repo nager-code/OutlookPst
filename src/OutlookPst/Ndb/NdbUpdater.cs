@@ -647,32 +647,11 @@ internal sealed class NdbUpdater : NdbOutput
     // Outlook uses for data of its own, stay as they are.
     private PstHeader WriteHeader(Bref nbt, Bref bbt, bool valid, bool old)
     {
-        var image = (byte[])_headerImage.Clone();
-        var span = image.AsSpan();
         _unique++;
-        BinaryPrimitives.WriteUInt32LittleEndian(span.Slice(40), _unique);
         long eof = old ? _space.InitialFileEnd : _space.FileEnd;
         long amapLast = old ? (long)_header.IbAMapLast : _space.LastAMapOffset;
         long free = old ? (long)_header.CbAMapFree : _space.FreeBytes;
-        if (!old)
-        {
-            BinaryPrimitives.WriteUInt64LittleEndian(span.Slice(32), _nextPageBid);
-            for (int i = 0; i < 32; i++) BinaryPrimitives.WriteUInt32LittleEndian(span.Slice(44 + 4 * i), _rgnid[i]);
-            BinaryPrimitives.WriteUInt64LittleEndian(span.Slice(184), (ulong)eof);
-            BinaryPrimitives.WriteUInt64LittleEndian(span.Slice(192), (ulong)amapLast);
-            BinaryPrimitives.WriteUInt64LittleEndian(span.Slice(200), (ulong)free);
-            BinaryPrimitives.WriteUInt64LittleEndian(span.Slice(216), nbt.Bid.Value);
-            BinaryPrimitives.WriteUInt64LittleEndian(span.Slice(224), nbt.Ib);
-            BinaryPrimitives.WriteUInt64LittleEndian(span.Slice(232), bbt.Bid.Value);
-            BinaryPrimitives.WriteUInt64LittleEndian(span.Slice(240), bbt.Ib);
-            BinaryPrimitives.WriteUInt64LittleEndian(span.Slice(516), _nextBlockBid);
-        }
-        image[248] = valid ? (byte)0x02 : (byte)0x00;
-        BinaryPrimitives.WriteUInt32LittleEndian(span.Slice(4), Crc.Compute(span.Slice(8, 471)));
-        BinaryPrimitives.WriteUInt32LittleEndian(span.Slice(524), Crc.Compute(span.Slice(8, 516)));
-        _target.Write(0, image);
-
-        return new PstHeader
+        var header = new PstHeader
         {
             Format = _header.Format,
             Encoding = _header.Encoding,
@@ -689,8 +668,23 @@ internal sealed class NdbUpdater : NdbOutput
             CbPMapFree = _header.CbPMapFree,
             BrefNbt = nbt,
             BrefBbt = bbt,
-            AMapValid = image[248],
+            AMapValid = valid ? (byte)0x02 : (byte)0x00,
         };
+
+        var image = (byte[])_headerImage.Clone();
+        if (old)
+        {
+            // The header that was there, counted as changed, and with the maps marked as they are.
+            BinaryPrimitives.WriteUInt32LittleEndian(image.AsSpan(HeaderLayout.Unique), _unique);
+            image[HeaderLayout.AMapValid] = header.AMapValid;
+        }
+        else
+        {
+            HeaderLayout.WriteState(image, header);
+        }
+        HeaderLayout.Seal(image);
+        _target.Write(0, image);
+        return header;
     }
 
     // The density list (MS-PST 2.2.2.7.4) orders the allocation maps by their free space. A list that no longer

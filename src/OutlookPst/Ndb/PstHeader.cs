@@ -67,59 +67,22 @@ internal static class HeaderWriter
     /// <summary>Builds the 564-byte header buffer.</summary>
     public static byte[] Serialize(PstHeader h)
     {
-        if (h.Rgnid == null || h.Rgnid.Length != 32)
-            throw new ArgumentException("Rgnid must contain exactly 32 entries.", nameof(h));
         if (h.Format != PstFormat.Unicode || h.Encoding != BlockEncoding.None)
             throw new NotSupportedException("Only Unicode files without block encoding are written.");
 
         var buffer = new byte[PstConstants.HeaderSize];
-        var w = new SpanWriter(buffer);
-
-        w.WriteUInt32(PstConstants.Magic);            // dwMagic @0
-        w.WriteUInt32(0);                             // dwCRCPartial @4 (patched below)
-        w.WriteUInt16(PstConstants.MagicClient);      // wMagicClient @8
-        w.WriteUInt16(PstConstants.VersionUnicode);   // wVer @10
-        w.WriteUInt16(PstConstants.VersionClient);    // wVerClient @12
-        w.WriteByte(PstConstants.PlatformCreate);     // bPlatformCreate @14
-        w.WriteByte(PstConstants.PlatformAccess);     // bPlatformAccess @15
-        w.WriteUInt32(0);                             // dwReserved1 @16
-        w.WriteUInt32(0);                             // dwReserved2 @20
-        w.WriteUInt64(0);                             // bidUnused @24
-        w.WriteUInt64(h.BidNextP);                    // bidNextP @32
-        w.WriteUInt32(h.DwUnique);                    // dwUnique @40
-        for (int i = 0; i < 32; i++) w.WriteUInt32(h.Rgnid[i]); // rgnid[] @44 (128 bytes)
-        w.WriteUInt64(0);                             // qwUnused @172
-
-        // ROOT @180 (72 bytes).
-        w.WriteUInt32(0);                             // dwReserved
-        w.WriteUInt64(h.IbFileEof);                   // ibFileEof
-        w.WriteUInt64(h.IbAMapLast);                  // ibAMapLast
-        w.WriteUInt64(h.CbAMapFree);                  // cbAMapFree
-        w.WriteUInt64(0);                             // cbPMapFree
-        w.WriteBref(h.BrefNbt);                       // BREFNBT
-        w.WriteBref(h.BrefBbt);                       // BREFBBT
-        w.WriteByte(0x02);                            // fAMapValid = VALID_AMAP2 (AMap + PMap written)
-        w.WriteByte(0);                               // bReserved
-        w.WriteUInt16(0);                             // wReserved
-
-        w.WriteUInt32(0);                             // dwAlign @252
-        for (int i = 0; i < 128; i++) w.WriteByte(0xFF); // rgbFM @256 (deprecated, 0xFF)
-        for (int i = 0; i < 128; i++) w.WriteByte(0xFF); // rgbFP @384 (deprecated, 0xFF)
-        w.WriteByte(0x80);                            // bSentinel @512
-        w.WriteByte(PstConstants.CryptNone);          // bCryptMethod @513
-        w.WriteUInt16(0);                             // rgbReserved @514
-        w.WriteUInt64(h.BidNextB);                    // bidNextB @516
-        w.WriteUInt32(0);                             // dwCRCFull @524 (patched below)
-        // rgbReserved2 (3) + bReserved (1) + rgbReserved3 (32) remain zero @528..564.
-
-        // dwCRCPartial: CRC of 471 bytes from offset 8.
-        uint crcPartial = Crc.Compute(buffer.AsSpan(8, 471));
-        new SpanWriter(buffer.AsSpan(4)).WriteUInt32(crcPartial);
-
-        // dwCRCFull: CRC of 516 bytes from offset 8 (through end of bidNextB).
-        uint crcFull = Crc.Compute(buffer.AsSpan(8, 516));
-        new SpanWriter(buffer.AsSpan(524)).WriteUInt32(crcFull);
-
+        var span = buffer.AsSpan();
+        BinaryPrimitives.WriteUInt32LittleEndian(span.Slice(HeaderLayout.Magic), PstConstants.Magic);
+        BinaryPrimitives.WriteUInt16LittleEndian(span.Slice(HeaderLayout.MagicClient), PstConstants.MagicClient);
+        BinaryPrimitives.WriteUInt16LittleEndian(span.Slice(HeaderLayout.Version), PstConstants.VersionUnicode);
+        BinaryPrimitives.WriteUInt16LittleEndian(span.Slice(HeaderLayout.ClientVersion), PstConstants.VersionClient);
+        span[HeaderLayout.PlatformCreate] = PstConstants.PlatformCreate;
+        span[HeaderLayout.PlatformAccess] = PstConstants.PlatformAccess;
+        span.Slice(HeaderLayout.FreeMaps, 256).Fill(0xFF); // rgbFM and rgbFP, no longer used
+        span[HeaderLayout.Sentinel] = 0x80;
+        span[HeaderLayout.CryptMethod] = PstConstants.CryptNone;
+        HeaderLayout.WriteState(span, h); // cbPMapFree stays 0, as the PMaps are no longer used
+        HeaderLayout.Seal(span);
         return buffer;
     }
 }
