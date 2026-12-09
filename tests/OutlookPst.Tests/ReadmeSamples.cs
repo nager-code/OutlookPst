@@ -97,8 +97,8 @@ internal static class ReadmeSamples
         }
 
         using var session = PstExportSession.Update("mailbox.pst", options);
-        session.AddMessage("Inbox", newMail); // folders are found by their names
-        session.Complete();                    // the change goes into the file here
+        session.AddMessage(FolderPath.FromSpecialFolder(SpecialFolder.Inbox), newMail); // the Inbox, as the file calls it
+        session.Complete(); // the change goes into the file here
     }
 
     internal static void Example6()

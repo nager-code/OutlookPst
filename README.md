@@ -173,9 +173,16 @@ using (var pst = PstFile.Open("mailbox.pst"))
 }
 
 using var session = PstExportSession.Update("mailbox.pst", options);
-session.AddMessage("Inbox", newMail); // folders are found by their names
-session.Complete();                    // the change goes into the file here
+session.AddMessage(FolderPath.FromSpecialFolder(SpecialFolder.Inbox), newMail); // the Inbox, as the file calls it
+session.Complete(); // the change goes into the file here
 ```
+
+A folder path such as `"Archive/2026"` names folders by their names from the top of the folders, so `"Inbox"` adds a
+folder of that name to a file whose Inbox is called "Posteingang". `FolderPath.FromSpecialFolder` starts at the folder
+that has a role, whatever it is called, and `FolderPath.FromNid` at a folder of the file by its node ID, wherever the
+change puts it; `FolderPath.FromNames` takes names with slashes in them. All three take the names of folders below.
+With `CreateMissingFolders = false` in the options, an item for a folder the file does not have is listed in
+`Failures` instead of making the folder.
 
 Nothing the file uses is written over: what changes goes to space that is free, and `Complete` switches the file
 over to it by writing its header last, waiting for the disk after each step. If the process or the machine stops

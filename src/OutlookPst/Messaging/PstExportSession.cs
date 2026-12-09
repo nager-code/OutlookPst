@@ -171,6 +171,10 @@ public sealed class PstExportSession : IDisposable
     private long _itemsInCurrentPart;
     private bool _foldersInCurrentPart;                      // a folder was asked for by name, without an item
     private bool _currentPartIsCopy;                         // the part holds what a copy took over from its source
+    private bool _storeHasSourceFolders;                     // the store is the copy or the file changed, not a later part
+    // The folders of the file copied or changed that a path may start at (FolderPath.FromNid), with the paths they
+    // have there, by which later parts, new stores, find them. Never changed after the constructor.
+    private readonly Dictionary<uint, string> _sourceFolderPaths = new Dictionary<uint, string>();
     private volatile Exception? _fault;
     private int _completed;
 
@@ -211,6 +215,8 @@ public sealed class PstExportSession : IDisposable
                 // the roles of the source as the first part has them.
                 _displayName = _store.StoreDisplayName;
                 _specialFolders.AddRange(_store.CopiedRolePaths());
+                _sourceFolderPaths = _store.CopiedFolderPaths();
+                _storeHasSourceFolders = true;
             }
             else
             {
@@ -683,11 +689,31 @@ public sealed class PstExportSession : IDisposable
     // the writer has failed.
     private void Enqueue(WorkItem work)
     {
+        CheckFolder(work.FolderPath);
         ThrowIfFaulted();
         if (!_queue.TryAdd(work)) ThrowRefused();
     }
 
-    private async Task EnqueueAsync(WorkItem work, CancellationToken cancellationToken)
+    // Not async itself, so that a folder path that names no folder throws here and not in the task.
+    private Task EnqueueAsync(WorkItem work, CancellationToken cancellationToken)
+    {
+        CheckFolder(work.FolderPath);
+        return EnqueueCoreAsync(work, cancellationToken);
+    }
+
+    // A path that starts at a folder of the file by its node ID is checked where it is given: only the folders of the
+    // file copied or changed have node IDs the caller can know.
+    private void CheckFolder(string? folderPath)
+    {
+        if (!FolderPath.HasStart(folderPath)) return;
+        FolderPath.Parse(folderPath, out var start);
+        if (start.Kind == FolderPath.StartKind.Nid && !_sourceFolderPaths.ContainsKey(start.Nid.Value))
+            throw new ArgumentException(
+                $"The folder path starts at folder 0x{start.Nid.Value:X}, which is not a folder of the file copied or changed at or below the top of its folders that can take items.",
+                nameof(folderPath));
+    }
+
+    private async Task EnqueueCoreAsync(WorkItem work, CancellationToken cancellationToken)
     {
         ThrowIfFaulted();
         if (!await _queue.TryAddAsync(work, cancellationToken).ConfigureAwait(false)) ThrowRefused();
@@ -722,15 +748,36 @@ public sealed class PstExportSession : IDisposable
                     && OutputPosition + _store.BytesToComplete() + StoreWriter.EstimatedBytes(work.Item) > _rollThreshold)
                     RollToNextPart();
 
-                var folder = _store.GetOrCreateFolder(work.FolderPath, work.ContainerClass);
+                // A later part is a new store, where a folder of the source is found by the path it has there.
+                string path = work.FolderPath;
+                if (!_storeHasSourceFolders && FolderPath.HasStart(path))
+                {
+                    FolderPath.Parse(path, out var start);
+                    if (start.Kind == FolderPath.StartKind.Nid) path = FolderPath.Rebase(_sourceFolderPaths[start.Nid.Value], path);
+                }
+
+                // Folders asked for are made; for an item, only if the file changed lets items make them.
+                var folder = _store.GetFolder(path, work.ContainerClass, create: work.Item == null || _store.CreatesMissingFolders);
+                if (folder == null)
+                {
+                    var missing = new ArgumentException(
+                        $"The file has no folder at '{FolderPath.Describe(work.FolderPath)}', and the change makes no folder for an item (PstUpdateOptions.CreateMissingFolders).",
+                        "folderPath");
+                    if (StopOnItemError) throw missing;
+                    lock (_failures)
+                        _failures.Add(new ExportItemError(work.FolderPath, work.Item!.Subject, work.Item.MessageClass, missing));
+                    continue;
+                }
+
                 if (work.Item == null && !work.Special.HasValue) _foldersInCurrentPart = true;
                 if (work.Special.HasValue)
                 {
-                    // Remembered so that every later part gives the same folder the same role.
+                    // Remembered so that every later part gives the same folder the same role: by the path it has
+                    // now, as a path that starts at a role or a node ID may lead elsewhere in a later part.
                     lock (_manifestLock)
                     {
                         _specialFolders.RemoveAll(s => s.Kind == work.Special.Value);
-                        _specialFolders.Add((work.FolderPath, work.Special.Value));
+                        _specialFolders.Add((_store.PathOf(folder) ?? path, work.Special.Value));
                     }
                     _store.SetSpecialFolder(folder, work.Special.Value);
                     SaveManifest();
@@ -928,6 +975,7 @@ public sealed class PstExportSession : IDisposable
         _itemsInCurrentPart = 0;
         _foldersInCurrentPart = false;
         _currentPartIsCopy = false;
+        _storeHasSourceFolders = false;
     }
 
     // Seals the current part durably and opens the next; used by size-based splitting and Checkpoint.

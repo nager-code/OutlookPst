@@ -23,6 +23,9 @@ public sealed class FolderState
     internal readonly List<(long Offset, int Count)> SpooledRows = new List<(long, int)>();
     // For a folder taken over from the file being copied: what that file holds of it. Null for a new folder.
     internal CopiedFolder? Source;
+    // What the folder is remembered under by its path (see FolderPath.Key): "" for the top of the folders, null for a
+    // folder no path leads to, such as the second of two folders of the same name.
+    internal string? Key;
 }
 
 internal struct ContentsRow
@@ -142,6 +145,7 @@ public sealed partial class StoreWriter : IDisposable
             if (!_folderByPath.TryGetValue(childKey, out var child))
             {
                 child = NewChild(state, sub.Name, sub.ContainerClass);
+                child.Key = childKey;
                 _folderByPath[childKey] = child;
             }
             else if (!string.IsNullOrEmpty(sub.ContainerClass) && TakesContainerClass(child))
@@ -169,8 +173,10 @@ public sealed partial class StoreWriter : IDisposable
 
         var root = NewFolder("Root", Nid.RootFolder, Nid.RootFolder, null);
         _topState = NewChild(root, "Top of Personal Folders", null);
+        _topState.Key = string.Empty;
         _deletedState = NewChild(_topState, DeletedItemsName, null);
         // A mailbox's own "Deleted Items" lands in the built-in folder instead of next to it.
+        _deletedState.Key = DeletedItemsName;
         _folderByPath[DeletedItemsName] = _deletedState;
         _finderState = NewChild(root, "Finder", null);
 
@@ -182,28 +188,118 @@ public sealed partial class StoreWriter : IDisposable
     }
 
     /// <summary>
-    /// Resolves (creating as needed) a folder by '/'- or '\'-separated path under the IPM subtree.
-    /// <paramref name="containerClass"/> is given only to a folder made in this change that is still empty and has
-    /// neither a class nor a role: never to a folder of the file copied or changed, nor to Deleted Items.
+    /// Resolves (creating as needed) a folder by '/'- or '\'-separated path under the IPM subtree, or by a path
+    /// <see cref="FolderPath"/> built. <paramref name="containerClass"/> is given only to a folder made in this
+    /// change that is still empty and has neither a class nor a role: never to a folder of the file copied or
+    /// changed, nor to Deleted Items.
     /// </summary>
-    public FolderState GetOrCreateFolder(string path, string? containerClass = null)
+    /// <exception cref="ArgumentException">
+    /// The path starts at a folder by its node ID (<see cref="FolderPath.FromNid"/>) that is not one of the folders
+    /// of the file copied or changed below the top of its folders.
+    /// </exception>
+    public FolderState GetOrCreateFolder(string path, string? containerClass = null) => GetFolder(path, containerClass, create: true)!;
+
+    /// <summary>
+    /// The folder at <paramref name="path"/>, as <see cref="GetOrCreateFolder"/> finds it; null where it would have
+    /// to be made, and <paramref name="create"/> is false.
+    /// </summary>
+    internal FolderState? GetFolder(string path, string? containerClass, bool create)
     {
-        var segments = FolderPath.Split(path ?? string.Empty);
-        var current = _topState;
-        var key = string.Empty;
-        foreach (var segment in segments)
+        var names = FolderPath.Parse(path, out var start);
+        var current = start.Kind switch
         {
-            key = FolderPath.Key(key, segment);
-            if (!_folderByPath.TryGetValue(key, out var next))
+            FolderPath.StartKind.Role => FolderWithRole(start.Role, create),
+            FolderPath.StartKind.Nid => CopiedFolder(start.Nid),
+            _ => _topState,
+        };
+        if (current == null) return null;
+
+        string? key = current.Key;
+        foreach (var name in names)
+        {
+            FolderState? next;
+            if (key != null)
             {
-                next = NewChild(current, segment, null);
-                _folderByPath[key] = next;
+                key = FolderPath.Key(key, name);
+                _folderByPath.TryGetValue(key, out next);
+            }
+            else
+            {
+                // Below a folder no path leads to, such as the second of two of the same name, its own folders count.
+                next = current.Children.Find(c => c.Source?.IsSearchFolder != true && string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase));
+            }
+
+            if (next == null)
+            {
+                if (!create) return null;
+                next = NewChild(current, name, null);
+                if (key != null)
+                {
+                    next.Key = key;
+                    _folderByPath[key] = next;
+                }
             }
             current = next;
         }
         if (!string.IsNullOrEmpty(containerClass) && TakesContainerClass(current))
             current.ContainerClass = containerClass;
         return current;
+    }
+
+    // The folder with a role. A store always has its deleted items folder; the folder of another role is, if no
+    // folder has the role, the one of its English name at the top, which is made if need be and given the role.
+    private FolderState? FolderWithRole(SpecialFolder kind, bool create)
+    {
+        if (_specialFolders.TryGetValue(kind, out var folder)) return folder;
+        if (kind == SpecialFolder.DeletedItems) return _deletedState;
+        if (!create) return null;
+        folder = GetFolder(FolderPath.FromNames(EnglishName(kind)), null, create: true)!;
+        SetSpecialFolder(folder, kind);
+        return folder;
+    }
+
+    private static string EnglishName(SpecialFolder kind) => kind switch
+    {
+        SpecialFolder.Inbox => "Inbox",
+        SpecialFolder.Outbox => "Outbox",
+        SpecialFolder.SentItems => "Sent Items",
+        SpecialFolder.DeletedItems => DeletedItemsName,
+        SpecialFolder.Drafts => "Drafts",
+        SpecialFolder.Calendar => "Calendar",
+        SpecialFolder.Contacts => "Contacts",
+        SpecialFolder.Tasks => "Tasks",
+        SpecialFolder.Notes => "Notes",
+        SpecialFolder.Journal => "Journal",
+        _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "There is no such folder role."),
+    };
+
+    // A folder of the file copied or changed, at or below the top of its folders and no search folder.
+    private FolderState CopiedFolder(Nid nid) =>
+        _copiedFolders.TryGetValue(nid.Value, out var folder)
+            ? folder
+            : throw new ArgumentException(
+                $"The file has no folder 0x{nid.Value:X} at or below the top of its folders that can take items.", "path");
+
+    /// <summary>
+    /// The path <see cref="FolderPath.FromNames"/> gives for <paramref name="folder"/>, from the top of the folders;
+    /// null for a folder that is not below the top.
+    /// </summary>
+    internal string? PathOf(FolderState folder)
+    {
+        if (folder.Key != null) return FolderPath.FromKey(folder.Key);
+        var byNid = new Dictionary<uint, FolderState>();
+        foreach (var f in _allFolders) byNid.TryAdd(f.Nid.Value, f);
+        var names = new List<string>();
+        var seen = new HashSet<uint>();
+        FolderState? current = folder;
+        while (current != null && current != _topState && seen.Add(current.Nid.Value))
+        {
+            names.Add(current.Name);
+            current = byNid.TryGetValue(current.ParentNid.Value, out var parent) ? parent : null;
+        }
+        if (current != _topState) return null;
+        names.Reverse();
+        return FolderPath.FromNames(names.ToArray());
     }
 
     // The class the items of a folder ask for (IPF.Contact for a contact) goes only to a folder that does not say

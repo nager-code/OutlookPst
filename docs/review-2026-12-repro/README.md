@@ -44,4 +44,5 @@ Sie setzen das Regionslimit über den internen Test-Seam der Session. `ScaledLim
 `S6` in `ReaderRepro.cs.txt` (Kultur im Report) ist umgedreht als `ReportTests.The_messages_of_the_report_are_the_same_in_every_culture` übernommen.
 `R15` in `WriterRepro.cs.txt` (1.5) ist umgedreht als die beiden Resume-Tests in `ExportSessionTests` übernommen; der Teil zur reinen Magic-Prüfung ist nicht behoben (Kleinigkeit, und ohne Manifest nur noch Rückfall).
 `S3_pst_write_…` in `WriterRepro.cs.txt` ist umgedreht als `PstWriteTests` übernommen.
+`R18` in `WriterRepro.cs.txt` (Ordner nach Namen) bleibt gültig, denn Pfade aus Namen verhalten sich wie dokumentiert. Die neuen Wege über Rolle und `Nid` und `CreateMissingFolders` prüft `FolderAddressTests`.
 `F22` in `ReaderRepro.cs.txt` (2.2) ist umgedreht als `DamagedFileTests.A_message_attached_to_itself_is_read_to_a_depth_and_no_further_and_reported` übernommen.

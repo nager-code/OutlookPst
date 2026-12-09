@@ -138,6 +138,16 @@ public sealed class PstCopyOptions : PstChangeOptions
 /// </summary>
 public sealed class PstUpdateOptions : PstChangeOptions
 {
+    /// <summary>
+    /// Whether an item for a folder the file does not have makes that folder, as in a new file (the default). When
+    /// false, such an item is not written: it is listed in <see cref="PstExportSession.Failures"/> with an
+    /// <see cref="ArgumentException"/> (or stops the session, with <see cref="PstExportSession.StopOnItemError"/>).
+    /// So a path with a typo, or "Inbox" in a file whose Inbox is called "Posteingang", adds no folder to the file;
+    /// <see cref="FolderPath.FromSpecialFolder"/> finds such a folder by its role. Folders asked for by
+    /// <see cref="PstExportSession.EnsureFolder"/> and <see cref="PstExportSession.SetSpecialFolder"/> are made all
+    /// the same.
+    /// </summary>
+    public bool CreateMissingFolders { get; set; } = true;
 }
 
 /// <summary>How far a copy is: the nodes of the file copied so far, and in all.</summary>
@@ -232,6 +242,25 @@ public sealed partial class StoreWriter
     private readonly Dictionary<uint, NodeEntry> _copyStoreNodes = new Dictionary<uint, NodeEntry>();
     // The roles as the copied file gives them.
     private readonly Dictionary<SpecialFolder, FolderState> _copyRoles = new Dictionary<SpecialFolder, FolderState>();
+
+    // The folders of the file copied or changed that items can go to, by their node IDs: the top of the folders and
+    // those below it, search folders left out.
+    private readonly Dictionary<uint, FolderState> _copiedFolders = new Dictionary<uint, FolderState>();
+
+    /// <summary>
+    /// Whether an item for a folder that does not exist makes it; false only for a file changed in place with
+    /// <see cref="PstUpdateOptions.CreateMissingFolders"/> off.
+    /// </summary>
+    internal bool CreatesMissingFolders { get; private set; } = true;
+
+    /// <summary>The paths of the folders of the file copied or changed (see <see cref="PathOf"/>), by node ID.</summary>
+    internal Dictionary<uint, string> CopiedFolderPaths()
+    {
+        var paths = new Dictionary<uint, string>();
+        foreach (var (nid, folder) in _copiedFolders)
+            if (PathOf(folder) is { } path) paths[nid] = path;
+        return paths;
+    }
     private readonly HashSet<uint> _leftOutFolders = new HashSet<uint>();
     // The properties that change, by message, and so the cells of the rows that show them; null takes one away.
     private readonly Dictionary<uint, Dictionary<ushort, Property?>> _cellChanges = new Dictionary<uint, Dictionary<ushort, Property?>>();
@@ -277,7 +306,9 @@ public sealed partial class StoreWriter
     {
         if (file == null) throw new ArgumentNullException(nameof(file));
         if (updater == null) throw new ArgumentNullException(nameof(updater));
-        BeginFrom(file, options ?? new PstUpdateOptions(), () =>
+        options ??= new PstUpdateOptions();
+        CreatesMissingFolders = options.CreateMissingFolders;
+        BeginFrom(file, options, () =>
         {
             _updater = updater;
             return (updater, new NodeKeeper(updater));
@@ -601,22 +632,9 @@ public sealed partial class StoreWriter
     /// <summary>The roles of the copied folders, as paths that <see cref="GetOrCreateFolder"/> takes.</summary>
     internal IEnumerable<(string Path, SpecialFolder Kind)> CopiedRolePaths()
     {
-        var byNid = new Dictionary<uint, FolderState>();
-        foreach (var folder in _allFolders) byNid.TryAdd(folder.Nid.Value, folder);
         foreach (var (kind, folder) in _copyRoles)
-        {
-            var names = new List<string>();
-            var seen = new HashSet<uint>();
-            FolderState? current = folder;
-            while (current != null && current != _topState && seen.Add(current.Nid.Value))
-            {
-                names.Add(current.Name);
-                current = byNid.TryGetValue(current.ParentNid.Value, out var parent) ? parent : null;
-            }
-            if (current != _topState || names.Count == 0) continue;
-            names.Reverse();
-            yield return (FolderPath.FromNames(names.ToArray()), kind);
-        }
+            if (folder != _topState && PathOf(folder) is { } path)
+                yield return (path, kind);
     }
 
     // The 16-byte ID of the store, which the entry IDs of its folders and messages carry.
@@ -888,6 +906,8 @@ public sealed partial class StoreWriter
     {
         var pending = new Stack<(FolderState Folder, string Key)>();
         var seen = new HashSet<uint> { top.Nid.Value };
+        top.Key = string.Empty;
+        _copiedFolders[top.Nid.Value] = top;
         pending.Push((top, string.Empty));
         while (pending.Count > 0)
         {
@@ -895,8 +915,11 @@ public sealed partial class StoreWriter
             foreach (var child in folder.Children)
             {
                 if (child.Source?.IsSearchFolder == true || !seen.Add(child.Nid.Value)) continue;
+                _copiedFolders[child.Nid.Value] = child;
+                // The second of two folders of the same name has no path of its own and is found by its node ID; the
+                // folders in it are found by the path, where the first has none of their name.
                 string childKey = FolderPath.Key(key, child.Name);
-                _folderByPath.TryAdd(childKey, child);
+                if (_folderByPath.TryAdd(childKey, child)) child.Key = childKey;
                 pending.Push((child, childKey));
             }
         }
