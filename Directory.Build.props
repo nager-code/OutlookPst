@@ -17,6 +17,7 @@
     <RepositoryUrl>https://github.com/nager-code/OutlookPst</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
     <PackageProjectUrl>https://github.com/nager-code/OutlookPst</PackageProjectUrl>
+    <PackageReleaseNotes>https://github.com/nager-code/OutlookPst/blob/main/CHANGELOG.md</PackageReleaseNotes>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <!-- The symbols travel in the DLLs, so that the users of the packages get them: the feed takes no symbol packages. -->
     <DebugType>embedded</DebugType>

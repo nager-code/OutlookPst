@@ -1,0 +1,41 @@
+# Changelog
+
+What changes from one release of the packages to the next. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the versions follow
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html). A tag `v1.2.0` publishes the packages as version 1.2.0,
+and only if this file has a section `## [1.2.0]`.
+
+## [Unreleased]
+
+The first release. OutlookPst started from the writer of [PST Builder](https://github.com/duplicati/PST-Builder) 1.4.1.
+
+### Added
+
+- Writing Unicode PST files: mails, contacts, appointments with recurrences, tasks, notes and distribution lists, in
+  folders by name, by role or by node ID. Large exports split into numbered parts below a size limit, can be resumed
+  and report their progress.
+- Reading PST and OST files (ANSI, Unicode and 4K, with any block encoding): stores, folders, messages, recipients,
+  attachments, bodies, named properties.
+- Copying a Unicode PST without loss, leaving messages and folders out and adding new ones, and changing one in
+  place, where a crash leaves either the old or the new state of the file.
+- `PstReport`: a report on a PST or OST file from its header down to its messages, which notes damage and goes on.
+- `OutlookPst.Eml`: MIME mails (`.eml`) as PST messages, with attachments streamed from the file, attached mails as
+  embedded messages, and `winmail.dat` unpacked.
+- `OutlookPst.Pim`: vCard 2.1 to 4.0 contacts and iCalendar events and to-dos as PST items.
+- The public API is checked in the build (`PublicAPI.Shipped.txt`, `PublicAPI.Unshipped.txt`), and the libraries
+  build with the recommended code analysis rules.
+- Trimming and Native AOT: the libraries are analyzed for both, and CI runs a Native AOT program that uses them.
+
+### Fixed
+
+The findings of the review in `docs/review-2026-12.md`, among them:
+
+- An export part stays below its size limit, including what completing it writes.
+- A change in place gives up the space of a block only where the block's trailer confirms it.
+- A change in place is no longer reported as failed once its new header is written.
+- Resuming an export takes only the parts of its own export.
+- A recurring series may have more than 5000 occurrences.
+- Inline pictures of mails are those the HTML body shows; pictures and mails in `winmail.dat` are kept.
+- iCalendar dates, floating times and alarms are read in the zone of the calendar and from every alarm; a
+  recurrence rule a PST cannot hold is left out instead of becoming another one.
+- A new file marks as used only the space its blocks and pages use.

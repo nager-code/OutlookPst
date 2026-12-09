@@ -78,6 +78,21 @@ jobs:
       - uses: actions/setup-dotnet@v5
         with:
           global-json-file: global.json
+      # A tag must name a full version, which CHANGELOG.md has a section for: v2 or v1.2 would otherwise be packed
+      # as 2.0.0 or 1.2.0 without a word.
+      - name: Check the tag
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          if ! [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
+            echo "::error::The tag $GITHUB_REF_NAME is not v followed by a version like 1.2.0 or 1.2.0-rc.1."
+            exit 1
+          fi
+          if ! awk -v heading="## [$version]" 'index($0, heading) == 1 { found = 1 } END { exit !found }' CHANGELOG.md; then
+            echo "::error::CHANGELOG.md has no section ## [$version]."
+            exit 1
+          fi
       # On a tag v1.2.0 the packages get version 1.2.0; otherwise <Version> from Directory.Build.props.
       - name: Pack
         shell: bash
