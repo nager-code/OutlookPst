@@ -46,7 +46,7 @@ public static class EmlExtensions
     /// the session has completed or sealed the part holding the message.
     /// </summary>
     public static void AddEmlFile(this PstExportSession session, string folderPath, string path,
-        DateTime? receivedUtc, DateTime? sentUtc, int? flags)
+        DateTime? receivedUtc = null, DateTime? sentUtc = null, int? flags = null)
     {
         if (session == null) throw new ArgumentNullException(nameof(session));
         session.AddMessage(folderPath, EmlMapper.ToMessageItemFromFile(path, receivedUtc, sentUtc, flags, EmlMapper.DefaultStreamThreshold));
@@ -57,7 +57,8 @@ public static class EmlExtensions
     /// reads the file on the calling thread, then awaits queue space (backpressure) instead of blocking.
     /// </summary>
     public static Task AddEmlFileAsync(this PstExportSession session, string folderPath, string path,
-        DateTime? receivedUtc, DateTime? sentUtc, int? flags, CancellationToken cancellationToken)
+        DateTime? receivedUtc = null, DateTime? sentUtc = null, int? flags = null,
+        CancellationToken cancellationToken = default)
     {
         if (session == null) throw new ArgumentNullException(nameof(session));
         return session.AddMessageAsync(folderPath, EmlMapper.ToMessageItemFromFile(path, receivedUtc, sentUtc, flags, EmlMapper.DefaultStreamThreshold),
