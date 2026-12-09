@@ -193,12 +193,13 @@ public sealed class StoreWriterTests : IDisposable
         var blocks = Enumerable.Range(0, 30000).Select(i => new BbtLeafEntry(new Bid((ulong)((i * 7919L % 30011 + 1) * 4)), (ulong)i * 64, 40, 2)).ToList();
         var nodes = Enumerable.Range(0, 30000).Select(i => new NbtLeafEntry(new Nid(NidType.NormalMessage, (uint)(i * 7919L % 30011 + 1)), new Bid((ulong)(i + 1) * 4), default, new Nid(NidType.NormalFolder, 5))).ToList();
 
-        AssertWrittenPageByPage(next => BTreeBuilder.BuildBbt(blocks, next), (next, write) => BTreeBuilder.WriteBbt(blocks.ToList(), next, write));
-        AssertWrittenPageByPage(next => BTreeBuilder.BuildNbt(nodes, next), (next, write) => BTreeBuilder.WriteNbt(nodes.ToList(), next, write));
-        AssertWrittenPageByPage(next => BTreeBuilder.BuildNbt(new List<NbtLeafEntry>(), next), (next, write) => BTreeBuilder.WriteNbt(new List<NbtLeafEntry>(), next, write));
+        AssertWrittenPageByPage(next => BTreeOracle.Bbt(blocks, next), (next, write) => BTreeBuilder.WriteBbt(blocks.ToList(), next, write));
+        AssertWrittenPageByPage(next => BTreeOracle.Nbt(nodes, next), (next, write) => BTreeBuilder.WriteNbt(nodes.ToList(), next, write));
+        AssertWrittenPageByPage(next => BTreeOracle.Nbt(new List<NbtLeafEntry>(), next), (next, write) => BTreeBuilder.WriteNbt(new List<NbtLeafEntry>(), next, write));
+        AssertWrittenPageByPage(next => BTreeOracle.Bbt(new List<BbtLeafEntry>(), next), (next, write) => BTreeBuilder.WriteBbt(new List<BbtLeafEntry>(), next, write));
     }
 
-    private static void AssertWrittenPageByPage(Func<Func<Bid>, BTree> atOnce, Func<Func<Bid>, Action<BTreePageNode>, BTreePageNode> pageByPage)
+    private static void AssertWrittenPageByPage(Func<Func<Bid>, (BTreePageNode Root, List<BTreePageNode> AllPages)> atOnce, Func<Func<Bid>, Action<BTreePageNode>, BTreePageNode> pageByPage)
     {
         ulong nextId = 1;
         var tree = atOnce(() => new Bid(nextId++));

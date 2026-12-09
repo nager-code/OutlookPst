@@ -57,12 +57,6 @@ internal readonly struct Hid : IEquatable<Hid>
 /// </summary>
 internal static class Hnid
 {
-    /// <summary>Encodes an HID as an HNID value.</summary>
-    public static uint FromHid(Hid hid) => hid.Value;
-
-    /// <summary>Encodes a subnode NID as an HNID value.</summary>
-    public static uint FromNid(Nid nid) => nid.Value;
-
     /// <summary>True when the HNID refers to a heap item (HID) rather than a subnode (NID).</summary>
     public static bool IsHid(uint hnid) => (hnid & 0x1F) == 0;
 }

@@ -8,9 +8,9 @@ namespace OutlookPst.Foundation;
 /// which inverts at both ends. The seed MUST be zero in the PST context.
 /// </summary>
 /// <remarks>
-/// The specification also lists a slicing-by-8 variant (tables CrcTableOffset40..88) purely as a
-/// performance optimization; it yields identical results to the single-table loop implemented
-/// here. Slicing-by-8 is a deferred optimization for very large mailboxes.
+/// The specification lists a single-table loop and a slicing-by-8 variant (tables
+/// CrcTableOffset40..88) that yields identical results; this class uses slicing-by-8, with the
+/// single table for the tail of fewer than eight bytes.
 /// </remarks>
 internal static class Crc
 {
