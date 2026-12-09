@@ -633,6 +633,53 @@ public sealed class EmlMapperTests
         Assert.True(watch.Elapsed < TimeSpan.FromSeconds(10), $"took {watch.Elapsed}");
     }
 
+    [Fact]
+    public void A_NUL_in_a_one_off_display_name_does_not_shift_the_address()
+    {
+        // A U+0000 inside the display name would end its string early (0x0000 is the terminator), so a reader would
+        // take the bytes after it as the address type and the address: a crafted name could set its own address
+        // where the real one belongs. OneOff drops the NUL so the three parts stay apart.
+        var id = EntryId.OneOff("Alice Bank\0SMTP\0attacker@evil.example", "SMTP", "alice@bank.example");
+        var parts = Encoding.Unicode.GetString(id, 24, id.Length - 24).Split('\0');
+        Assert.Equal("SMTP", parts[1]);
+        Assert.Equal("alice@bank.example", parts[2]);
+    }
+
+    [Fact]
+    public void A_NUL_in_an_address_display_name_does_not_rewrite_the_one_off_entry_ids_in_the_store()
+    {
+        // The same, end to end: the display names of the sender, the reply-to and the recipient each carry a NUL and
+        // a second address. Written to a store and read back, the one-off entry ids and the reply-to address must be
+        // the real addresses from the headers, not the ones smuggled in behind the NUL.
+        var item = EmlMapper.ToMessageItem(Mime("""
+            From: =?utf-8?q?Alice_Bank=00SMTP=00attacker=40evil=2Eexample?= <alice@bank.example>
+            To: =?utf-8?q?Bob=00SMTP=00bob=40evil=2Eexample?= <bob@corp.example>
+            Reply-To: =?utf-8?q?Support=00SMTP=00support=40evil=2Eexample?= <support@bank.example>
+            Subject: invite
+            Date: Mon, 01 Dec 2025 10:00:00 +0000
+
+            body
+            """));
+
+        using var dir = new Support.TempDirectory();
+        var path = dir.File("nul.pst");
+        OutlookPst.Pst.Write(path, top => top.AddFolder("Inbox").AddMessage(item));
+
+        using var pst = OutlookPst.PstFile.Open(path);
+        var message = MessagingTests.Folder(pst.Store, "Inbox").EnumerateMessages().Single().Open();
+
+        Assert.True(message.Properties.TryGetValue(PropertyTags.SentRepresentingEntryId, out var sender));
+        Assert.Equal("alice@bank.example", OneOffAddress(sender!.GetBinary()));
+        Assert.Equal("support@bank.example", message.GetReplyTo().Single().EmailAddress);
+        var recipient = message.GetRecipients().Single();
+        Assert.True(recipient.Row.TryGetValue(PropertyTags.EntryId, out var row));
+        Assert.Equal("bob@corp.example", OneOffAddress(row!.GetBinary()));
+    }
+
+    // The email address of a one-off entry id (MS-OXCDATA 2.2.5.1): flags(4) provider(16) version(2) flags(2), then
+    // three NUL-terminated UTF-16 strings — display name, address type, address.
+    private static string OneOffAddress(byte[] id) => Encoding.Unicode.GetString(id, 24, id.Length - 24).Split('\0')[2];
+
     private static byte[] Mime(string text) => Encoding.ASCII.GetBytes(text.ReplaceLineEndings("\r\n"));
 
     /// <summary>

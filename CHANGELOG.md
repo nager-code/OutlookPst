@@ -59,3 +59,8 @@ The findings of the security review in `docs/security-review-2026-12.md`:
 - A change in place checks every place its allocation map offers against the blocks and pages the B-trees hold, and
   refuses one a live block or page still uses; a file whose map is marked valid but points at live space as free can
   no longer make a change write over data the file still uses.
+- A one-off address drops any NUL from its display name, address type and address, so a NUL in a name can no longer
+  shift the reply-to and address-book address away from the address that is shown.
+- A recurring series caps a changed occurrence's subject and location at 255 characters and keeps at most 65,535
+  changed occurrences, so none of the 16-bit lengths in the PidLidAppointmentRecur value can overflow and have a
+  reader take the rest of the value as a structure of its own.

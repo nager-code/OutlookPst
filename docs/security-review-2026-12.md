@@ -60,6 +60,8 @@ Jeder Befund unten ist **mit einem lauffähigen Proof of Concept auf `f770f2d` b
 | S2 | 🟢 behoben: `NamedPropertyMap.Read` dekodiert jeden Namen nur einmal je Offset im String-Stream und teilt die Zeichenkette unter allen Einträgen, die darauf zeigen. | `NamedPropertyMapTests.Entries_that_name_the_same_offset_share_one_decoded_string` (alter Code: jeder Eintrag hielt eine eigene Kopie) |
 | S3 | 🟢 behoben: `PstFolder.ReadFolders()` legt die Liste ohne Startkapazität an und lässt sie beim Lesen der Zeilen wachsen; die aus den behaupteten Blockgrößen abgeleitete `RowCount` dient nicht mehr als Reservierung. Es war die einzige Vorab-Reservierung aus einer dateibehaupteten Zahl – die übrigen `new List<>(x.Count)` zählen bereits eingelesene Sammlungen. | `DamagedFileTests.A_hierarchy_table_whose_rows_live_in_blocks_the_file_lacks_does_not_size_a_list_from_the_count` (misst die Allokation des eigenen Threads; alter Code: ~397 MB, bevor eine Zeile gelesen ist, dann `PstFormatException`) |
 | S4 | 🟢 behoben: `SpaceMap` prüft jede Stelle, die eine gültige Map zur Vergabe anbietet, gegen die Blöcke und Seiten der B-Bäume (`GuardLive`/`LiveExtents`, aus den B-Bäumen aufgebaut, ohne Map-Seiten zu lesen) und lehnt eine Stelle mit `PstFormatException` ab, die ein lebender Block oder eine Seite noch belegt. Die Prüfung läuft bei jeder Vergabe, nicht nur einmal, sodass eine Map, die über eine Stelle lügt, keine spätere Vergabe durchschlüpfen lässt. Eine neu aufgebaute Map stammt aus denselben B-Bäumen und bietet nie lebenden Platz an. | `UpdateTests.A_valid_map_that_offers_live_space_is_refused_so_a_change_never_writes_over_it` (präparierte, als gültig markierte Map; alter Code: `Complete()` meldet Erfolg und die Datei ist zerstört – neuer Code: jede Nachricht als Fehlschlag abgewiesen, Datei Byte für Byte unverändert) |
+| S5 | 🟢 behoben: `EntryId.OneOff` entfernt eingebettete U+0000 aus Anzeigename, Adresstyp und Adresse, sodass die Terminatoren die echten Grenzen markieren und ein NUL im Namen die Adresse nicht mehr verschiebt. | `EmlMapperTests.A_NUL_in_a_one_off_display_name_does_not_shift_the_address`, `EmlMapperTests.A_NUL_in_an_address_display_name_does_not_rewrite_the_one_off_entry_ids_in_the_store` (alter Code: Absender, Reply-To und Empfänger trugen die hinter dem NUL geschmuggelte Adresse) |
+| S6 | 🟢 behoben: `RecurrenceBuilder` kürzt Betreff und Ort einer Ausnahme auf 255 Zeichen (`Cap`) und begrenzt die Zahl der Ausnahmen auf 65.535 (`Take(MaxExceptions)`), sodass kein 16-Bit-Feld überläuft und Zähler und geschriebene Blöcke übereinstimmen. | `RecurrenceBuilderTests.An_exception_subject_longer_than_a_16_bit_length_is_capped_in_the_blob`, `RecurrenceBuilderTests.More_exceptions_than_a_16_bit_count_can_name_are_capped_to_what_is_written` (alter Code: die Länge lief auf 9 über und erfand eine zweite Ausnahme, bzw. `ExceptionCount` 0 bei 65.536 geschriebenen Blöcken) |
 
 ## Hoch
 
@@ -199,6 +201,9 @@ Jeder Befund unten ist **mit einem lauffähigen Proof of Concept auf `f770f2d` b
   Steuerzeichen aus Namen und Adressen entfernen.
 * **Probe:** `SecProbeConverters`: `A_NUL_in_a_display_name_rewrites_the_address_of_the_one_off_entry_id`,
   `A_NUL_in_a_CN_of_an_invitation_rewrites_the_entry_ids_too`.
+* 🟢 **Behoben:** `EntryId.OneOff` entfernt U+0000 aus allen drei Teilen, bevor es sie schreibt. Damit markieren die
+  0x0000-Terminatoren wieder die echten Grenzen, und ein NUL im Namen kann Adresstyp und Adresse nicht mehr
+  verschieben. Der Anzeigename verliert die NUL (die Teile stehen dann aneinander), die Adresse bleibt die echte.
 
 ### S6 16-Bit-Längen im Serienblob laufen über
 
@@ -219,6 +224,10 @@ Jeder Befund unten ist **mit einem lauffähigen Proof of Concept auf `f770f2d` b
   65.535 begrenzen, oder werfen, statt still abzuschneiden.
 * **Probe:** `SecProbeConverters`: `Recurrence_exception_subject_over_64k_chars_forges_the_rest_of_the_blob`,
   `Recurrence_with_65536_changed_occurrences_says_it_has_none`.
+* 🟢 **Behoben:** `RecurrenceBuilder` kürzt Betreff und Ort einer Ausnahme auf 255 Zeichen (`Cap`, für die schmale
+  und die breite Kopie gleich) und nimmt höchstens 65.535 Ausnahmen (`Take(MaxExceptions)`). So kann kein 16-Bit-Feld
+  überlaufen, und die Zahl der Ausnahmen stimmt mit der Zahl der geschriebenen Blöcke überein. Der Regressionstest
+  liest den Blob zurück und prüft, dass die Struktur genau dort endet, wo sie es sagt.
 
 ### S7 Der Text-Report gibt Steuerzeichen der Datei roh aus
 

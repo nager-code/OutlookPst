@@ -31,6 +31,12 @@ internal static class RecurrenceBuilder
     private const ushort OverrideSubject = 0x0001;
     private const ushort OverrideLocation = 0x0010;
 
+    // The count of exceptions and the length of an exception's subject and location are each written as a 16-bit
+    // field, so each is bounded here before it is written: a value past 65,535 would wrap and leave the rest of the
+    // blob to be read as a structure of the attacker's choosing. Outlook keeps these overrides short in any case.
+    private const int MaxExceptions = ushort.MaxValue;
+    private const int MaxExceptionText = 255;
+
     /// <summary>Builds the PidLidAppointmentRecur blob for a series whose times are laid out in UTC.</summary>
     public static byte[] Build(Recurrence r, DateTime startUtc, DateTime endUtc) =>
         Build(r, startUtc, endUtc, PstTimeZone.Utc);
@@ -126,7 +132,7 @@ internal static class RecurrenceBuilder
         }
 
         // A moved occurrence is listed both as deleted (on its original day) and as modified (on its new day).
-        var exceptions = r.Exceptions.OrderBy(e => e.OriginalStartUtc).ToList();
+        var exceptions = r.Exceptions.OrderBy(e => e.OriginalStartUtc).Take(MaxExceptions).ToList();
         var deletedDates = r.DeletedOccurrencesUtc.Select(d => zone.ToLocal(d).Date)
             .Concat(exceptions.Select(e => zone.ToLocal(e.OriginalStartUtc).Date))
             .Distinct().OrderBy(d => d).ToList();
@@ -246,9 +252,13 @@ internal static class RecurrenceBuilder
     private static ushort OverrideFlags(RecurrenceException e) =>
         (ushort)((e.Subject != null ? OverrideSubject : 0) | (e.Location != null ? OverrideLocation : 0));
 
+    // Keeps an exception's subject or location short enough that its 16-bit length field cannot wrap; the narrow and
+    // the wide copy cap the same string the same way, so the two stay in step.
+    private static string Cap(string text) => text.Length <= MaxExceptionText ? text : text.Substring(0, MaxExceptionText);
+
     private static void WriteNarrow(BinaryWriter w, string text)
     {
-        byte[] bytes = Encoding.ASCII.GetBytes(text); // anything outside ASCII becomes '?'; the Unicode copy is exact
+        byte[] bytes = Encoding.ASCII.GetBytes(Cap(text)); // anything outside ASCII becomes '?'; the Unicode copy is exact
         w.Write((ushort)(bytes.Length + 1));
         w.Write((ushort)bytes.Length);
         w.Write(bytes);
@@ -256,8 +266,9 @@ internal static class RecurrenceBuilder
 
     private static void WriteWide(BinaryWriter w, string text)
     {
-        w.Write((ushort)text.Length);
-        w.Write(Encoding.Unicode.GetBytes(text));
+        string capped = Cap(text);
+        w.Write((ushort)capped.Length);
+        w.Write(Encoding.Unicode.GetBytes(capped));
     }
 
     private static uint Minutes1601(DateTime local) =>

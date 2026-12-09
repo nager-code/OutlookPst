@@ -31,7 +31,12 @@ internal static class EntryId
         w.Write((ushort)0x9001);    // Unicode strings, no rich text, do not look the address up
         foreach (var text in new[] { displayName, addressType, emailAddress })
         {
-            w.Write(System.Text.Encoding.Unicode.GetBytes(text ?? string.Empty));
+            // A U+0000 inside a part would end its string early, since 0x0000 is the terminator, so the parts after
+            // it would be read as this one: a crafted display name could set its own address type and address, and
+            // the reply-to and address-book address would differ from the SMTP address that is shown. Drop any
+            // embedded NUL so each part stays itself and the terminators mark the real boundaries.
+            var clean = (text ?? string.Empty).Replace("\0", string.Empty);
+            w.Write(System.Text.Encoding.Unicode.GetBytes(clean));
             w.Write((ushort)0);
         }
         w.Flush();
