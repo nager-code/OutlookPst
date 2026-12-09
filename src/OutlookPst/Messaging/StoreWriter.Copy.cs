@@ -1090,13 +1090,13 @@ public sealed partial class StoreWriter
     // In a file changed in place, the rows of the messages added to a folder go to the end of its contents table,
     // and the table stays where it is: of a folder with very many messages only a few blocks are written. False
     // when the table has to be written as a whole: rows leave it, change or move into it, it lacks a column the
-    // new rows fill, or it is not laid out for rows to be added (see TableAppend).
+    // new rows fill, or it is not laid out for rows to be added (see TableChange).
     private bool TryAddRows(FolderState folder, NodeEntry node)
     {
         var copied = folder.Source!;
         if (_updater == null || copied.IsSearchFolder || copied.RemovedRows.Count > 0 || copied.HasChangedRows || copied.MovedIn.Count > 0)
             return false;
-        var table = TableAppend.Open(_copy!.Nodes, node);
+        var table = TableChange.Open(_copy!.Nodes, node);
         if (table == null) return false;
         foreach (var (id, type) in ContentsColumns)
             if (!table.HasColumn(Col(id, type))) return false;

@@ -127,6 +127,41 @@ internal static class TableConsistency
         return problems;
     }
 
+    /// <summary>
+    /// The rows of the table of a node by their IDs, each as the values it has; where a row lies in the table
+    /// does not show. The version of a row is left out unless <paramref name="withVersion"/> asks for it.
+    /// </summary>
+    public static SortedDictionary<uint, string> RowsById(PstFile pst, Nid nid, bool withVersion = true)
+    {
+        var rows = new SortedDictionary<uint, string>();
+        foreach (var row in pst.ReadTableContext(nid).Rows)
+        {
+            var values = row.Values
+                .Where(v => withVersion || v.Tag.Value != TableContextBuilder.TagLtpRowVer)
+                .OrderBy(v => v.Tag.Value)
+                .Select(v => $"{v.Tag.Value:X8}={Convert.ToHexString(v.GetRawBytes())}");
+            Assert.True(rows.TryAdd(row.RowId, string.Join(" ", values)), $"The table of {nid} has two rows {row.RowId:X}.");
+        }
+        return rows;
+    }
+
+    /// <summary>
+    /// The subnodes of the table of a node that hold a value, and those its rows name for one. The subnode with
+    /// the rows is not among them.
+    /// </summary>
+    public static (SortedSet<uint> Has, SortedSet<uint> Named) ValueSubnodes(PstFile pst, Nid nid)
+    {
+        var node = pst.GetNode(nid);
+        var heap = HeapOnNode.Read(node);
+        uint hnidRows = BinaryPrimitives.ReadUInt32LittleEndian(heap.GetItem(heap.UserRoot).Span.Slice(14));
+        var has = new SortedSet<uint>(node.SubnodeIds.Select(id => id.Value).Where(id => id != hnidRows));
+        var named = new SortedSet<uint>();
+        foreach (var row in TableContext.Read(node).Rows)
+            foreach (var value in row.Values)
+                if (value.IsInSubnode) named.Add(value.SubnodeNid.Value);
+        return (has, named);
+    }
+
     /// <summary>The blocks that hold the heap of the table of a node, and those that hold its rows when they lie in a subnode.</summary>
     public static (HashSet<ulong> Heap, HashSet<ulong> Rows) Blocks(PstFile pst, Nid nid)
     {

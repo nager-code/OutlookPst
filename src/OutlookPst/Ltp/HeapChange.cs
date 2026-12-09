@@ -79,6 +79,9 @@ internal sealed class HeapChange
     /// <summary>The bytes of the items added and grown so far.</summary>
     public long BytesAdded { get; private set; }
 
+    /// <summary>The number of pages read from the file so far; they are held until the change is written.</summary>
+    public int PagesRead { get; private set; }
+
     /// <summary>Gets an item. The array is the heap's own: it must not be changed.</summary>
     public byte[] Get(Hid hid)
     {
@@ -98,20 +101,38 @@ internal sealed class HeapChange
 
     /// <summary>
     /// Gives an item more bytes where it is, when its page has the room: the items after it move. The room kept
-    /// for other items of the page does not count; an item that grows may take it.
+    /// for other items of the page does not count, and an item that grows may take it, unless
+    /// <paramref name="leaveRoomKept"/> says to leave it.
     /// </summary>
-    public bool TryGrow(Hid hid, byte[] item)
+    public bool TryGrow(Hid hid, byte[] item, bool leaveRoomKept = false)
     {
         var (page, index) = Find(hid);
         int more = item.Length - page.Items[index].Length;
         if (more < 0) throw new ArgumentException("The item would shrink.", nameof(item));
-        if (item.Length > MaxItemSize || page.SizeWith(more, newPlace: false) > BlockSize) return false;
+        int others = 0;
+        if (leaveRoomKept)
+        {
+            foreach (var (other, room) in _roomKept)
+                if (other != hid.Value && new Hid(other).HidBlockIndex == hid.HidBlockIndex) others += room;
+        }
+        if (item.Length > MaxItemSize || page.SizeWith(more, newPlace: false) + others > BlockSize) return false;
         page.Items[index] = item;
         page.ItemBytes += more;
         BytesAdded += more;
         if (_roomKept.TryGetValue(hid.Value, out int kept)) _roomKept[hid.Value] = Math.Max(0, kept - more);
         Touch(hid.HidBlockIndex);
         return true;
+    }
+
+    /// <summary>Gives an item fewer bytes where it is, but at least one: the items after it move up.</summary>
+    public void Shrink(Hid hid, byte[] item)
+    {
+        var (page, index) = Find(hid);
+        int less = page.Items[index].Length - item.Length;
+        if (less < 0 || item.Length == 0) throw new ArgumentException("The item would grow or be given up.", nameof(item));
+        page.Items[index] = item;
+        page.ItemBytes -= less;
+        Touch(hid.HidBlockIndex);
     }
 
     /// <summary>
@@ -217,6 +238,7 @@ internal sealed class HeapChange
     {
         if (_pages[at] is { } known) return known;
         byte[] block = _data.Read(at);
+        PagesRead++;
         int headerSize = HeaderSize(at);
         if (block.Length < headerSize + 6)
             throw new PstFormatException("The file is damaged: a page of a heap is too short.");

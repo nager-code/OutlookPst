@@ -7,7 +7,7 @@ namespace OutlookPst.Ndb;
 
 /// <summary>
 /// Changes the data of a node or subnode of a file that is changed in place, block by block: blocks get new
-/// content, and blocks are added at the end. Only the blocks that change and the lists above them
+/// content, and blocks are added at the end or taken from it. Only the blocks that change and the lists above them
 /// (XBLOCK, XXBLOCK, MS-PST 2.2.2.8.3.2) are written anew; every other block stays where it is and is referred to
 /// once more. Nothing is written before <see cref="Write"/>.
 /// </summary>
@@ -30,6 +30,7 @@ internal sealed class DataTreeChange
     private readonly Dictionary<int, byte[]> _data = new Dictionary<int, byte[]>(); // the new content of a block
     private readonly Dictionary<int, int> _sizes = new Dictionary<int, int>();      // the size of a block of the file
     private int _count;
+    private bool _shorter;
 
     /// <summary>Reads the lists of the data that <paramref name="root"/> names; the data blocks are not read.</summary>
     public DataTreeChange(NdbReader reader, Bid root)
@@ -82,8 +83,8 @@ internal sealed class DataTreeChange
     /// <summary>The number of blocks, those added included.</summary>
     public int BlockCount => _count;
 
-    /// <summary>True when a block was given new content or one was added.</summary>
-    public bool Changed => _data.Count > 0;
+    /// <summary>True when a block was given new content, or one was added or taken away.</summary>
+    public bool Changed => _data.Count > 0 || _shorter;
 
     /// <summary>The size of a block as it is now.</summary>
     public int SizeOf(int index)
@@ -134,6 +135,22 @@ internal sealed class DataTreeChange
         group.Total += data.Length;
         group.Changed = true;
         _data[_count++] = data;
+    }
+
+    /// <summary>Takes the last block away; one block always stays.</summary>
+    public void RemoveLast()
+    {
+        if (_count <= 1) throw new InvalidOperationException("The data keeps a block.");
+        int index = _count - 1;
+        var group = _groups[_groups.Count - 1];
+        group.Total -= SizeOf(index);
+        group.Blocks.RemoveAt(group.Blocks.Count - 1);
+        group.Changed = true;
+        if (group.Blocks.Count == 0) _groups.RemoveAt(_groups.Count - 1);
+        _data.Remove(index);
+        _sizes.Remove(index);
+        _count--;
+        _shorter = true;
     }
 
     private static void Check(byte[] data)
@@ -214,43 +231,65 @@ internal static class SubnodeListChange
 
     /// <summary>
     /// Writes the list of subnodes <paramref name="list"/> names anew with other data for the subnode
-    /// <paramref name="nid"/>, and returns what names the list now. Only the SLBLOCK with the subnode and, when
-    /// there is one, the SIBLOCK above it are written; what the other entries name is referred to once more.
+    /// <paramref name="nid"/> and without the subnodes in <paramref name="removed"/>, and returns what names the
+    /// list now. Only the SLBLOCKs with those subnodes and, when there is one, the SIBLOCK above them are written;
+    /// what the other entries name is referred to once more. What a subnode that is left out names is not: it
+    /// goes with the list of the file.
     /// </summary>
-    public static Bid ReplaceData(NdbReader reader, NdbUpdater updater, Bid list, Nid nid, Bid data)
+    public static Bid ReplaceData(NdbReader reader, NdbUpdater updater, Bid list, Nid nid, Bid data, IReadOnlyCollection<uint>? removed = null)
     {
+        var gone = new HashSet<uint>(removed ?? Array.Empty<uint>());
+        gone.Remove(nid.Value);
         var top = reader.FindBlock(list);
         byte[] block = ReadList(reader, top);
         if (block[1] == 0)
-            return WriteLeaf(updater, block, top, nid, data);
+        {
+            var (leafBid, _, found) = WriteLeaf(updater, block, top, nid, data, gone);
+            if (!found)
+                throw new PstFormatException($"The file is damaged: the list of subnodes {top.Bid} has no subnode {nid}", top.Offset);
+            return leafBid;
+        }
 
         // An SIBLOCK: its entries give the first subnode of each SLBLOCK, in their order.
         int count = Count(block, IndexEntrySize, top);
-        int found = -1;
         var entries = new List<SiEntry>(count);
         for (int i = 0; i < count; i++)
         {
             var e = block.AsSpan(HeaderSize + i * IndexEntrySize);
-            var entry = new SiEntry(new Nid((uint)BinaryPrimitives.ReadUInt64LittleEndian(e)), new Bid(BinaryPrimitives.ReadUInt64LittleEndian(e.Slice(8))));
-            if (entry.Nid.Value <= nid.Value) found = i;
-            entries.Add(entry);
+            entries.Add(new SiEntry(new Nid((uint)BinaryPrimitives.ReadUInt64LittleEndian(e)), new Bid(BinaryPrimitives.ReadUInt64LittleEndian(e.Slice(8)))));
         }
-        if (found < 0)
-            throw new PstFormatException($"The file is damaged: the list of subnodes {top.Bid} has no subnode {nid}", top.Offset);
-        var leaf = reader.FindBlock(entries[found].Bid);
-        byte[] leafBlock = ReadList(reader, leaf);
-        if (leafBlock[1] != 0)
-            throw new PstFormatException($"The file is damaged: the list of subnodes {top.Bid} has more than two levels", top.Offset);
-        Bid written = WriteLeaf(updater, leafBlock, leaf, nid, data);
+        var sorted = new List<uint>(gone) { nid.Value };
+        sorted.Sort();
+        var kept = new List<SiEntry>(count);
+        bool replaced = false;
         for (int i = 0; i < count; i++)
         {
-            if (i == found) entries[i] = new SiEntry(entries[i].Nid, written);
-            else updater.AddReference(entries[i].Bid);
+            // The subnodes of an SLBLOCK: from its first one to the first one of the next; the first SLBLOCK
+            // would also hold any below its first.
+            uint from = i == 0 ? 0 : entries[i].Nid.Value;
+            int next = sorted.BinarySearch(from);
+            if (next < 0) next = ~next;
+            if (next == sorted.Count || (i + 1 < count && sorted[next] >= entries[i + 1].Nid.Value))
+            {
+                updater.AddReference(entries[i].Bid);
+                kept.Add(entries[i]);
+                continue;
+            }
+            var leaf = reader.FindBlock(entries[i].Bid);
+            byte[] leafBlock = ReadList(reader, leaf);
+            if (leafBlock[1] != 0)
+                throw new PstFormatException($"The file is damaged: the list of subnodes {top.Bid} has more than two levels", top.Offset);
+            var (written, first, found) = WriteLeaf(updater, leafBlock, leaf, nid, data, gone);
+            replaced |= found;
+            if (written.Value != 0) kept.Add(new SiEntry(first, written));
         }
-        return updater.AddBlock(SubnodeBlockBuilder.BuildSiBlock(entries), isInternal: true);
+        if (!replaced)
+            throw new PstFormatException($"The file is damaged: the list of subnodes {top.Bid} has no subnode {nid}", top.Offset);
+        return updater.AddBlock(SubnodeBlockBuilder.BuildSiBlock(kept), isInternal: true);
     }
 
-    private static Bid WriteLeaf(NdbUpdater updater, byte[] block, BlockEntry from, Nid nid, Bid data)
+    // Writes an SLBLOCK anew; no block when none of its subnodes is left.
+    private static (Bid Written, Nid First, bool Found) WriteLeaf(NdbUpdater updater, byte[] block, BlockEntry from, Nid nid, Bid data, HashSet<uint> gone)
     {
         int count = Count(block, LeafEntrySize, from);
         bool found = false;
@@ -260,6 +299,7 @@ internal static class SubnodeListChange
             var e = block.AsSpan(HeaderSize + i * LeafEntrySize);
             var entry = new SlEntry(new Nid((uint)BinaryPrimitives.ReadUInt64LittleEndian(e)),
                 new Bid(BinaryPrimitives.ReadUInt64LittleEndian(e.Slice(8))), new Bid(BinaryPrimitives.ReadUInt64LittleEndian(e.Slice(16))));
+            if (gone.Contains(entry.Nid.Value)) continue;
             if (entry.Nid == nid && !found)
             {
                 found = true;
@@ -274,9 +314,8 @@ internal static class SubnodeListChange
             updater.AddReference(entry.BidSub);
             entries.Add(entry);
         }
-        if (!found)
-            throw new PstFormatException($"The file is damaged: the list of subnodes {from.Bid} has no subnode {nid}", from.Offset);
-        return updater.AddBlock(SubnodeBlockBuilder.BuildSlBlock(entries), isInternal: true);
+        if (entries.Count == 0) return (default, default, false);
+        return (updater.AddBlock(SubnodeBlockBuilder.BuildSlBlock(entries), isInternal: true), entries[0].Nid, found);
     }
 
     private static byte[] ReadList(NdbReader reader, BlockEntry entry)
