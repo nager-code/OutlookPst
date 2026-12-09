@@ -164,11 +164,40 @@ public sealed class NdbReader
         if (!top.Bid.IsInternal)
             return new NodeData(this, new[] { top }, top.Size);
 
+        var lists = ReadDataLists(top);
+        long total = 0;
+        int count = 0;
+        foreach (var list in lists)
+        {
+            total += list.Total;
+            count += list.Blocks.Length;
+        }
+        var leaves = new BlockEntry[count];
+        count = 0;
+        foreach (var list in lists)
+        {
+            list.Blocks.CopyTo(leaves, count);
+            count += list.Blocks.Length;
+        }
+        return new NodeData(this, leaves, total);
+    }
+
+    /// <summary>An XBLOCK: the data blocks it names, by their IDs as it names them and as the block B-tree has them, and the bytes it says they hold.</summary>
+    internal sealed record DataList(BlockEntry List, long Total, ulong[] Ids, BlockEntry[] Blocks);
+
+    /// <summary>
+    /// Reads the XBLOCKs under an XBLOCK or XXBLOCK (MS-PST 2.2.2.8.3.2), for <see cref="ReadData"/> and for the change
+    /// of data in place (<see cref="DataTreeChange"/>), and finds the data blocks they name in the block B-tree. It
+    /// checks that an XXBLOCK names XBLOCKs only and an XBLOCK data blocks only, that each list holds the bytes it
+    /// says and the XXBLOCK the bytes of its lists, and that no block has two places in the data.
+    /// </summary>
+    internal List<DataList> ReadDataLists(BlockEntry top)
+    {
         var (level, total, ids) = ReadDataList(top);
-        var leaves = new List<BlockEntry>(level == 1 ? ids.Length : ids.Length * 64);
+        var lists = new List<DataList>(level == 1 ? 1 : ids.Length);
         if (level == 1)
         {
-            AddDataBlocks(ids, leaves, top);
+            lists.Add(new DataList(top, total, ids, FindDataBlocks(ids, top)));
         }
         else
         {
@@ -184,7 +213,7 @@ public sealed class NdbReader
                 named += childTotal;
                 if (named > total)
                     throw new PstFormatException($"The file is damaged: the lists under {top.Bid} name more data than it", top.Offset);
-                AddDataBlocks(childIds, leaves, child);
+                lists.Add(new DataList(child, childTotal, childIds, FindDataBlocks(childIds, child)));
             }
             if (named != total)
                 throw new PstFormatException($"The file is damaged: the lists under {top.Bid} name less data than it", top.Offset);
@@ -192,17 +221,20 @@ public sealed class NdbReader
 
         // A block has one place in the data of a node. A list that names one block again and again would make
         // 4 GB of data out of a file of a few kilobytes; no file Outlook wrote does it.
-        long sum = 0;
-        var seen = new HashSet<ulong>(leaves.Count);
-        foreach (var leaf in leaves)
+        var seen = new HashSet<ulong>();
+        foreach (var list in lists)
         {
-            if (!seen.Add(leaf.Bid.Value & ~Bid.ReservedMask))
-                throw new PstFormatException($"The file is damaged: the data under {top.Bid} names block {leaf.Bid} more than once", top.Offset);
-            sum += leaf.Size;
+            long sum = 0;
+            foreach (var leaf in list.Blocks)
+            {
+                if (!seen.Add(leaf.Bid.Value & ~Bid.ReservedMask))
+                    throw new PstFormatException($"The file is damaged: the data under {top.Bid} names block {leaf.Bid} more than once", top.Offset);
+                sum += leaf.Size;
+            }
+            if (sum != list.Total)
+                throw new PstFormatException($"The file is damaged: the data blocks under {list.List.Bid} hold {sum} bytes, not {list.Total}", list.List.Offset);
         }
-        if (sum != total)
-            throw new PstFormatException($"The file is damaged: the data blocks under {top.Bid} hold {sum} bytes, not {total}", top.Offset);
-        return new NodeData(this, leaves.ToArray(), total);
+        return lists;
     }
 
     /// <summary>
@@ -583,15 +615,16 @@ public sealed class NdbReader
         return (level, total, ids);
     }
 
-    private void AddDataBlocks(ulong[] ids, List<BlockEntry> into, BlockEntry list)
+    private BlockEntry[] FindDataBlocks(ulong[] ids, BlockEntry list)
     {
-        foreach (ulong id in ids)
+        var blocks = new BlockEntry[ids.Length];
+        for (int i = 0; i < ids.Length; i++)
         {
-            var leaf = FindBlock(new Bid(id));
-            if (leaf.Bid.IsInternal)
+            blocks[i] = FindBlock(new Bid(ids[i]));
+            if (blocks[i].Bid.IsInternal)
                 throw new PstFormatException($"The file is damaged: the list of data blocks {list.Bid} names another list", list.Offset);
-            into.Add(leaf);
         }
+        return blocks;
     }
 
     // SLBLOCK and SIBLOCK (MS-PST 2.2.2.8.3.3): btype 2, cLevel, cEnt, padding (Unicode), entries.
