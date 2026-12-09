@@ -90,7 +90,7 @@ public static class EmlMapper
             if (entity is MessagePart attached)
                 msg.Attachments.Add(ToAttachment(attached, depth));
             else if (entity is MimeKit.Tnef.TnefPart tnef)
-                AddTnef(msg, tnef);
+                AddTnef(msg, tnef, depth);
             else
                 msg.Attachments.Add(mapFile((MimePart)entity, inline, i));
         }
@@ -121,16 +121,17 @@ public static class EmlMapper
         return false;
     }
 
-    // TNEF is Outlook's own wrapping of a rich message; what matters in it are the files it carries
-    // and, when the mail has no body of its own, the body.
-    private static void AddTnef(MessageItem msg, MimeKit.Tnef.TnefPart tnef)
+    // TNEF is Outlook's own wrapping of a rich message; what matters in it are the files, pictures and
+    // messages it carries and, when the mail has no body of its own, the body.
+    private static void AddTnef(MessageItem msg, MimeKit.Tnef.TnefPart tnef, int depth)
     {
         MimeKit.Tnef.TnefConversionResult converted;
         try
         {
             // MimeKit 5: the TNEF message is loaded first and then converted (was TnefPart.ConvertToMessage).
+            // A message attached inside comes out as a message, not as the TNEF stream it is stored as.
             using var tnefMessage = tnef.LoadTnefMessage(null, System.Threading.CancellationToken.None);
-            converted = tnefMessage.ConvertToMime(null, System.Threading.CancellationToken.None);
+            converted = tnefMessage.ConvertToMime(new MimeKit.Tnef.TnefConversionOptions { ConvertEmbeddedMessages = true }, System.Threading.CancellationToken.None);
         }
         catch (Exception)
         {
@@ -142,20 +143,30 @@ public static class EmlMapper
         using (converted)
         {
             var unwrapped = converted.Message;
+            // The parts are taken as those of any other mail: files, the pictures the body shows (inline when the
+            // body refers to them) and attached messages. A TNEF part inside is kept as the file it is.
+            var entities = unwrapped.Body == null ? new List<(MimeEntity Entity, bool Inline)>() : AttachmentEntities(unwrapped);
             // Nothing came out of it: keep the part as the file it arrived as, so nothing is lost.
-            if (unwrapped.Body == null || (unwrapped.TextBody == null && unwrapped.HtmlBody == null && !unwrapped.Attachments.Any()))
+            if (unwrapped.TextBody == null && unwrapped.HtmlBody == null && entities.Count == 0)
             {
                 msg.Attachments.Add(ToAttachment(tnef, false, Decode(tnef)));
                 return;
             }
 
-            if (msg.Body.Length == 0 && string.IsNullOrEmpty(msg.BodyHtml))
+            // The pictures belong to the body they came with: they are shown inline only where that body is the one kept.
+            bool bodyKept = msg.Body.Length == 0 && string.IsNullOrEmpty(msg.BodyHtml);
+            if (bodyKept)
             {
                 msg.Body = unwrapped.TextBody ?? string.Empty;
                 msg.BodyHtml = unwrapped.HtmlBody;
             }
-            foreach (var part in unwrapped.Attachments.OfType<MimePart>())
-                msg.Attachments.Add(ToAttachment(part, false, Decode(part)));
+            foreach (var (entity, inline) in entities)
+            {
+                if (entity is MessagePart attached)
+                    msg.Attachments.Add(ToAttachment(attached, depth));
+                else if (entity is MimePart part)
+                    msg.Attachments.Add(ToAttachment(part, inline && bodyKept, Decode(part)));
+            }
         }
     }
 
@@ -394,11 +405,23 @@ public static class EmlMapper
     {
         var result = new List<(MimeEntity, bool)>();
         var seen = new HashSet<MimeEntity>();
+        HashSet<string>? shown = null;
+        // A part is a picture of the body when the HTML body refers to it by its Content-ID (cid:, RFC 2392), whatever its
+        // disposition says: a part with a Content-ID that nothing refers to is a file, which only the list of attachments
+        // would show.
+        bool Shown(MimeEntity entity)
+        {
+            string? id = entity.ContentId;
+            if (string.IsNullOrWhiteSpace(id)) return false;
+            shown ??= ReferencedContentIds(mime.HtmlBody);
+            return shown.Contains(id!.Trim().Trim('<', '>'));
+        }
+
         foreach (var entity in mime.Attachments)
         {
             if (!(entity is MimePart) && !(entity is MessagePart)) continue;
             seen.Add(entity);
-            result.Add((entity, entity.ContentDisposition?.Disposition == ContentDisposition.Inline));
+            result.Add((entity, entity is MimePart && Shown(entity)));
         }
 
         // What is left are the parts without an attachment disposition. Of those only the text that is the body
@@ -446,10 +469,30 @@ public static class EmlMapper
             // A file: a scan sent without a disposition, a photo a phone marked as inline, the encrypted part of
             // a PGP mail. One the HTML body refers to by its Content-ID is a picture of the body; any other is
             // listed, since nothing else would show it.
-            result.Add((entity, !string.IsNullOrEmpty(part.ContentId)));
+            result.Add((entity, Shown(part)));
         }
         return result;
     }
+
+    // The Content-IDs an HTML body refers to with cid: URLs, as they are written in a Content-ID header: without the
+    // angle brackets and without the URL encoding a cid: URL is written in (RFC 2392).
+    private static HashSet<string> ReferencedContentIds(string? html)
+    {
+        var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (string.IsNullOrEmpty(html)) return ids;
+        foreach (System.Text.RegularExpressions.Match match in CidReference.Matches(html!))
+        {
+            string id = System.Net.WebUtility.HtmlDecode(match.Groups[1].Value);
+            id = Uri.UnescapeDataString(id).Trim().Trim('<', '>');
+            if (id.Length > 0) ids.Add(id);
+        }
+        return ids;
+    }
+
+    private static readonly System.Text.RegularExpressions.Regex CidReference = new(
+        @"\bcid:([^\s""'<>)]+)",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant,
+        TimeSpan.FromSeconds(5));
 
     // The text parts that are one of several forms of the same text.
     private static HashSet<MimeEntity> TextInAlternatives(MimeMessage mime)
