@@ -97,29 +97,15 @@ internal sealed class TableChange
         if (_heap.ClientSignature != TableContext.ClientSignature)
             throw new NotSupportedException();
 
-        // TCINFO (MS-PST 2.3.4.1): bType, cCols, rgib[4], hidRowIndex, hnidRows, hidIndex, rgTCOLDESC.
-        byte[] info = _heap.Get(_heap.UserRoot);
-        if (info.Length < 22 || info[0] != TableContext.ClientSignature || info.Length < 22 + info[1] * 8)
-            throw new PstFormatException("The file is damaged: a table context has no TCINFO.");
-        int columnCount = info[1];
-        _cebOffset = BinaryPrimitives.ReadUInt16LittleEndian(info.AsSpan(6));
-        _rowSize = BinaryPrimitives.ReadUInt16LittleEndian(info.AsSpan(8));
-        int cebSize = (columnCount + 7) / 8;
-        if (_rowSize < 8 || _cebOffset + cebSize > _rowSize)
-            throw new PstFormatException("The file is damaged: the row layout of a table does not add up.");
-        for (int i = 0; i < columnCount; i++)
+        var info = TableInfo.Read(_heap.Get(_heap.UserRoot), wide: false, node);
+        _cebOffset = info.CebOffset;
+        _rowSize = info.RowSize;
+        foreach (var c in info.Columns)
         {
-            var c = info.AsSpan(22 + i * 8);
-            uint tag = BinaryPrimitives.ReadUInt32LittleEndian(c);
-            int offset = BinaryPrimitives.ReadUInt16LittleEndian(c.Slice(4));
-            int size = c[6];
-            int bit = c[7];
-            if (size is not (1 or 2 or 4 or 8) || offset + size > _cebOffset || bit >= cebSize * 8)
-                throw new PstFormatException("The file is damaged: a column of a table lies outside its rows.");
-            int fixedSize = PropertyTypes.FixedSize((PropertyType)(tag & 0xFFFF));
+            int fixedSize = PropertyTypes.FixedSize(c.Tag.Type);
             bool inRow = fixedSize is >= 1 and <= 8;
-            var column = new Column(offset, size, bit, inRow, size == (inRow ? fixedSize : 4));
-            if (!_columns.TryAdd(tag, column)) continue;
+            var column = new Column(c.Offset, c.Size, c.Bit, inRow, c.Size == (inRow ? fixedSize : 4));
+            if (!_columns.TryAdd(c.Tag.Value, column)) continue;
             // A row that is taken out gives up the values it names, which only a reference of four bytes can be read as.
             if (!inRow)
             {
@@ -133,7 +119,7 @@ internal sealed class TableChange
             throw new NotSupportedException();
 
         // The rows: in a subnode, as many to a block as fit one, the last block as long as its rows.
-        uint hnidRows = BinaryPrimitives.ReadUInt32LittleEndian(info.AsSpan(14));
+        uint hnidRows = info.HnidRows;
         if (hnidRows == 0 || Hnid.IsHid(hnidRows))
             throw new NotSupportedException();
         _rowsNid = new Nid(hnidRows);
@@ -155,7 +141,7 @@ internal sealed class TableChange
 
         // The index of the rows (BTHHEADER, MS-PST 2.3.2.1): bType, cbKey, cbEnt, bIdxLevels, hidRoot. Room is
         // kept for the last item of each level, where the rows with rising IDs go.
-        _indexHeader = new Hid(BinaryPrimitives.ReadUInt32LittleEndian(info.AsSpan(10)));
+        _indexHeader = info.RowIndex;
         byte[] header = _heap.Get(_indexHeader);
         if (header.Length != 8 || header[0] != BTreeOnHeap.HeaderType)
             throw new PstFormatException("The file is damaged: a table has no index of its rows.");

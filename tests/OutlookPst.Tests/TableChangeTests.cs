@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Text;
 using OutlookPst.Foundation;
 using OutlookPst.Ltp;
@@ -73,6 +74,19 @@ public sealed class TableChangeTests : IDisposable
             rows.AddRange(more);
             AssertTable(path, rows, blocksBefore);
         }
+    }
+
+    [Fact]
+    public void A_table_whose_header_does_not_add_up_is_not_changed_in_place()
+    {
+        // TCINFO has the 4-byte cells end after the 2-byte ones. The reader refuses such a table, and the change in
+        // place, which reads the header with it, gives it up too: the table would be written as a whole, which
+        // reads it and says what is wrong.
+        var path = FileWith(Rows(0, 200), damage: (block, info) =>
+            BinaryPrimitives.WriteUInt16LittleEndian(block.AsSpan(info + 2), (ushort)(BinaryPrimitives.ReadUInt16LittleEndian(block.AsSpan(info + 4)) + 1)));
+        using (var pst = PstFile.Open(path))
+            Assert.Contains("row layout", Assert.Throws<PstFormatException>(() => pst.ReadTableContext(TableNid)).Message);
+        Assert.False(Append(path, Rows(200, 1)));
     }
 
     [Fact]
@@ -850,7 +864,8 @@ public sealed class TableChangeTests : IDisposable
         .AddColumn(PropertyTags.MessageDeliveryTime, PropertyType.Time);
 
     // A file with a table of the rows, written as a whole, as a node of its own.
-    private string FileWith(List<Row> rows, string name = "table.pst")
+    // A file with the table; damage gets the block of the heap with TCINFO and where TCINFO starts in it.
+    private string FileWith(List<Row> rows, string name = "table.pst", Action<byte[], int>? damage = null)
     {
         var path = _dir.File(name);
         SampleStores.WriteMixed(path);
@@ -859,6 +874,16 @@ public sealed class TableChangeTests : IDisposable
         var builder = Columns();
         foreach (var row in rows) builder.AddRow(row.Id, row.Cells);
         var content = builder.Build();
+        if (damage != null)
+        {
+            // TCINFO is the item the heap starts from (hidUserRoot at 4 of the first block), found through the page
+            // map (at ibHnpm) of the block the HID names.
+            uint root = BinaryPrimitives.ReadUInt32LittleEndian(content.MainBlocks[0].AsSpan(4));
+            var block = content.MainBlocks[(int)(root >> 16)];
+            int map = BinaryPrimitives.ReadUInt16LittleEndian(block);
+            int index = (int)((root >> 5) & 0x7FF);
+            damage(block, BinaryPrimitives.ReadUInt16LittleEndian(block.AsSpan(map + 4 + 2 * (index - 1))));
+        }
         Bid data = DataTreeBuilder.BuildFromBlocks(updater, content.MainBlocks);
         var subnodes = content.Subnodes.Select(s => new SlEntry(s.Nid, DataTreeBuilder.Build(updater, s.Data!), default)).ToList();
         if (content.RowMatrix is { } matrix)
