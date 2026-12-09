@@ -599,6 +599,72 @@ public sealed class ExportSessionTests : IDisposable
     }
 
     [Fact]
+    public void A_queue_without_room_is_refused_before_a_file_is_opened()
+    {
+        var path = _dir.File("no-room.pst");
+        Assert.Throws<ArgumentOutOfRangeException>("queueCapacity", () => Pst.Create(path, queueCapacity: 0));
+        Assert.False(File.Exists(path));
+
+        // A copy is refused before it is made.
+        var source = _dir.File("mixed.pst");
+        SampleStores.WriteMixed(source);
+        var copy = _dir.File("copy.pst");
+        using (var pst = PstFile.Open(source))
+            Assert.Throws<ArgumentOutOfRangeException>("queueCapacity", () => PstExportSession.CreateCopy(pst, copy, queueCapacity: 0));
+        Assert.False(File.Exists(copy));
+
+        // A file changed in place is let go of again.
+        Assert.Throws<ArgumentOutOfRangeException>("queueCapacity", () => PstExportSession.Update(source, queueCapacity: 0));
+        using (var session = PstExportSession.Update(source))
+            session.Complete();
+    }
+
+    [Fact]
+    public void A_progress_handler_that_throws_stops_nothing()
+    {
+        var path = _dir.File("progress.pst");
+        var progress = new ThrowingProgress();
+        PstExportResult result;
+        using (var session = Pst.Create(path, progress: progress, progressInterval: 1))
+        {
+            for (int i = 0; i < 3; i++) session.AddMessage("Inbox", StoreWriterTests.Mail($"Mail {i}", read: true));
+            result = session.Complete(); // its last report throws too
+        }
+
+        Assert.Empty(result.Failures);
+        Assert.Equal(4, progress.Calls);
+        Assert.Equal(["Mail 0", "Mail 1", "Mail 2"], XstSnapshot.Read(path).SubjectsIn("Inbox").Order());
+    }
+
+    private sealed class ThrowingProgress : IProgress<ExportProgress>
+    {
+        public int Calls;
+
+        public void Report(ExportProgress value)
+        {
+            Interlocked.Increment(ref Calls);
+            throw new InvalidOperationException("The progress bar is gone.");
+        }
+    }
+
+    [Fact]
+    public async Task An_item_that_is_null_is_refused_as_an_argument()
+    {
+        using var session = Pst.Create(_dir.File("null.pst"));
+        Assert.Throws<ArgumentNullException>("contact", () => session.AddContact("Contacts", null!));
+        Assert.Throws<ArgumentNullException>("appointment", () => session.AddAppointment("Calendar", null!));
+        Assert.Throws<ArgumentNullException>("task", () => session.AddTask("Tasks", null!));
+        Assert.Throws<ArgumentNullException>("note", () => session.AddNote("Notes", null!));
+        Assert.Throws<ArgumentNullException>("list", () => session.AddDistributionList("Contacts", null!));
+        Assert.Throws<ArgumentNullException>("contact", () => { _ = session.AddContactAsync("Contacts", null!, TestContext.Current.CancellationToken); });
+        Assert.Throws<ArgumentNullException>("list", () => { _ = session.AddDistributionListAsync("Contacts", null!, TestContext.Current.CancellationToken); });
+        Assert.Throws<ArgumentNullException>("appointment", () => { _ = session.AddAppointmentAsync("Calendar", null!, TestContext.Current.CancellationToken); });
+        Assert.Throws<ArgumentNullException>("task", () => { _ = session.AddTaskAsync("Tasks", null!, TestContext.Current.CancellationToken); });
+        Assert.Throws<ArgumentNullException>("note", () => { _ = session.AddNoteAsync("Notes", null!, TestContext.Current.CancellationToken); });
+        Assert.Empty((await session.CompleteAsync(TestContext.Current.CancellationToken)).Failures);
+    }
+
+    [Fact]
     public void Nothing_can_be_added_after_completing()
     {
         using var session = Pst.Create(_dir.File("completed.pst"));

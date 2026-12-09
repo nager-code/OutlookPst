@@ -81,7 +81,8 @@ public sealed class PstExportResult
 /// <see cref="EnsureFolder"/> and <see cref="SetSpecialFolder"/>, throw an <see cref="InvalidOperationException"/>
 /// once the export has stopped (the <c>*Async</c> ones fail their task with it), with what stopped it as its
 /// <see cref="Exception.InnerException"/>; they throw one as well after <see cref="Complete"/>. A wrong argument
-/// throws at once, in the calling thread, also from the <c>*Async</c> methods.</para>
+/// throws at once, in the calling thread, also from the <c>*Async</c> methods. A progress handler that throws stops
+/// nothing: progress is only told, and the handler's exception is ignored.</para>
 ///
 /// <para><b>Splitting.</b> Use <see cref="CreateSplit"/> with a byte threshold to roll over to a new
 /// PST file once the current one reaches that size; each part is a standalone PST that recreates the
@@ -224,6 +225,9 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
         bool compress = false, Action<StoreWriter, PstOutputStream?>? begin = null, InPlaceFile? inPlace = null,
         int regionLimit = PstConstants.MaxAMapRegions)
     {
+        // Checked before a file is opened, which a failure would leave behind.
+        if (queueCapacity < 1)
+            throw new ArgumentOutOfRangeException(nameof(queueCapacity), queueCapacity, "The queue needs room for one item at least.");
         _openOutput = openOutput;
         _partName = partName;
         _ownsOutputs = ownsOutputs;
@@ -614,19 +618,19 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
 
     /// <summary>Queues a contact. Thread-safe.</summary>
     public void AddContact(string folderPath, ContactItem contact) =>
-        AddMessage(folderPath, contact.ToMessageItem(), "IPF.Contact");
+        AddMessage(folderPath, NotNull(contact).ToMessageItem(), "IPF.Contact");
 
     /// <summary>Queues a calendar appointment. Thread-safe.</summary>
     public void AddAppointment(string folderPath, AppointmentItem appointment) =>
-        AddMessage(folderPath, appointment.ToMessageItem(), "IPF.Appointment");
+        AddMessage(folderPath, NotNull(appointment).ToMessageItem(), "IPF.Appointment");
 
     /// <summary>Queues a task. Thread-safe.</summary>
     public void AddTask(string folderPath, TaskItem task) =>
-        AddMessage(folderPath, task.ToMessageItem(), "IPF.Task");
+        AddMessage(folderPath, NotNull(task).ToMessageItem(), "IPF.Task");
 
     /// <summary>Queues a sticky note. Thread-safe.</summary>
     public void AddNote(string folderPath, NoteItem note) =>
-        AddMessage(folderPath, note.ToMessageItem(), "IPF.StickyNote");
+        AddMessage(folderPath, NotNull(note).ToMessageItem(), "IPF.StickyNote");
 
     /// <summary>
     /// Pre-creates a folder and sets its container class. A folder that exists keeps its class when it has one, holds
@@ -657,27 +661,27 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
 
     /// <summary>Awaitably queues a contact. Thread-safe.</summary>
     public Task AddContactAsync(string folderPath, ContactItem contact, CancellationToken cancellationToken = default) =>
-        AddMessageAsync(folderPath, contact.ToMessageItem(), "IPF.Contact", cancellationToken);
+        AddMessageAsync(folderPath, NotNull(contact).ToMessageItem(), "IPF.Contact", cancellationToken);
 
     /// <summary>Queues a distribution list into a contacts folder. Thread-safe.</summary>
     public void AddDistributionList(string folderPath, DistributionListItem list) =>
-        AddMessage(folderPath, list.ToMessageItem(), "IPF.Contact");
+        AddMessage(folderPath, NotNull(list).ToMessageItem(), "IPF.Contact");
 
     /// <summary>Awaitably queues a distribution list into a contacts folder. Thread-safe.</summary>
     public Task AddDistributionListAsync(string folderPath, DistributionListItem list, CancellationToken cancellationToken) =>
-        AddMessageAsync(folderPath, list.ToMessageItem(), "IPF.Contact", cancellationToken);
+        AddMessageAsync(folderPath, NotNull(list).ToMessageItem(), "IPF.Contact", cancellationToken);
 
     /// <summary>Awaitably queues a calendar appointment. Thread-safe.</summary>
     public Task AddAppointmentAsync(string folderPath, AppointmentItem appointment, CancellationToken cancellationToken = default) =>
-        AddMessageAsync(folderPath, appointment.ToMessageItem(), "IPF.Appointment", cancellationToken);
+        AddMessageAsync(folderPath, NotNull(appointment).ToMessageItem(), "IPF.Appointment", cancellationToken);
 
     /// <summary>Awaitably queues a task. Thread-safe.</summary>
     public Task AddTaskAsync(string folderPath, TaskItem task, CancellationToken cancellationToken = default) =>
-        AddMessageAsync(folderPath, task.ToMessageItem(), "IPF.Task", cancellationToken);
+        AddMessageAsync(folderPath, NotNull(task).ToMessageItem(), "IPF.Task", cancellationToken);
 
     /// <summary>Awaitably queues a sticky note. Thread-safe.</summary>
     public Task AddNoteAsync(string folderPath, NoteItem note, CancellationToken cancellationToken = default) =>
-        AddMessageAsync(folderPath, note.ToMessageItem(), "IPF.StickyNote", cancellationToken);
+        AddMessageAsync(folderPath, NotNull(note).ToMessageItem(), "IPF.StickyNote", cancellationToken);
 
     /// <summary>Awaitably pre-creates a folder and sets its container class. Thread-safe.</summary>
     public Task EnsureFolderAsync(string folderPath, string? containerClass = null, CancellationToken cancellationToken = default) =>
@@ -709,6 +713,10 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
         await EnqueueAsync(new WorkItem { Checkpoint = barrier }, cancellationToken).ConfigureAwait(false);
         return await barrier.Task.ConfigureAwait(false);
     }
+
+    private static T NotNull<T>(T item, [System.Runtime.CompilerServices.CallerArgumentExpression(nameof(item))] string? name = null)
+        where T : class =>
+        item ?? throw new ArgumentNullException(name);
 
     private TaskCompletionSource<PstPart?> NewCheckpointBarrier()
     {
@@ -855,7 +863,7 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
                     _itemsWritten++;
                     _itemsInCurrentPart++;
                     if (_progress != null && _itemsWritten % _progressInterval == 0)
-                        _progress.Report(new ExportProgress(_itemsWritten, OutputPosition, _partIndex, false));
+                        Report(new ExportProgress(_itemsWritten, OutputPosition, _partIndex, false));
                 }
             }
         }
@@ -983,7 +991,7 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
                 Release();
                 _partIndex--;
                 _currentPartCounted = true; // nothing of it counts
-                _progress?.Report(new ExportProgress(_itemsWritten, _bytesInLastFinishedPart, _partIndex, true));
+                Report(new ExportProgress(_itemsWritten, _bytesInLastFinishedPart, _partIndex, true));
                 return;
             }
             FinalizeCurrentPart();
@@ -994,7 +1002,22 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
             Release();
             throw;
         }
-        _progress?.Report(new ExportProgress(_itemsWritten, OutputPosition, _partIndex, true));
+        Report(new ExportProgress(_itemsWritten, OutputPosition, _partIndex, true));
+    }
+
+    // Progress is only told: a handler that throws neither stops the export nor fails Complete, which would remove a
+    // part that is fine or report a file that is complete as failed.
+    private void Report(ExportProgress progress)
+    {
+        if (_progress == null) return;
+        try
+        {
+            _progress.Report(progress);
+        }
+        catch (Exception)
+        {
+            // The handler's own affair.
+        }
     }
 
     // The first part is always written, so an export of nothing is an empty PST. A later part is written only
