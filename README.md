@@ -256,6 +256,15 @@ dotnet tool install --global dotnet-coverage
 dotnet-coverage collect -f cobertura -o coverage.cobertura.xml -s tests/OutlookPst.Tests/codecoverage.settings.xml "dotnet run --project tests/OutlookPst.Tests -c Release"
 ```
 
+Besides the damaged files of the tests, a weekly workflow fuzzes the reader with
+[SharpFuzz](https://github.com/Metalnem/sharpfuzz) and libFuzzer: it changes small stores written by OutlookPst,
+keeps the changes that reach new code, and fails when anything but `PstFormatException` or
+`PstValueTooLargeException` escapes the reader, or anything at all the report. A file it finds reads again with:
+
+```bash
+dotnet run --project tests/OutlookPst.Fuzz -c Release -- path/to/file
+```
+
 The public API of each library is listed in its `PublicAPI.Shipped.txt` (released) and `PublicAPI.Unshipped.txt`
 (not yet released). A build warns about a public type or member that is not listed (RS0016) and about a listed one
 that is gone (RS0017); in CI both fail the build. A change to the API therefore changes `PublicAPI.Unshipped.txt`

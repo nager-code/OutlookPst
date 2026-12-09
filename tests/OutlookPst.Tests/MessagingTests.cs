@@ -345,7 +345,7 @@ public sealed class MessagingTests : IDisposable
         Assert.Equal(PstAttachMethod.EmbeddedMessage, attached.Method);
         Assert.Throws<InvalidOperationException>(() => attached.GetContent());
         Assert.Throws<InvalidOperationException>(() => attached.OpenRead());
-        Assert.Throws<InvalidOperationException>(() => attached.ContentLength);
+        Assert.Equal(0, attached.ContentLength); // as documented: a list of attachments with their lengths needs no check
 
         var inner = attached.OpenMessage();
         Assert.True(inner.IsAttached);

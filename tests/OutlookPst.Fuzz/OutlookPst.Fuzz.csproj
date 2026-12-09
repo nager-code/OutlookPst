@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Coverage-guided fuzzing of the reader with SharpFuzz and libFuzzer: see Program.cs and .github/workflows/fuzz.yml.
+    Built with the solution, so that it keeps compiling; run only by the fuzzing workflow.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="SharpFuzz" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\OutlookPst\OutlookPst.csproj" />
+  </ItemGroup>
+</Project>

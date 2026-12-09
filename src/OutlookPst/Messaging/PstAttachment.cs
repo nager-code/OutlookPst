@@ -84,7 +84,8 @@ public sealed class PstAttachment
     /// The length of the content in bytes (PidTagAttachDataBinary, or the data of an OLE object); 0 for an attachment
     /// without content and for an attached message.
     /// </summary>
-    public long ContentLength => Content is { } content ? content.Type == PropertyType.Object ? ObjectData.Length : content.Length : 0;
+    public long ContentLength =>
+        !IsMessage && Content is { } content ? content.Type == PropertyType.Object ? ObjectData.Length : content.Length : 0;
 
     /// <summary>Opens a stream over the content, which is read as the stream is read.</summary>
     /// <exception cref="InvalidOperationException">The attachment is a message: read it with <see cref="OpenMessage"/>.</exception>

@@ -39,3 +39,4 @@ The findings of the review in `docs/review-2026-12.md`, among them:
 - iCalendar dates, floating times and alarms are read in the zone of the calendar and from every alarm; a
   recurrence rule a PST cannot hold is left out instead of becoming another one.
 - A new file marks as used only the space its blocks and pages use.
+- `PstAttachment.ContentLength` is 0 for an attached message, as documented, instead of throwing.
