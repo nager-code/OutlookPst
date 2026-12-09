@@ -295,6 +295,35 @@ public sealed class PropertyValue
         return ranges;
     }
 
+    /// <summary>
+    /// The value as <see cref="GetString(Encoding)"/> gives it, but at most <paramref name="maxLength"/> characters,
+    /// and of a longer value only as many bytes are read as they can take. For a report, which keeps a name for each
+    /// of many places, while a file can make that name as long as <see cref="PstReadOptions.MaxValueLength"/> in each
+    /// of them. <paramref name="cut"/> tells whether the value is longer; it is never cut inside a surrogate pair.
+    /// </summary>
+    internal string GetString(Encoding? encoding, int maxLength, out bool cut)
+    {
+        Expect(PropertyType.String, PropertyType.String8);
+        bool unicode = Type == PropertyType.String;
+        // Two bytes a character in UTF-16; a character of an 8-bit code page takes up to four (UTF-8, GB18030). One
+        // character more than is kept shows whether the value is longer.
+        long budget = (unicode ? 2L : 4L) * (maxLength + 1L);
+        string text;
+        if (Length <= budget)
+        {
+            text = GetString(encoding);
+        }
+        else
+        {
+            var prefix = new byte[budget];
+            int read;
+            using (var stream = OpenRead()) read = stream.ReadAtLeast(prefix, prefix.Length, throwOnEndOfStream: false);
+            text = DecodeString(prefix.AsSpan(0, read), unicode, encoding);
+        }
+        cut = text.Length > maxLength;
+        return cut ? text.Substring(0, char.IsHighSurrogate(text[maxLength - 1]) ? maxLength - 1 : maxLength) : text;
+    }
+
     private string DecodeString(ReadOnlySpan<byte> bytes, bool unicode, Encoding? encoding)
     {
         string text = unicode

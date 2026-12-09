@@ -78,6 +78,45 @@ public sealed class ReportTests : IDisposable
     }
 
     [Fact]
+    public void The_report_keeps_of_a_long_name_and_of_a_deep_path_only_so_much_and_reads_no_more_of_a_name()
+    {
+        // A file can give its folders names as long as a value may be, with blocks they share in each of them, and a
+        // path joins up to 256 names: the report keeps 256 characters of a name and 1024 of a path.
+        var path = _dir.File("long-names.pst");
+        string huge = "Riesig" + new string('h', 300_000); // 600 KB, more than the reader below may read at once
+        string pair = new string('y', 254) + "\U0001F600" + "z"; // cut at 256, it would split the pair
+        Pst.Write(path, top =>
+        {
+            var folder = top;
+            for (int level = 0; level < 40; level++) folder = folder.AddFolder(level.ToString("D2") + new string('x', 3000));
+            folder.AddFolder("Ende");
+            top.AddFolder(huge);
+            top.AddFolder(pair);
+            top.AddFolder(new string('k', 256));
+        });
+
+        using var pst = PstFile.Open(path, new PstReadOptions { MaxValueLength = 64 * 1024 });
+        var report = pst.CreateReport();
+
+        Assert.DoesNotContain(report.Findings, f => f.Severity >= PstFindingSeverity.Warning);
+        var paths = report.Content!.Folders.Select(f => f.Path).ToList();
+        var strict = new System.Text.UTF8Encoding(false, throwOnInvalidBytes: true);
+        Assert.All(paths, p =>
+        {
+            Assert.InRange(p.Length, 0, 1024);
+            strict.GetByteCount(p); // no half of a surrogate pair
+        });
+        Assert.Contains("Top of Personal Folders/" + new string('k', 256), paths);
+        Assert.Contains("Top of Personal Folders/" + new string('y', 254) + "\u2026", paths);
+        Assert.Contains("Top of Personal Folders/Riesig" + new string('h', 249) + "\u2026", paths);
+        string end = Assert.Single(paths, p => p.EndsWith("/Ende", StringComparison.Ordinal));
+        Assert.Equal(1024, end.Length);
+        Assert.StartsWith("\u2026", end);
+        Assert.EndsWith("/39" + new string('x', 253) + "\u2026/Ende", end);
+        Assert.Equal(paths.Count, paths.Distinct().Count());
+    }
+
+    [Fact]
     public void A_file_changed_in_place_and_a_copy_of_it_are_consistent()
     {
         var path = _dir.File("changed.pst");

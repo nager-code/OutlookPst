@@ -28,6 +28,12 @@ internal sealed class PstInspector
     private const long RegionSpan = (long)MapBytes * 8 * Unit;
     private const int MaxTreeDepth = 32;
 
+    // The most of a folder's name and of its path that the report keeps. A name comes from the file, and with blocks
+    // that folders share it can be as long as a value may be (MaxValueLength) in each of them; a path joins up to 256
+    // names. A longer name is cut at its end, a longer path at its start, each marked with an ellipsis.
+    private const int MaxNameLength = 256;
+    private const int MaxPathLength = 1024;
+
     private readonly PstFile _pst;
     private readonly NdbReader _reader;
     private readonly FormatLayout _layout;
@@ -883,7 +889,7 @@ internal sealed class PstInspector
             try
             {
                 var pc = PropertyContext.Read(_reader.OpenNode(node));
-                folder.Name = ValueReader.String(Find(pc, PropertyTags.DisplayName), encoding) ?? string.Empty;
+                folder.Name = NameOf(Find(pc, PropertyTags.DisplayName), encoding);
                 folder.Count = ValueReader.Int32(Find(pc, PropertyTags.ContentCount)) ?? 0;
                 folder.Unread = ValueReader.Int32(Find(pc, PropertyTags.ContentUnreadCount)) ?? 0;
                 folder.Read = true;
@@ -969,7 +975,24 @@ internal sealed class PstInspector
         if (depth > 256 || !folders.TryGetValue(parent, out var parentFolder)) return folder.Path = "?/" + folder.Name;
         folder.Path = "?"; // seen: a folder that is its own ancestor ends here
         string above = PathOf(parentFolder, folders, depth + 1);
-        return folder.Path = above.Length == 0 ? folder.Name : above + "/" + folder.Name;
+        string path = above.Length == 0 ? folder.Name : above + "/" + folder.Name;
+        if (path.Length > MaxPathLength)
+        {
+            int start = path.Length - (MaxPathLength - 1);
+            if (char.IsLowSurrogate(path[start])) start++;
+            path = "\u2026" + path.Substring(start);
+        }
+        return folder.Path = path;
+    }
+
+    private static string NameOf(PropertyValue? value, System.Text.Encoding encoding)
+    {
+        if (value == null || value.Type is not (PropertyType.String or PropertyType.String8)) return string.Empty;
+        string name = value.GetString(encoding, MaxNameLength, out bool cut);
+        if (!cut) return name;
+        int keep = Math.Min(name.Length, MaxNameLength - 1);
+        if (char.IsHighSurrogate(name[keep - 1])) keep--;
+        return name.Substring(0, keep) + "\u2026";
     }
 
     private void ReadFolder(FolderInfo folder, Dictionary<uint, FolderInfo> folders, Dictionary<uint, NodeEntry> nodes,
