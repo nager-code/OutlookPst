@@ -44,3 +44,5 @@ The findings of the review in `docs/review-2026-12.md`, among them:
   asks for, and a message with more than 2047 small values can be written.
 - A copy of a file keeps messages attached to messages as deep as the writer nests them (64 levels); it stopped
   at 31 and called the file damaged.
+- `Nid.NormalFolderTemplate` and `Nid.SearchFolderTemplate` have the values of the format, 0xA1 and 0xC1, instead of
+  0xA21 and 0xE21.

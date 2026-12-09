@@ -38,7 +38,9 @@ public readonly struct Nid : IEquatable<Nid>
     /// <summary>The node index (high 27 bits).</summary>
     public uint Index => Value >> TypeBits;
 
-    // Predefined NIDs (MS-PST 2.4.1). These are well-known nodes the store must contain.
+    // Predefined NIDs (MS-PST 2.4.1). A store must contain the message store, the name-to-ID map, the root folder and
+    // the search management queue (MS-PST 2.7.1). The two folder templates are optional; none of the Outlook files the
+    // tests read has them.
 
     /// <summary>The message store node. NID_MESSAGE_STORE.</summary>
     public static readonly Nid MessageStore = new Nid(0x21);
@@ -47,10 +49,10 @@ public readonly struct Nid : IEquatable<Nid>
     public static readonly Nid NameToIdMap = new Nid(0x61);
 
     /// <summary>Template for normal folders. NID_NORMAL_FOLDER_TEMPLATE.</summary>
-    public static readonly Nid NormalFolderTemplate = new Nid(0xA21);
+    public static readonly Nid NormalFolderTemplate = new Nid(0xA1);
 
     /// <summary>Template for search folders. NID_SEARCH_FOLDER_TEMPLATE.</summary>
-    public static readonly Nid SearchFolderTemplate = new Nid(0xE21);
+    public static readonly Nid SearchFolderTemplate = new Nid(0xC1);
 
     /// <summary>The root folder of the store. NID_ROOT_FOLDER.</summary>
     public static readonly Nid RootFolder = new Nid(0x122);
