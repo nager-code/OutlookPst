@@ -216,6 +216,31 @@ public sealed class RtfTests
     }
 
     [Fact]
+    public void A_font_for_every_number_does_not_fill_the_memory_of_code_pages()
+    {
+        // Code pages go from 1 to 65535; numbers above name none and are not remembered. Before, each one took an entry
+        // for as long as the process ran.
+        const int fonts = 5000;
+        var rtf = new StringBuilder(@"{\rtf1\ansi\ansicpg1252\fromhtml1 {\fonttbl");
+        for (int i = 0; i < fonts; i++) rtf.Append(@"{\f").Append(i).Append(@"\cpg").Append(100000 + i).Append(" x;}");
+        rtf.Append('}');
+        for (int i = 0; i < fonts; i++) rtf.Append(@"\f").Append(i).Append(@"\'41");
+        rtf.Append('}');
+
+        int before = CodePages.CachedCount;
+        Assert.True(RtfEncapsulation.TryExtractHtml(Encoding.ASCII.GetBytes(rtf.ToString()), out var html));
+
+        // Text in a font whose code page is unknown is read in the code page of the document.
+        Assert.Equal(new string('A', fonts), html);
+        // Other tests running at the same time may add a code page or two.
+        Assert.InRange(CodePages.CachedCount - before, 0, 50);
+        Assert.Null(CodePages.Find(65536));
+        Assert.Null(CodePages.Find(int.MaxValue));
+        Assert.Null(CodePages.Find(-1252));
+        Assert.Equal(1252, CodePages.Find(1252)!.CodePage);
+    }
+
+    [Fact]
     public void Extracts_plain_text()
     {
         var rtf = Encoding.ASCII.GetBytes(

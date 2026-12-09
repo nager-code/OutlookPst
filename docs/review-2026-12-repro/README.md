@@ -38,3 +38,4 @@ Sie setzen das Regionslimit über den internen Test-Seam der Session. `ScaledLim
 `R17` in `ConverterRepro.cs.txt` (1.7) ist umgedreht als die beiden Content-ID-Tests in `EmlMapperTests` übernommen,
 `TnefRepro.cs.txt` (1.9) als die beiden `winmail.dat`-Tests dort.
 `F21` in `ReaderRepro.cs.txt` (2.1) ist umgedreht als `DamagedValueTests` übernommen.
+`F24` in `ReaderRepro.cs.txt` (2.4) ist umgedreht als `RtfTests.A_font_for_every_number_does_not_fill_the_memory_of_code_pages` übernommen.
