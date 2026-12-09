@@ -57,6 +57,7 @@ Jeder Befund unten ist **mit einem lauffähigen Proof of Concept auf `f770f2d` b
 | # | Stand | Tests |
 |---|---|---|
 | S1 | 🟢 behoben: Komponenten unterhalb von 16 Ebenen (`IcalMapper.MaxComponentDepth`) werden samt Inhalt ausgelassen; `ReadComponents` zählt nur noch ihre `BEGIN`/`END` mit. Damit ist auch die Rekursion in `Configure` begrenzt. Echte Kalender verschachteln drei bis vier Ebenen. | `PimMapperTests.Components_nested_too_deep_are_left_out_and_the_event_after_them_is_read`, `EmlMapperTests.An_invitation_with_components_nested_too_deep_inside_its_event_is_read` (beide auf einem Thread mit 256 KiB Stack; alter Code: Exit 134, „Stack overflow at IcalMapper+Component.Configure“) |
+| S2 | 🟢 behoben: `NamedPropertyMap.Read` dekodiert jeden Namen nur einmal je Offset im String-Stream und teilt die Zeichenkette unter allen Einträgen, die darauf zeigen. | `NamedPropertyMapTests.Entries_that_name_the_same_offset_share_one_decoded_string` (alter Code: jeder Eintrag hielt eine eigene Kopie) |
 
 ## Hoch
 
@@ -107,6 +108,8 @@ Jeder Befund unten ist **mit einem lauffähigen Proof of Concept auf `f770f2d` b
   * Zusätzlich die Summe der Namenslängen begrenzen (z. B. auf die Größe des String-Streams).
 * **Probe:** `SecProbeReader`: `F1_named_property_map_retains_32768_copies_of_one_name`,
   `F1_named_property_map_bomb_kills_report_and_categories_in_a_1_GiB_process`.
+* 🟢 **Behoben:** Jeder Name wird nur einmal je Offset dekodiert; Einträge, die auf denselben Offset zeigen, teilen
+  eine Zeichenkette.
 
 ### S3 `GetFolders()` reserviert Platz nach der behaupteten Zeilenzahl
 

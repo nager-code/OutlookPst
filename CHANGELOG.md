@@ -51,3 +51,5 @@ The findings of the security review in `docs/security-review-2026-12.md`:
 
 - A calendar whose components nest more than 16 levels deep is read without them, instead of ending the process
   with a stack overflow; this was reachable through a mail with an invitation too.
+- The name-to-ID map decodes each named-property name once per string-stream offset and shares it, so a file whose
+  map points many entries at one name no longer needs memory in proportion to the number of entries.

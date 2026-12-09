@@ -92,14 +92,22 @@ public sealed class NamedPropertyMap
     public static NamedPropertyMap Read(PropertyContext map)
     {
         if (map == null) throw new ArgumentNullException(nameof(map));
-        byte[] guids = Stream(map, PropertyTags.NameidStreamGuid);
-        byte[] entries = Stream(map, PropertyTags.NameidStreamEntry);
-        byte[] strings = Stream(map, PropertyTags.NameidStreamString);
+        return Read(Stream(map, PropertyTags.NameidStreamGuid),
+            Stream(map, PropertyTags.NameidStreamEntry),
+            Stream(map, PropertyTags.NameidStreamString));
+    }
+
+    // The three streams of the map (MS-PST 2.4.7): the GUIDs, the NAMEID entries and the string names.
+    internal static NamedPropertyMap Read(byte[] guids, byte[] entries, byte[] strings)
+    {
         if (guids.Length % 16 != 0 || entries.Length % 8 != 0)
             throw new PstFormatException("The file is damaged: the streams of its name-to-ID map do not hold whole entries.");
 
         var names = new Dictionary<ushort, PropertyName>(entries.Length / 8);
         var ids = new Dictionary<PropertyName, ushort>(entries.Length / 8);
+        // Decode each string-stream name once, by its offset: a file may point thousands of entries at one name,
+        // and decoding and keeping a copy for each would turn a small file into gigabytes of strings.
+        var decoded = new Dictionary<uint, string>();
         for (int offset = 0; offset < entries.Length; offset += 8)
         {
             // NAMEID (MS-PST 2.4.7.1): dwPropertyID, then N in bit 0 and wGuid above it, then wPropIdx.
@@ -113,7 +121,7 @@ public sealed class NamedPropertyMap
             var set = PropertySet(guidAndKind >> 1, guids);
             var name = (guidAndKind & 1) == 0
                 ? PropertyName.FromLid(set, propertyId)
-                : PropertyName.FromName(set, ReadName(strings, propertyId));
+                : PropertyName.FromName(set, NameAt(decoded, strings, propertyId));
             ushort id = (ushort)(FirstId + index);
             names.TryAdd(id, name);
             ids.TryAdd(name, id);
@@ -153,6 +161,14 @@ public sealed class NamedPropertyMap
                     throw new PstFormatException($"The file is damaged: its name-to-ID map refers to property set {index}, which it does not list.");
                 return new Guid(guids.AsSpan((int)offset, 16));
         }
+    }
+
+    // The name at an offset, decoded once and shared by every entry that points there.
+    private static string NameAt(Dictionary<uint, string> decoded, byte[] strings, uint offset)
+    {
+        if (!decoded.TryGetValue(offset, out var name))
+            decoded[offset] = name = ReadName(strings, offset);
+        return name;
     }
 
     // A name in the string stream (MS-PST 2.4.7.4): its length in bytes, then the name in UTF-16LE.
