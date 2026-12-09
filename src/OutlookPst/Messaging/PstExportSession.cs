@@ -544,7 +544,10 @@ public sealed class PstExportSession : IDisposable
     public void AddNote(string folderPath, NoteItem note) =>
         AddMessage(folderPath, note.ToMessageItem(), "IPF.StickyNote");
 
-    /// <summary>Pre-creates a folder and sets its container class. Thread-safe.</summary>
+    /// <summary>
+    /// Pre-creates a folder and sets its container class. A folder that exists keeps its class when it has one, holds
+    /// items, has a role or is a folder of the file copied or changed; so does Deleted Items. Thread-safe.
+    /// </summary>
     public void EnsureFolder(string folderPath, string? containerClass = null) =>
         Enqueue(new WorkItem { FolderPath = folderPath, Item = null!, ContainerClass = containerClass });
 

@@ -170,7 +170,11 @@ public sealed partial class StoreWriter : IDisposable
         root.Children.Add(_searchRoot);
     }
 
-    /// <summary>Resolves (creating as needed) a folder by '/'- or '\'-separated path under the IPM subtree.</summary>
+    /// <summary>
+    /// Resolves (creating as needed) a folder by '/'- or '\'-separated path under the IPM subtree.
+    /// <paramref name="containerClass"/> is given only to a folder made in this change that is still empty and has
+    /// neither a class nor a role: never to a folder of the file copied or changed, nor to Deleted Items.
+    /// </summary>
     public FolderState GetOrCreateFolder(string path, string? containerClass = null)
     {
         var segments = FolderPath.Split(path ?? string.Empty);
@@ -186,10 +190,20 @@ public sealed partial class StoreWriter : IDisposable
             }
             current = next;
         }
-        if (!string.IsNullOrEmpty(containerClass) && string.IsNullOrEmpty(current.ContainerClass))
+        if (!string.IsNullOrEmpty(containerClass) && TakesContainerClass(current))
             current.ContainerClass = containerClass;
         return current;
     }
+
+    // The class the items of a folder ask for (IPF.Contact for a contact) goes only to a folder that does not say
+    // yet what it holds: one made in this change, still empty, without a class and without a role. A folder of the
+    // file copied or changed, the built-in Deleted Items, or a folder that holds other items keeps what it is.
+    private bool TakesContainerClass(FolderState folder) =>
+        string.IsNullOrEmpty(folder.ContainerClass)
+        && folder.Source == null
+        && folder != _deletedState
+        && folder.MessageCount == 0
+        && !_specialFolders.ContainsValue(folder);
 
     /// <summary>
     /// Gives <paramref name="folder"/> the role of one of Outlook's standard folders, so Outlook shows
