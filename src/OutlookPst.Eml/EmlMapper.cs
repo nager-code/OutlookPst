@@ -239,7 +239,8 @@ public static class EmlMapper
     /// <summary>
     /// Maps an .eml file to a <see cref="MessageItem"/> without loading its attachments: an attachment
     /// larger than <paramref name="streamAttachmentsOver"/> bytes is read from the file again when the
-    /// message is written, so a message with a multi-gigabyte attachment costs next to no memory.
+    /// message is written, so a message with a multi-gigabyte attachment costs next to no memory. Only
+    /// the part of the file that holds the attachment is read then; the file is not parsed again.
     /// The file must stay in place, unchanged, until the message has been written (for an export
     /// session: until the session has completed or sealed the part holding it).
     /// </summary>
@@ -258,6 +259,8 @@ public static class EmlMapper
         // text bodies is read into memory here.
         using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         using var mime = MimeMessage.Load(Options, file, MimeContentStorage.Source);
+        long fileLength = file.Length;
+        DateTime fileWritten = File.GetLastWriteTimeUtc(path);
 
         var msg = MapWithoutAttachments(mime, receivedUtc, sentUtc, flags);
         AddAttachments(msg, mime, (part, inline, index) =>
@@ -268,7 +271,18 @@ public static class EmlMapper
 
             var attachment = ToAttachment(part, inline, Array.Empty<byte>());
             attachment.ContentLength = length;
-            attachment.OpenContent = () => OpenAttachmentFromFile(path, index);
+            if (part.Content!.Stream is MimeKit.IO.BoundedStream bounds && ReferenceEquals(bounds.BaseStream, file))
+            {
+                // The content was left in the file, so where it starts and ends is known: reading it later
+                // takes those bytes and nothing else, however many attachments the mail has.
+                long start = bounds.StartBoundary, end = bounds.EndBoundary;
+                var encoding = part.Content.Encoding;
+                attachment.OpenContent = () => OpenAttachmentFromFile(path, start, end, encoding, fileLength, fileWritten);
+            }
+            else
+            {
+                attachment.OpenContent = () => OpenAttachmentFromFile(path, index);
+            }
             return attachment;
         });
         return msg;
@@ -522,8 +536,31 @@ public static class EmlMapper
         return counter.Length;
     }
 
-    // Parses the file again and returns the decoded content of one attachment; the returned stream
-    // owns the parsed message and the file, and releases both when disposed.
+    // Returns the decoded content of the attachment that lies between two positions of the file; the returned
+    // stream owns the file and closes it when disposed.
+    private static Stream OpenAttachmentFromFile(string path, long start, long end, ContentEncoding encoding, long fileLength, DateTime fileWritten)
+    {
+        var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        MimeContent? content = null;
+        try
+        {
+            // The positions are those of the file as it was read. They mean nothing in another one.
+            if (file.Length != fileLength || File.GetLastWriteTimeUtc(path) != fileWritten)
+                throw new InvalidDataException($"The file '{path}' changed after it was added: its attachments can no longer be read from it.");
+
+            content = new MimeContent(new MimeKit.IO.BoundedStream(file, start, end, true), encoding);
+            return new OwningStream(content.Open(), content, file);
+        }
+        catch
+        {
+            content?.Dispose();
+            file.Dispose();
+            throw;
+        }
+    }
+
+    // For content that is not a stretch of the file: parses the file again and returns the decoded content of one
+    // attachment; the returned stream owns the parsed message and the file, and releases both when disposed.
     private static Stream OpenAttachmentFromFile(string path, int index)
     {
         var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);

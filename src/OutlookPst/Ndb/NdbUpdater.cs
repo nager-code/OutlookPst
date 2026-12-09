@@ -52,7 +52,7 @@ internal sealed class NdbUpdater : NdbOutput
         public readonly byte[]? ListData;
     }
 
-    private enum UndoKind { Block, Reference, Node }
+    private enum UndoKind { Block, Reference, Node, KeptAsIs }
 
     private readonly struct Undo
     {
@@ -82,8 +82,13 @@ internal sealed class NdbUpdater : NdbOutput
     private readonly SpaceMap _space;
     private readonly Dictionary<ulong, NewBlock> _newBlocks = new Dictionary<ulong, NewBlock>();
     private readonly Dictionary<ulong, int> _references = new Dictionary<ulong, int>();
+    // The nodes this change writes, deletes or gives another parent. A node that stays as it is, which in a large
+    // file is nearly every node, is only noted in _keptAsIs.
     private readonly Dictionary<uint, NodeChange> _nodes = new Dictionary<uint, NodeChange>();
+    private readonly NidSet _keptAsIs = new NidSet();
+    // What was done since the last mark, to undo it; nothing is noted before the first mark.
     private readonly List<Undo> _undo = new List<Undo>();
+    private int _markSerial;
     private readonly uint[] _rgnid;
     private ulong _nextBlockBid;
     private ulong _nextPageBid;
@@ -171,7 +176,7 @@ internal sealed class NdbUpdater : NdbOutput
             throw;
         }
         _newBlocks[Key(bid)] = new NewBlock(bid, offset, stored.Length, span, isInternal ? (byte[])data.Clone() : null);
-        _undo.Add(new Undo(UndoKind.Block, Key(bid)));
+        Note(new Undo(UndoKind.Block, Key(bid)));
         return bid;
     }
 
@@ -196,6 +201,12 @@ internal sealed class NdbUpdater : NdbOutput
     public void KeepNode(NodeEntry node, Nid parent)
     {
         CheckOpen();
+        if (parent == node.ParentNid && !_nodes.ContainsKey(node.Nid.Value))
+        {
+            // Nothing of the node changes: that it was kept is all there is to know of it.
+            if (_keptAsIs.Add(node.Nid.Value)) Note(new Undo(UndoKind.KeptAsIs, node.Nid.Value));
+            return;
+        }
         var change = Change(node.Nid, node);
         if (change.State != NodeState.Kept)
             throw new InvalidOperationException($"Node {node.Nid} was written or deleted in this change, so it cannot be kept.");
@@ -216,7 +227,7 @@ internal sealed class NdbUpdater : NdbOutput
         if (nodes == null) throw new ArgumentNullException(nameof(nodes));
         CheckOpen();
         foreach (var node in nodes)
-            if (!_nodes.ContainsKey(node.Nid.Value))
+            if (!_nodes.ContainsKey(node.Nid.Value) && !_keptAsIs.Contains(node.Nid.Value))
                 Delete(node.Nid, node);
     }
 
@@ -241,7 +252,7 @@ internal sealed class NdbUpdater : NdbOutput
         if (bid.Value == 0) return;
         ulong key = Key(bid);
         _references[key] = _references.TryGetValue(key, out int current) ? current + delta : delta;
-        _undo.Add(new Undo(UndoKind.Reference, key, delta));
+        Note(new Undo(UndoKind.Reference, key, delta));
     }
 
     // The node as this change has it; a node of the file is looked up the first time.
@@ -259,8 +270,15 @@ internal sealed class NdbUpdater : NdbOutput
     private void Remember(Nid nid, NodeChange change)
     {
         bool existed = _nodes.TryGetValue(nid.Value, out var before);
-        _undo.Add(new Undo(UndoKind.Node, nid.Value, before: existed ? Copy(before!) : null, existed: existed));
+        if (_markSerial > 0)
+            Note(new Undo(UndoKind.Node, nid.Value, before: existed ? Copy(before!) : null, existed: existed));
         _nodes[nid.Value] = change;
+    }
+
+    // Notes a step for RollbackTo. Before the first mark there is nothing to go back to.
+    private void Note(Undo undo)
+    {
+        if (_markSerial > 0) _undo.Add(undo);
     }
 
     private static NodeChange Copy(NodeChange change) =>
@@ -279,22 +297,28 @@ internal sealed class NdbUpdater : NdbOutput
     // Marks
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// Only the mark made last can be gone back to: a new mark lets go of what was noted for the one before it.
+    /// A change of a large file takes very many steps, and what is noted for them would otherwise stay until the
+    /// change ends.
+    /// </remarks>
     public override NdbMark CreateMark()
     {
         CheckOpen();
-        return new NdbMark(new UpdateMark(this, _undo.Count));
+        _undo.Clear();
+        return new NdbMark(new UpdateMark(this, ++_markSerial));
     }
 
     private sealed class UpdateMark
     {
-        public UpdateMark(NdbUpdater owner, int count)
+        public UpdateMark(NdbUpdater owner, int serial)
         {
             Owner = owner;
-            Count = count;
+            Serial = serial;
         }
 
         public readonly NdbUpdater Owner;
-        public readonly int Count;
+        public readonly int Serial;
     }
 
     /// <inheritdoc/>
@@ -303,7 +327,9 @@ internal sealed class NdbUpdater : NdbOutput
         if (mark.State is not UpdateMark m || m.Owner != this)
             throw new ArgumentException("The mark is not one of this updater.", nameof(mark));
         CheckOpen();
-        for (int i = _undo.Count - 1; i >= m.Count; i--)
+        if (m.Serial != _markSerial)
+            throw new InvalidOperationException("Another mark was made since: only the mark made last can be gone back to.");
+        for (int i = _undo.Count - 1; i >= 0; i--)
         {
             var undo = _undo[i];
             switch (undo.Kind)
@@ -318,9 +344,48 @@ internal sealed class NdbUpdater : NdbOutput
                     if (undo.Existed) _nodes[(uint)undo.Key] = undo.Before!;
                     else _nodes.Remove((uint)undo.Key);
                     break;
+                case UndoKind.KeptAsIs:
+                    _keptAsIs.Remove((uint)undo.Key);
+                    break;
             }
         }
-        _undo.RemoveRange(m.Count, _undo.Count - m.Count);
+        _undo.Clear();
+    }
+
+    // A set of node IDs that takes a bit per ID where the IDs lie close together, as those of the messages of a
+    // file do: a page of bits for every 512 indexes of a node type that has a member.
+    private sealed class NidSet
+    {
+        private const int PageBits = 9;
+        private readonly Dictionary<uint, ulong[]> _pages = new Dictionary<uint, ulong[]>();
+
+        // An ID is a type in its 5 lowest bits and an index above them: the page is named by the type and the
+        // index without its 9 lowest bits.
+        private static uint Page(uint nid) => (nid >> (5 + PageBits) << 5) | (nid & 0x1F);
+        private static int Bit(uint nid) => (int)((nid >> 5) & ((1u << PageBits) - 1));
+
+        public bool Add(uint nid)
+        {
+            uint page = Page(nid);
+            if (!_pages.TryGetValue(page, out var bits)) _pages[page] = bits = new ulong[(1 << PageBits) / 64];
+            int bit = Bit(nid);
+            ulong mask = 1UL << (bit & 63);
+            if ((bits[bit >> 6] & mask) != 0) return false;
+            bits[bit >> 6] |= mask;
+            return true;
+        }
+
+        public bool Contains(uint nid)
+        {
+            int bit = Bit(nid);
+            return _pages.TryGetValue(Page(nid), out var bits) && (bits[bit >> 6] & (1UL << (bit & 63))) != 0;
+        }
+
+        public void Remove(uint nid)
+        {
+            int bit = Bit(nid);
+            if (_pages.TryGetValue(Page(nid), out var bits)) bits[bit >> 6] &= ~(1UL << (bit & 63));
+        }
     }
 
     /// <summary>Where the file ends with what the change has written so far.</summary>

@@ -84,6 +84,11 @@ public sealed class PstExportResult
 /// checkpoint. After a restart, <see cref="Resume"/> reopens the set and continues at the next part,
 /// leaving finished parts intact — your producer replays the items it added since its last checkpoint.</para>
 ///
+/// <para><b>An export that is not completed.</b> A PST is whole only once <see cref="Complete"/> has written its
+/// header. When the session is disposed without it, or completing fails or is cancelled, the file of the part
+/// that was being written is removed again: it would look like a PST and be none. Parts finished before stay,
+/// and so does a stream the caller gave.</para>
+///
 /// <para><b>Compression.</b> Pass <c>compress: true</c> to any file-backed factory and each part is
 /// zipped into a sibling <c>.pst.zip</c> the moment it closes, on a background task — the writer moves
 /// straight on to the next part without waiting. The raw <c>.pst</c> is deleted only once its archive
@@ -109,6 +114,7 @@ public sealed class PstExportSession : IDisposable
     // The standard-folder roles handed out so far; only the consumer thread touches the list.
     private readonly List<(string Path, SpecialFolder Kind)> _specialFolders = new List<(string, SpecialFolder)>();
     private long _bytesInFinishedParts;
+    private long _bytesInLastFinishedPart;
     private readonly List<ExportItemError> _failures = new List<ExportItemError>();
     // Where a resumable export remembers its standard-folder roles between runs; null when it does not.
     private volatile string? _rolesFile;
@@ -157,6 +163,7 @@ public sealed class PstExportSession : IDisposable
     private int _partIndex = 1;
     private long _itemsWritten;
     private long _itemsInCurrentPart;
+    private bool _foldersInCurrentPart;                      // a folder was asked for by name, without an item
     private volatile Exception? _fault;
     private int _completed;
 
@@ -288,7 +295,9 @@ public sealed class PstExportSession : IDisposable
     /// </summary>
     /// <remarks>
     /// <para>The file is opened for writing here, and others can only read it until the session is completed or
-    /// disposed. Nothing the file uses is written over: what changes goes to space that is free, and
+    /// disposed. Windows holds others to that; on Linux and macOS nothing keeps a second process from changing the
+    /// file at the same time, which ruins it, so make sure there that only one does.
+    /// Nothing the file uses is written over: what changes goes to space that is free, and
     /// <see cref="Complete"/> switches the file over to it by writing its header last. If the process stops before
     /// that, the file is what it was; a session disposed without <see cref="Complete"/> leaves it so as well.</para>
     /// <para>A file changed in place does not roll into further parts: it can grow up to the limit of the format.
@@ -654,6 +663,7 @@ public sealed class PstExportSession : IDisposable
                     RollToNextPart();
 
                 var folder = _store.GetOrCreateFolder(work.FolderPath, work.ContainerClass);
+                if (work.Item == null && !work.Special.HasValue) _foldersInCurrentPart = true;
                 if (work.Special.HasValue)
                 {
                     // Remembered so that every later part gives the same folder the same role.
@@ -705,7 +715,8 @@ public sealed class PstExportSession : IDisposable
         var header = _store.Complete();
         // Counted as finished from here on, so the total never includes the part twice.
         _currentPartCounted = true;
-        Interlocked.Add(ref _bytesInFinishedParts, OutputPosition);
+        _bytesInLastFinishedPart = OutputPosition;
+        Interlocked.Add(ref _bytesInFinishedParts, _bytesInLastFinishedPart);
         CloseCurrentOutput();
         string rawPath = _partName(_partIndex);
         string name = rawPath;
@@ -728,8 +739,8 @@ public sealed class PstExportSession : IDisposable
         if (_ownsOutputs) { _output!.FlushToDisk(); _output.Dispose(); }
     }
 
-    // Lets go of the current part without finishing it: a new file stays as far as it was written, a change in place
-    // is given up and the file stays what it was.
+    // Lets go of the current part without finishing it: a new file is removed again, a change in place is given up
+    // and the file stays what it was.
     private void Release()
     {
         if (Interlocked.Exchange(ref _released, 1) == 1) return;
@@ -742,6 +753,21 @@ public sealed class PstExportSession : IDisposable
         else if (_ownsOutputs)
         {
             _output?.Dispose();
+            // A part whose store was not completed has no header and no B-trees: it is no PST, only a file that
+            // looks like one. One whose store was completed is whole even if closing it failed, and stays.
+            if (!_currentPartCounted) DeleteUnfinished(_partName(_partIndex));
+        }
+    }
+
+    private static void DeleteUnfinished(string path)
+    {
+        try
+        {
+            File.Delete(path);
+        }
+        catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+        {
+            // It cannot be removed; what stopped the export is what the caller has to hear about.
         }
     }
 
@@ -751,6 +777,16 @@ public sealed class PstExportSession : IDisposable
         try
         {
             ThrowIfFaulted();
+            if (LastPartIsEmpty)
+            {
+                // Started after a checkpoint or a resume, and nothing came for it: a PST with nothing but the
+                // standard folders would be one more file to open and find empty. The part is not written.
+                Release();
+                _partIndex--;
+                _currentPartCounted = true; // nothing of it counts
+                _progress?.Report(new ExportProgress(_itemsWritten, _bytesInLastFinishedPart, _partIndex, true));
+                return;
+            }
             FinalizeCurrentPart();
             Interlocked.Exchange(ref _released, 1);
         }
@@ -761,6 +797,11 @@ public sealed class PstExportSession : IDisposable
         }
         _progress?.Report(new ExportProgress(_itemsWritten, OutputPosition, _partIndex, true));
     }
+
+    // The first part is always written, so an export of nothing is an empty PST. A later part is written only
+    // when something was added to it; the roles of the standard folders, which every part repeats, are nothing.
+    private bool LastPartIsEmpty =>
+        _partIndex > 1 && _itemsInCurrentPart == 0 && !_foldersInCurrentPart && _ownsOutputs && _inPlace == null;
 
     private void OpenNextPart()
     {
@@ -774,7 +815,11 @@ public sealed class PstExportSession : IDisposable
         catch
         {
             store.Dispose();
-            if (_ownsOutputs) output.Dispose();
+            if (_ownsOutputs)
+            {
+                output.Dispose();
+                DeleteUnfinished(_partName(_partIndex + 1));
+            }
             throw;
         }
 
@@ -785,6 +830,7 @@ public sealed class PstExportSession : IDisposable
         foreach (var (path, kind) in _specialFolders)
             _store.SetSpecialFolder(_store.GetOrCreateFolder(path, null), kind);
         _itemsInCurrentPart = 0;
+        _foldersInCurrentPart = false;
     }
 
     // Seals the current part durably and opens the next; used by size-based splitting and Checkpoint.
@@ -805,7 +851,14 @@ public sealed class PstExportSession : IDisposable
         return part;
     }
 
-    /// <summary>Drains the queue and finalizes all PST files. Returns one part per file. Call once.</summary>
+    /// <summary>
+    /// Drains the queue and finalizes all PST files. Returns one part per file. Call once.
+    /// </summary>
+    /// <remarks>
+    /// The first part is written even when nothing was added, as an empty PST. A part started by
+    /// <see cref="Checkpoint"/> or <see cref="Resume"/> that nothing was added to is not written: the result
+    /// then ends with the part before it.
+    /// </remarks>
     public PstExportResult Complete()
     {
         if (Interlocked.Exchange(ref _completed, 1) == 1)
@@ -844,14 +897,21 @@ public sealed class PstExportSession : IDisposable
         return new PstExportResult(_parts, Failures);
     }
 
-    /// <inheritdoc/>
+    /// <summary>
+    /// Closes the session. Without <see cref="Complete"/> before, the export is given up: the items still
+    /// queued are not written, the file of the part that was being written is removed, and a file changed in
+    /// place stays what it was. This waits only for the item the writer is at.
+    /// </summary>
     public void Dispose()
     {
         if (Interlocked.CompareExchange(ref _completed, 1, 0) == 0)
         {
-            // Abandoned without Complete(): stop the consumer without finalizing the (partial) file. A file changed
-            // in place stays what it was.
-            _queue.Close();
+            // Abandoned without Complete(): stop the consumer without finalizing the part. What was written of it
+            // is no PST and is removed; a file changed in place stays what it was. So what is still queued is not
+            // written first: the writer finishes the item it is at, and no more.
+            foreach (var pending in _queue.CloseAndDrain())
+                pending.Checkpoint?.TrySetException(
+                    new ObjectDisposedException(nameof(PstExportSession), "The session was disposed before the checkpoint was reached."));
             _consumerDone.Task.GetAwaiter().GetResult();   // the consumer captures faults; it never throws here
             Release();
         }

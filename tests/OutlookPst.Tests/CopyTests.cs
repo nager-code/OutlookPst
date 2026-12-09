@@ -537,6 +537,17 @@ public sealed class CopyTests : IDisposable
             Assert.ThrowsAny<OperationCanceledException>(() => PstExportSession.CreateCopy(source, target, options));
         }
         Assert.False(File.Exists(target));
+
+        // Cancelled when the messages are copied and the folders are not yet written: nothing is left either.
+        using var late = new CancellationTokenSource();
+        using (var source = PstFile.Open(path))
+        {
+            using var session = PstExportSession.CreateCopy(source, target, new PstCopyOptions { CancellationToken = late.Token });
+            Assert.True(File.Exists(target));
+            late.Cancel();
+            Assert.ThrowsAny<OperationCanceledException>(() => session.Complete());
+        }
+        Assert.False(File.Exists(target));
     }
 
     // ----- helpers -----

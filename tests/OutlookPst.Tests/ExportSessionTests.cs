@@ -75,6 +75,30 @@ public sealed class ExportSessionTests : IDisposable
     }
 
     [Fact]
+    public void A_streamed_attachment_without_content_takes_no_block()
+    {
+        var path = _dir.File("empty-attachment.pst");
+        using (var session = Pst.Create(path))
+        {
+            var mail = StoreWriterTests.Mail("Empty file", read: true);
+            mail.Attachments.Add(AttachmentItem.FromStream("empty.txt", () => new MemoryStream(), 0));
+            mail.Attachments.Add(AttachmentItem.FromStream("one.txt", () => new MemoryStream([42]), 1));
+            session.AddMessage("Inbox", mail, "IPF.Note");
+            Assert.Empty(session.Complete().Failures);
+        }
+
+        using var pst = PstFile.Open(path);
+        Assert.DoesNotContain(pst.Nodes.EnumerateBlocks(), b => b.Size == 0);
+        var inbox = pst.Store.IpmSubtree!.GetFolders().Single(f => f.Name == "Inbox");
+        var attachments = inbox.EnumerateMessages().Single().Open().GetAttachments();
+        Assert.Equal(["empty.txt", "one.txt"], attachments.Select(a => a.FileName));
+        Assert.Empty(attachments[0].GetContent());
+        Assert.Equal([42], attachments[1].GetContent());
+        Assert.Equal(OutlookPst.Inspection.PstReportVerdict.Consistent, pst.CreateReport().Verdict);
+        Assert.Equal(2, XstSnapshot.Read(path).In("Inbox").Single().Attachments.Count);
+    }
+
+    [Fact]
     public void An_item_nested_deeper_than_the_writer_goes_is_reported_and_the_others_are_kept()
     {
         var path = _dir.File("nested.pst");
@@ -154,6 +178,123 @@ public sealed class ExportSessionTests : IDisposable
         var result = session.Complete();
         Assert.Equal(2, result.Parts.Count);
         Assert.Equal(["After the checkpoint"], XstSnapshot.Read(result.Parts[1].Name).SubjectsIn("Inbox"));
+    }
+
+    [Fact]
+    public void An_export_that_is_not_completed_leaves_no_file_behind()
+    {
+        // given up
+        var abandoned = _dir.File("abandoned.pst");
+        using (var session = Pst.Create(abandoned))
+            session.AddMessage("Inbox", StoreWriterTests.Mail("Never finished", read: true), "IPF.Note");
+        Assert.False(File.Exists(abandoned));
+
+        // stopped by an item, when told to stop on the first
+        var failed = _dir.File("failed.pst");
+        using (var session = Pst.Create(failed))
+        {
+            session.StopOnItemError = true;
+            var broken = StoreWriterTests.Mail("Broken", read: true);
+            broken.Attachments.Add(AttachmentItem.FromStream("gone.bin", () => throw new IOException("The source is gone."), 10));
+            session.AddMessage("Inbox", broken, "IPF.Note");
+            Assert.ThrowsAny<Exception>(() => session.Complete());
+        }
+        Assert.False(File.Exists(failed));
+
+        // The parts finished before stay: only the one being written is removed.
+        var parts = _dir.File("parts.pst");
+        PstPart? first;
+        using (var session = PstExportSession.CreateResumable(parts))
+        {
+            session.AddMessage("Inbox", StoreWriterTests.Mail("Kept", read: true), "IPF.Note");
+            first = session.Checkpoint();
+            session.AddMessage("Inbox", StoreWriterTests.Mail("Lost", read: true), "IPF.Note");
+        }
+        Assert.Equal(["Kept"], XstSnapshot.Read(first!.Name).SubjectsIn("Inbox"));
+        Assert.Equal([Path.GetFileName(first.Name)], Directory.GetFiles(_dir.Path, "parts*").Select(Path.GetFileName));
+    }
+
+    [Fact]
+    public void A_part_nothing_was_added_to_after_a_checkpoint_is_not_written()
+    {
+        var path = _dir.File("sealed.pst");
+        var reports = new List<ExportProgress>();
+        PstExportResult result;
+        using (var session = PstExportSession.CreateResumable(path, progress: new Reports(reports)))
+        {
+            session.SetSpecialFolder("Inbox", SpecialFolder.Inbox);
+            session.AddMessage("Inbox", StoreWriterTests.Mail("Before the checkpoint", read: true), "IPF.Note");
+            Assert.NotNull(session.Checkpoint());
+            result = session.Complete();
+        }
+
+        var part = Assert.Single(result.Parts);
+        Assert.Equal([Path.GetFileName(part.Name)], Directory.GetFiles(_dir.Path, "sealed*").Select(Path.GetFileName));
+        Assert.Equal(["Before the checkpoint"], XstSnapshot.Read(part.Name).SubjectsIn("Inbox"));
+        Assert.Equal(1, reports[^1].PartNumber);
+        Assert.True(reports[^1].IsCompleted);
+        Assert.Equal(new FileInfo(part.Name).Length, reports[^1].BytesWritten);
+
+        // Taken up again and nothing added: no part of this run.
+        using (var session = PstExportSession.Resume(path))
+            Assert.Empty(session.Complete().Parts);
+        Assert.Single(Directory.GetFiles(_dir.Path, "sealed*"));
+
+        // A folder asked for by name is something: the part that holds it is written.
+        using (var session = PstExportSession.Resume(path))
+        {
+            session.EnsureFolder("Projects");
+            var second = Assert.Single(session.Complete().Parts);
+            Assert.Empty(XstSnapshot.Read(second.Name).In("Projects"));
+        }
+        Assert.Equal(2, Directory.GetFiles(_dir.Path, "sealed*").Length);
+
+        // The first part is always written: an export of nothing is an empty PST.
+        var empty = _dir.File("empty.pst");
+        using (var session = PstExportSession.CreateResumable(empty))
+            Assert.Single(session.Complete().Parts);
+        Assert.True(File.Exists(empty));
+    }
+
+    private sealed class Reports(List<ExportProgress> reports) : IProgress<ExportProgress>
+    {
+        public void Report(ExportProgress value) { lock (reports) reports.Add(value); }
+    }
+
+    [Fact]
+    public async Task Giving_an_export_up_does_not_write_what_is_still_queued()
+    {
+        var path = _dir.File("given-up.pst");
+        using var started = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        int opened = 0;
+        var session = Pst.Create(path);
+
+        // The writer is held at the first item, so the others stay in the queue.
+        var first = StoreWriterTests.Mail("Held", read: true);
+        first.Attachments.Add(AttachmentItem.FromStream("slow.bin", () => { started.Set(); release.Wait(); return new MemoryStream(new byte[10]); }, 10));
+        session.AddMessage("Inbox", first, "IPF.Note");
+        Assert.True(started.Wait(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+        for (int i = 0; i < 20; i++)
+        {
+            var queued = StoreWriterTests.Mail("Queued " + i, read: true);
+            queued.Attachments.Add(AttachmentItem.FromStream("file.bin", () => { Interlocked.Increment(ref opened); return new MemoryStream(new byte[10]); }, 10));
+            session.AddMessage("Inbox", queued, "IPF.Note");
+        }
+
+        var disposing = Task.Run(session.Dispose, TestContext.Current.CancellationToken);
+        // Once nothing can be added, the session has taken what was queued.
+        while (true)
+        {
+            try { session.AddMessage("Inbox", StoreWriterTests.Mail("Probe", read: true), "IPF.Note"); }
+            catch (InvalidOperationException) { break; }
+            await Task.Delay(10, TestContext.Current.CancellationToken);
+        }
+        release.Set();
+        await disposing;
+
+        Assert.Equal(0, Volatile.Read(ref opened));
+        Assert.False(File.Exists(path));
     }
 
     [Fact]

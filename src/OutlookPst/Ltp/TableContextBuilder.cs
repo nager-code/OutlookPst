@@ -7,46 +7,24 @@ namespace OutlookPst.Ltp;
 
 /// <summary>
 /// Builds a Table Context (TC). MS-PST 2.3.4. A TC is a TCINFO header + column descriptors + a
-/// Row ID BTH + a Row Matrix, all layered on a Heap-on-Node. For the small tables the milestone
-/// needs, the Row Matrix is stored in a heap allocation (<c>hnidRows</c> = HID); larger tables
-/// requiring a data-tree/subnode Row Matrix are a deferred enhancement.
+/// Row ID BTH + a Row Matrix, all layered on a Heap-on-Node. The row matrix of a small table is a heap
+/// allocation (<c>hnidRows</c> = HID); a larger one goes to a subnode, in blocks of whole rows.
 /// </summary>
 public sealed class TableContextBuilder
 {
-    private const byte TcType = 0x7C;
-    private const byte BthType = 0xB5;
-
-    private int _nextSubnodeIndex = 1;
-
     /// <summary>PidTagLtpRowId property tag (Integer32) — the required first column / row key.</summary>
     public const uint TagLtpRowId = 0x67F20003;
     /// <summary>PidTagLtpRowVer property tag (Integer32) — the required second column.</summary>
     public const uint TagLtpRowVer = 0x67F30003;
 
-    private sealed class Column
-    {
-        public uint Tag;
-        public PropertyType Type;
-        public byte CbData;
-        public byte IBit;
-        public ushort IbData;
-    }
-
-    private sealed class Row
-    {
-        public uint RowId;
-        public int RowIndex;
-        public readonly Dictionary<uint, byte[]> Cells = new Dictionary<uint, byte[]>();
-    }
-
-    private readonly List<Column> _columns = new List<Column>();
-    private readonly List<Row> _rows = new List<Row>();
+    private readonly List<(uint Tag, PropertyType Type)> _columns = new List<(uint, PropertyType)>();
+    private readonly List<(uint RowId, Dictionary<uint, byte[]> Cells)> _rows = new List<(uint, Dictionary<uint, byte[]>)>();
 
     /// <summary>Creates a TC with the two mandatory columns (PidTagLtpRowId, PidTagLtpRowVer).</summary>
     public TableContextBuilder()
     {
-        _columns.Add(new Column { Tag = TagLtpRowId, Type = PropertyType.Integer32, CbData = 4, IBit = 0 });
-        _columns.Add(new Column { Tag = TagLtpRowVer, Type = PropertyType.Integer32, CbData = 4, IBit = 1 });
+        _columns.Add((TagLtpRowId, PropertyType.Integer32));
+        _columns.Add((TagLtpRowVer, PropertyType.Integer32));
     }
 
     /// <summary>The most columns a table context can have, the two required ones included (<c>cCols</c> is a byte).</summary>
@@ -82,8 +60,7 @@ public sealed class TableContextBuilder
             throw new ArgumentException($"The table already has a column 0x{Tag(propId, type):X8}.", nameof(propId));
         if (_columns.Count >= MaxColumns)
             throw new NotSupportedException($"A table context holds at most {MaxColumns} columns.");
-        byte cb = CellWidth(type);
-        _columns.Add(new Column { Tag = Tag(propId, type), Type = type, CbData = cb, IBit = (byte)_columns.Count });
+        _columns.Add((Tag(propId, type), type));
         return this;
     }
 
@@ -94,194 +71,62 @@ public sealed class TableContextBuilder
     /// </summary>
     public TableContextBuilder AddRow(uint rowId, IEnumerable<KeyValuePair<uint, byte[]>> cells)
     {
-        var row = new Row { RowId = rowId, RowIndex = _rows.Count };
-        foreach (var c in cells) row.Cells[c.Key] = c.Value ?? Array.Empty<byte>();
-        _rows.Add(row);
+        var row = new Dictionary<uint, byte[]>();
+        foreach (var c in cells) row[c.Key] = c.Value ?? Array.Empty<byte>();
+        _rows.Add((rowId, row));
         return this;
     }
 
-    private static byte CellWidth(PropertyType type)
+    /// <summary>
+    /// Starts writing the table with the columns it has now: the rows added so far are written, and the rows that
+    /// follow are given to the writer one at a time, which hands the blocks of the table on as they fill. For a
+    /// table of very many rows, which <see cref="Build"/> would hold as a whole.
+    /// </summary>
+    internal TableContextWriter Write(TableContextWriter.ISink sink)
     {
-        int size = PropertyTypes.FixedSize(type);
-        return (byte)(size >= 1 && size <= 8 ? size : 4); // variable / >8 -> 4-byte HNID
+        var writer = new TableContextWriter(_columns, sink);
+        foreach (var (rowId, cells) in _rows) writer.AddRow(rowId, cells);
+        return writer;
     }
 
     /// <summary>
-    /// Builds the TC. Cell values live in the (possibly multi-block) HN; a large row matrix spills
-    /// to a row-aligned subnode. The Row ID BTH records currently must fit one heap item (~447 rows);
-    /// beyond that a multi-level BTH is required (deferred).
+    /// Builds the TC. Cell values live in the (possibly multi-block) HN, large ones in subnodes; a large row
+    /// matrix spills to a row-aligned subnode. The whole table is held in memory.
     /// </summary>
     public LtpContent Build()
     {
-        AssignIbData(out ushort[] rgib);
-        int rowSize = rgib[3];
-        int cebSize = (_columns.Count + 7) / 8;
-        bool hasRows = _rows.Count > 0;
+        var parts = new Parts();
+        var writer = Write(parts);
+        Nid? rowMatrix = writer.Finish();
 
-        var hn = new HeapOnNodeBuilder(HeapOnNodeBuilder.ClientSigTc);
-        var subnodes = new List<LtpSubnode>();
-
-        // Add variable-length cell values to the heap (large ones spill to subnodes), capturing HNIDs.
-        var cellHnid = new Dictionary<(int row, uint tag), uint>();
-        foreach (var row in _rows)
+        RowMatrixSpill? spill = null;
+        if (rowMatrix is Nid nid)
         {
-            foreach (var col in _columns)
-            {
-                int fixedSize = PropertyTypes.FixedSize(col.Type);
-                if (fixedSize >= 0 && fixedSize <= 8) continue; // inline in the row
-                if (!row.Cells.TryGetValue(col.Tag, out var data) || data.Length == 0) continue;
-                uint hnid;
-                if (data.Length > HeapOnNodeBuilder.MaxItemSize)
-                {
-                    var subNid = new Nid(NidType.Ltp, (uint)_nextSubnodeIndex++);
-                    subnodes.Add(new LtpSubnode(subNid, data));
-                    hnid = subNid.Value;
-                }
-                else
-                {
-                    hnid = hn.Add(data).Value;
-                }
-                cellHnid[(row.RowIndex, col.Tag)] = hnid;
-            }
+            int length = 0;
+            foreach (var block in parts.RowBlocks) length += block.Length;
+            var rows = new byte[length];
+            int offset = 0;
+            foreach (var block in parts.RowBlocks) { block.CopyTo(rows, offset); offset += block.Length; }
+            spill = new RowMatrixSpill(nid, rows, writer.RowSize);
         }
-
-        // Row matrix: heap when small, otherwise a row-aligned subnode.
-        uint hnidRows = 0;
-        RowMatrixSpill? rowMatrixSpill = null;
-        if (hasRows)
-        {
-            byte[] rowMatrix = BuildRowMatrix(rowSize, cebSize, cellHnid);
-            if (rowMatrix.Length <= HeapOnNodeBuilder.MaxItemSize)
-            {
-                hnidRows = hn.Add(rowMatrix).Value;
-            }
-            else
-            {
-                var rmNid = new Nid(NidType.Ltp, (uint)_nextSubnodeIndex++);
-                rowMatrixSpill = new RowMatrixSpill(rmNid, rowMatrix, rowSize);
-                hnidRows = rmNid.Value;
-            }
-        }
-
-        // Row ID BTH (maps each row's dwRowID -> row index), packed multi-level when large.
-        var (recordsHid, idxLevels) = BthBuilder.Build(hn, BuildRowIdRecords(), cbKey: 4, cbEnt: 4);
-        Hid bthHeaderHid = hn.Add(BuildBthHeader(4, 4, idxLevels, recordsHid));
-
-        // TCINFO references the Row ID BTH and the row matrix; it is the heap's user root.
-        hn.UserRoot = hn.Add(BuildTcInfo(rgib, bthHeaderHid, hnidRows));
-
-        return new LtpContent(hn.Build(), subnodes, rowMatrixSpill);
+        return new LtpContent(parts.HeapBlocks, parts.Subnodes, spill);
     }
 
-    private void AssignIbData(out ushort[] rgib)
+    private sealed class Parts : TableContextWriter.ISink
     {
-        // Required columns are fixed at the start of the 4-byte group.
-        int cursor = 8; // LtpRowId@0, LtpRowVer@4
-        _columns[0].IbData = 0;
-        _columns[1].IbData = 4;
+        public readonly List<byte[]> HeapBlocks = new List<byte[]>();
+        public readonly List<byte[]> RowBlocks = new List<byte[]>();
+        public readonly List<LtpSubnode> Subnodes = new List<LtpSubnode>();
 
-        var others = _columns.Skip(2).ToList();
-        foreach (var c in others.Where(c => c.CbData == 8)) { c.IbData = (ushort)cursor; cursor += 8; }
-        foreach (var c in others.Where(c => c.CbData == 4)) { c.IbData = (ushort)cursor; cursor += 4; }
-        int end4 = cursor;
-        foreach (var c in others.Where(c => c.CbData == 2)) { c.IbData = (ushort)cursor; cursor += 2; }
-        int end2 = cursor;
-        foreach (var c in others.Where(c => c.CbData == 1)) { c.IbData = (ushort)cursor; cursor += 1; }
-        int end1 = cursor;
-        int cebSize = (_columns.Count + 7) / 8;
-        rgib = new ushort[] { (ushort)end4, (ushort)end2, (ushort)end1, (ushort)(end1 + cebSize) };
-    }
-
-    private byte[] BuildRowMatrix(int rowSize, int cebSize, Dictionary<(int, uint), uint> cellHnid)
-    {
-        var buffer = new byte[rowSize * _rows.Count];
-        foreach (var row in _rows)
+        // The first block comes last.
+        public void HeapBlock(int index, byte[] block)
         {
-            int baseOff = row.RowIndex * rowSize;
-            var w = new SpanWriter(buffer.AsSpan(baseOff, rowSize));
-            // dwRowID at offset 0 (also the LtpRowId cell).
-            w.Seek(0); w.WriteUInt32(row.RowId);
-            // LtpRowVer carries a row version: the one given (a row taken over from another table), else the index.
-            w.Seek(4);
-            w.WriteUInt32(row.Cells.TryGetValue(TagLtpRowVer, out var version) && version.Length >= 4
-                ? BitConverter.ToUInt32(version, 0)
-                : (uint)row.RowIndex);
-
-            int cebOff = rowSize - cebSize;
-            foreach (var col in _columns)
-            {
-                bool present = col.IBit <= 1 || row.Cells.ContainsKey(col.Tag);
-                if (col.IBit > 1 && present)
-                    WriteCell(buffer, baseOff + col.IbData, col, row, cellHnid);
-                if (present)
-                    buffer[baseOff + cebOff + (col.IBit / 8)] |= (byte)(1 << (7 - (col.IBit % 8)));
-            }
+            if (index == 0) HeapBlocks.Insert(0, block);
+            else HeapBlocks.Add(block);
         }
-        return buffer;
-    }
 
-    private static void WriteCell(byte[] buffer, int offset, Column col, Row row, Dictionary<(int, uint), uint> cellHnid)
-    {
-        row.Cells.TryGetValue(col.Tag, out var data);
-        data ??= Array.Empty<byte>();
-        int fixedSize = PropertyTypes.FixedSize(col.Type);
-        if (fixedSize >= 0 && fixedSize <= 8)
-        {
-            int n = Math.Min(data.Length, col.CbData);
-            Array.Copy(data, 0, buffer, offset, n); // remaining bytes stay zero
-        }
-        else
-        {
-            uint hnid = cellHnid.TryGetValue((row.RowIndex, col.Tag), out var v) ? v : 0u;
-            new SpanWriter(buffer.AsSpan(offset, 4)).WriteUInt32(hnid);
-        }
-    }
+        public void RowBlock(byte[] rows, bool last) => RowBlocks.Add(rows);
 
-    private List<byte[]> BuildRowIdRecords()
-    {
-        var ordered = _rows.OrderBy(r => r.RowId).ToList();
-        var records = new List<byte[]>(ordered.Count);
-        foreach (var r in ordered)
-        {
-            var rec = new byte[8];
-            var w = new SpanWriter(rec);
-            w.WriteUInt32(r.RowId);
-            w.WriteUInt32((uint)r.RowIndex);
-            records.Add(rec);
-        }
-        return records;
-    }
-
-    private static byte[] BuildBthHeader(byte cbKey, byte cbEnt, byte bIdxLevels, Hid hidRoot)
-    {
-        var buffer = new byte[8];
-        var w = new SpanWriter(buffer);
-        w.WriteByte(BthType);
-        w.WriteByte(cbKey);
-        w.WriteByte(cbEnt);
-        w.WriteByte(bIdxLevels);
-        w.WriteUInt32(hidRoot.Value);
-        return buffer;
-    }
-
-    private byte[] BuildTcInfo(ushort[] rgib, Hid hidRowIndex, uint hnidRows)
-    {
-        var sortedCols = _columns.OrderBy(c => c.Tag).ToList();
-        var buffer = new byte[22 + sortedCols.Count * 8];
-        var w = new SpanWriter(buffer);
-        w.WriteByte(TcType);
-        w.WriteByte((byte)_columns.Count);
-        for (int i = 0; i < 4; i++) w.WriteUInt16(rgib[i]);
-        w.WriteUInt32(hidRowIndex.Value);
-        w.WriteUInt32(hnidRows);
-        w.WriteUInt32(0); // hidIndex (deprecated)
-        foreach (var c in sortedCols)
-        {
-            w.WriteUInt32(c.Tag);
-            w.WriteUInt16(c.IbData);
-            w.WriteByte(c.CbData);
-            w.WriteByte(c.IBit);
-        }
-        return buffer;
+        public void LargeCell(Nid nid, byte[] data) => Subnodes.Add(new LtpSubnode(nid, data));
     }
 }
