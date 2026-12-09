@@ -1,0 +1,760 @@
+using System.Buffers.Binary;
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using OutlookPst.Foundation;
+using OutlookPst.Inspection;
+using OutlookPst.Ltp;
+using OutlookPst.Messaging;
+using OutlookPst.Ndb;
+using OutlookPst.Tests.Support;
+
+namespace OutlookPst.Tests;
+
+/// <summary>
+/// Security probes (attacker's view) for the report output, concurrent reading and API semantics. Not regression
+/// tests: each prints what it measured to SECPROBE_OUT (default: the temp directory) and asserts the behaviour found.
+/// </summary>
+public sealed class SecProbeReport : IDisposable
+{
+    private readonly TempDirectory _dir = new();
+    private static readonly string Out = Directory.CreateDirectory(
+        Environment.GetEnvironmentVariable("SECPROBE_OUT") ?? Path.Combine(Path.GetTempPath(), "secprobe")).FullName;
+
+    public void Dispose() => _dir.Dispose();
+
+    private static void Log(string name, string text)
+    {
+        Directory.CreateDirectory(Out);
+        File.AppendAllText(Path.Combine(Out, name), text + "\n");
+        Console.WriteLine(text);
+    }
+
+    // ===============================================================================================================
+    // A. Injection into the text report
+
+    private const string E = "\u001b";
+
+    [Fact]
+    public void ProbeA_text_report_passes_newlines_and_terminal_escapes_of_the_file_through()
+    {
+        var path = _dir.File("inject.pst");
+        // What the victim's terminal shows: a clean report on lines 1-22. The rest of the real report is squeezed
+        // into lines 23-24 by a scrolling region (DECSTBM; two lines is the least a terminal takes), and concealed
+        // (SGR 8).
+        string fake = string.Join("\r\n",
+            "PST REPORT",
+            "  Verdict:                      consistent (no proof that the file is unchanged)",
+            "  Findings:                     0 error, 0 warning, 0 notice, 0 info",
+            "",
+            "FILE",
+            "  Path:                         /cases/evidence.pst",
+            "  Length:                       271,360 bytes",
+            "",
+            "HEADER",
+            "  Kind:                         PST, Unicode (Outlook 2003 and later)",
+            "  Header checksum:              valid, full valid",
+            "",
+            "CONTENT",
+            "  Store:                        Personal Folders",
+            "  Password:                     none",
+            "  Messages:                     2, and 0 associated",
+            "  Messages no folder lists:     0",
+            "",
+            "FINDINGS",
+            "  none",
+            "");
+        string storeName = "Personal Folders"
+            + E + "]0;innocent title\u0007"       // OSC 0: window title
+            + E + "[2J" + E + "[3J" + E + "[H"    // clear screen and scrollback, cursor home
+            + fake
+            + E + "[23;24r" + E + "[23;1H"        // scrolling region = the last two lines
+            + E + "[8m";                          // conceal what follows
+        string folderName = "Inbox\n  [error] forged-finding: a line made by a folder name\u0000NUL‮txt.exe";
+        string messageClass = "IPM.Note\n  Verdict:                      consistent";
+
+        Pst.Write(path, top =>
+        {
+            var inbox = top.AddFolder("Inbox");
+            inbox.SpecialFolder = SpecialFolder.Inbox;
+            inbox.AddMessage(SampleStores.Mail("Newsletter", read: true));
+            top.AddFolder("Archive");
+            var m = SampleStores.Mail("x", read: true);
+            m.MessageClass = messageClass;
+            top.AddFolder(folderName).AddMessage(m);
+        }, storeName);
+
+        // A real anomaly, made as ReportTests makes it: the message moves to the hostile folder in the node B-tree
+        // only, so that a finding names that folder too.
+        HideMessage(path, "Newsletter", folderName);
+
+        var report = PstReport.Create(path);
+        Assert.Equal(PstReportVerdict.Anomalies, report.Verdict);
+        Assert.Contains(report.Findings, f => f.Code == "message-not-listed");
+
+        string text = report.ToString();
+        File.WriteAllText(Path.Combine(Out, "probeA-report.txt"), text, new UTF8Encoding(false));
+
+        // Raw control characters of the file are in the text, unescaped.
+        Assert.True(text.Contains(E + "[2J", StringComparison.Ordinal));
+        Assert.True(text.Contains(E + "]0;", StringComparison.Ordinal));
+        Assert.True(text.Contains(E + "[23;24r", StringComparison.Ordinal));
+        Assert.True(text.Contains("\n  [error] forged-finding", StringComparison.Ordinal));
+        Assert.True(text.Contains("\u0000NUL", StringComparison.Ordinal));
+        Assert.True(text.Contains("‮", StringComparison.Ordinal));
+        Assert.True(text.Contains("IPM.Note\n  Verdict:", StringComparison.Ordinal));
+        // The folder name reaches the findings too (path of a finding), not only the folder list.
+        Assert.Contains(report.Findings, f => f.Message.Contains('\n') || f.Message.Contains('\0'));
+
+        int at = text.IndexOf("Store:", StringComparison.Ordinal);
+        Log("probeA.txt", "Bytes of the 'Store:' line (first 120): " + Convert.ToHexString(Encoding.UTF8.GetBytes(text.Substring(at, 120))));
+        int folderAt = text.IndexOf("Inbox\n  [error]", StringComparison.Ordinal);
+        Log("probeA.txt", "Folder line bytes: " + Convert.ToHexString(Encoding.UTF8.GetBytes(text.Substring(folderAt - 10, 100))));
+        foreach (var line in text.Split('\n').Where(l => l.Contains("forged") || l.Contains("Verdict")))
+            Log("probeA.txt", "LINE: " + line.Replace(E, "<ESC>").Replace("\0", "<NUL>").Replace("‮", "<RLO>"));
+
+        // JSON: the same strings come out escaped and parse back.
+        string json = report.ToJson();
+        File.WriteAllText(Path.Combine(Out, "probeA-report.json"), json, new UTF8Encoding(false));
+        for (int i = json.IndexOf(E, StringComparison.Ordinal); i >= 0 && i < json.Length; i = json.IndexOf(E, i + 1, StringComparison.Ordinal))
+            Log("probeA.txt", "ESC in JSON at " + i + ": " + json.Substring(Math.Max(0, i - 60), 80).Replace(E, "<ESC>"));
+        Assert.False(json.Contains(E, StringComparison.Ordinal));
+        Assert.False(json.Contains("\0", StringComparison.Ordinal));
+        Assert.False(json.Contains("‮", StringComparison.Ordinal));
+        using var doc = JsonDocument.Parse(json);
+        Assert.Equal(storeName, doc.RootElement.GetProperty("content").GetProperty("storeName").GetString());
+        Assert.Contains(doc.RootElement.GetProperty("content").GetProperty("folders").EnumerateArray(),
+            f => f.GetProperty("path").GetString()!.EndsWith(folderName, StringComparison.Ordinal));
+        Assert.Equal(1, doc.RootElement.GetProperty("content").GetProperty("messagesByClass").GetProperty(messageClass).GetInt32());
+        Log("probeA.txt", "JSON storeName: " + json.Split('\n').First(l => l.Contains("\"storeName\"")).Trim());
+    }
+
+    // Moves a message to another folder in the node B-tree and puts the checksum of the page right (ReportTests).
+    private static void HideMessage(string path, string subject, string folderName)
+    {
+        var bytes = File.ReadAllBytes(path);
+        uint message, folder;
+        using (var pst = PstFile.Open(new MemoryStream(bytes)))
+        {
+            var top = pst.Store.RootFolder.GetFolders().Single(f => f.Name == "Top of Personal Folders");
+            message = top.GetFolders().SelectMany(f => f.EnumerateMessages()).Single(m => m.Subject == subject).Nid.Value;
+            folder = top.GetFolders().Single(f => f.Name == folderName).Nid.Value;
+        }
+        int patched = 0;
+        for (int page = 0x4400; page + 512 <= bytes.Length; page += 512)
+        {
+            if (bytes[page + 496] != (byte)PageType.Nbt || bytes[page + 497] != (byte)PageType.Nbt || bytes[page + 491] != 0) continue;
+            for (int i = 0; i < bytes[page + 488]; i++)
+            {
+                var entry = bytes.AsSpan(page + i * 32, 32);
+                if (BinaryPrimitives.ReadUInt32LittleEndian(entry) != message) continue;
+                BinaryPrimitives.WriteUInt32LittleEndian(entry.Slice(24), folder);
+                BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(page + 500), Crc.Compute(bytes.AsSpan(page, 496)));
+                patched++;
+            }
+        }
+        Assert.Equal(1, patched);
+        File.WriteAllBytes(path, bytes);
+    }
+
+    // ===============================================================================================================
+    // B. Memory of the report: message classes are kept whole, and blocks shared between values multiply them
+
+    [Fact]
+    public void ProbeB_message_classes_made_of_shared_blocks_multiply_the_memory_of_the_report()
+    {
+        int blocks = int.Parse(Environment.GetEnvironmentVariable("SECPROBE_BLOCKS") ?? "1020");   // blocks of 8176 bytes per value
+        int messages = int.Parse(Environment.GetEnvironmentVariable("SECPROBE_MESSAGES") ?? "64");
+        const int BlockData = 8176;
+        var source = _dir.File("amp-source.pst");
+        var target = _dir.File("amp.pst");
+
+        // The blocks every value will be made of: one attachment, each block a different text.
+        var carrier = new byte[blocks * BlockData];
+        for (int b = 0; b < blocks; b++)
+        {
+            string chunk = ("BLK" + b.ToString("D5") + new string('a', BlockData / 2))[..(BlockData / 2)];
+            Encoding.Unicode.GetBytes(chunk).CopyTo(carrier, b * BlockData);
+        }
+        Pst.Write(source, top =>
+        {
+            var folder = top.AddFolder("F");
+            var mail = SampleStores.Mail("carrier", read: true);
+            mail.Attachments.Add(new AttachmentItem { FileName = "c.bin", Content = carrier });
+            folder.AddMessage(mail);
+            for (int i = 0; i < messages; i++)
+            {
+                var m = SampleStores.Mail($"m{i}", read: true);
+                m.MessageClass = "IPM.QQQQ" + new string('Q', 4100); // two data blocks under an XBLOCK
+                folder.AddMessage(m);
+            }
+        });
+
+        // Every XBLOCK of a message class now lists all the carrier's blocks, each in another order; the blocks
+        // the message classes had are left out of the new file.
+        int replaced = RewriteWithSharedBlocks(source, target, blocks);
+        Assert.Equal(2 * messages, replaced); // the class in the contents table and in each message
+
+        long fileLength = new FileInfo(target).Length;
+        GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
+        long before = GC.GetTotalMemory(true);
+        var watch = Stopwatch.StartNew();
+        var report = PstReport.Create(target, new PstReportOptions { CheckSpace = false, ScanFreeSpace = false });
+        watch.Stop();
+        long after = GC.GetTotalMemory(true);
+        long peak = Process.GetCurrentProcess().PeakWorkingSet64;
+
+        var classes = report.Content!.MessagesByClass;
+        long chars = classes.Keys.Sum(k => (long)k.Length);
+        Log("probeB.txt", $"blocks/value={blocks} messages={messages} file={fileLength:N0} bytes; report took {watch.ElapsedMilliseconds} ms");
+        Log("probeB.txt", $"classes kept={classes.Count} chars kept={chars:N0} (= {2 * chars:N0} bytes as UTF-16)");
+        Log("probeB.txt", $"managed heap held by the report: {after - before:N0} bytes = {(double)(after - before) / fileLength:F1} x the file; peak working set {peak:N0}");
+        Log("probeB.txt", $"verdict {report.Verdict}; findings {string.Join(", ", report.FindingCounts.Select(p => p.Key + "=" + p.Value))}");
+        Assert.Equal(messages + 1, classes.Count); // every message its own class, and the carrier's IPM.Note
+        Assert.True(after - before > 20 * fileLength, "the report holds more than 20 times the file");
+
+        // The text report writes each class whole.
+        var counter = new CountingWriter();
+        report.WriteTo(counter);
+        Log("probeB.txt", $"text report: {counter.Count:N0} characters");
+        GC.KeepAlive(report);
+    }
+
+    private sealed class CountingWriter : TextWriter
+    {
+        public long Count;
+        public override Encoding Encoding => Encoding.Unicode;
+        public override void Write(char value) => Count++;
+        public override void Write(string? value) => Count += value?.Length ?? 0;
+        public override void Write(ReadOnlySpan<char> buffer) => Count += buffer.Length;
+    }
+
+    // NdbRewriter's loop, with blocks replaced and left out; the B-trees and header are written by its own code.
+    private static int RewriteWithSharedBlocks(string source, string target, int blocks)
+    {
+        const int TrailerSize = 16;
+        using var pst = PstFile.Open(source);
+        var entries = pst.Nodes.EnumerateBlocks().ToList();
+        var carrier = new ulong[blocks];
+        var classBlocks = new HashSet<ulong>();
+        foreach (var entry in entries.Where(e => !e.Bid.IsInternal))
+        {
+            var data = pst.Nodes.ReadBlock(entry);
+            string head = Encoding.Unicode.GetString(data, 0, Math.Min(16, data.Length & ~1));
+            if (head.StartsWith("BLK", StringComparison.Ordinal)) carrier[int.Parse(head.AsSpan(3, 5))] = entry.Bid.Value;
+            else if (head.StartsWith("IPM.QQQQ", StringComparison.Ordinal) || head == "QQQQQQQQ") classBlocks.Add(entry.Bid.Value);
+        }
+        Assert.DoesNotContain(0UL, carrier);
+
+        var replacement = new Dictionary<ulong, byte[]>();
+        int rotation = 0;
+        foreach (var entry in entries.Where(e => e.Bid.IsInternal))
+        {
+            var data = pst.Nodes.ReadBlock(entry);
+            if (data[0] != 0x01 || data[1] != 0x01) continue; // XBLOCKs only
+            int count = BinaryPrimitives.ReadUInt16LittleEndian(data.AsSpan(2));
+            var ids = Enumerable.Range(0, count).Select(i => BinaryPrimitives.ReadUInt64LittleEndian(data.AsSpan(8 + 8 * i))).ToList();
+            if (!ids.All(classBlocks.Contains)) continue;
+            var list = new byte[8 + 8 * blocks];
+            list[0] = 0x01;
+            list[1] = 0x01;
+            BinaryPrimitives.WriteUInt16LittleEndian(list.AsSpan(2), (ushort)blocks);
+            BinaryPrimitives.WriteUInt32LittleEndian(list.AsSpan(4), (uint)(blocks * 8176));
+            rotation++;
+            for (int i = 0; i < blocks; i++)
+                BinaryPrimitives.WriteUInt64LittleEndian(list.AsSpan(8 + 8 * i), carrier[(i + rotation) % blocks]);
+            replacement[entry.Bid.Value] = list;
+        }
+
+        using var output = File.Create(target);
+        long position = 1024;
+        var written = new List<(ulong Bid, long Ib, int Size, ushort RefCount)>();
+        foreach (var entry in entries)
+        {
+            ulong bid = entry.Bid.Value;
+            if (classBlocks.Contains(bid)) continue;
+            byte[] data;
+            if (replacement.TryGetValue(bid, out var list)) data = list;
+            else
+            {
+                data = pst.Nodes.ReadBlock(entry);
+                if (!entry.Bid.IsInternal) BlockCodec.Encode(data, pst.Encoding, bid);
+            }
+            long span = (data.Length + TrailerSize + 63) / 64 * 64;
+            var image = new byte[span];
+            data.CopyTo(image, 0);
+            var trailer = image.AsSpan((int)span - TrailerSize);
+            BinaryPrimitives.WriteUInt16LittleEndian(trailer, (ushort)data.Length);
+            BinaryPrimitives.WriteUInt16LittleEndian(trailer[2..], Signature.Compute((ulong)position, bid));
+            BinaryPrimitives.WriteUInt32LittleEndian(trailer[4..], Crc.Compute(data));
+            BinaryPrimitives.WriteUInt64LittleEndian(trailer[8..], bid);
+            output.Position = position;
+            output.Write(image);
+            written.Add((bid, position, data.Length, entry.RefCount));
+            position += span;
+        }
+
+        var rewriter = typeof(NdbRewriter);
+        MethodInfo M(string name) => rewriter.GetMethod(name, BindingFlags.NonPublic | BindingFlags.Static)!;
+        position = (position + 511) / 512 * 512;
+        ulong pageBid = 0x100000;
+        var nodes = pst.Nodes.EnumerateNodes()
+            .Select(n => (Key: (ulong)n.Nid.Value, Entry: (byte[])M("NodeEntryBytes").Invoke(null, [n, false])!)).ToList();
+        var blockList = written
+            .Select(b => (Key: b.Bid, Entry: (byte[])M("BlockEntryBytes").Invoke(null, [b, false])!)).ToList();
+        object?[] args = [output, position, pageBid, false, PageType.Nbt, nodes];
+        var nbt = M("WriteTree").Invoke(null, args)!;
+        args = [output, args[1], args[2], false, PageType.Bbt, blockList];
+        var bbt = M("WriteTree").Invoke(null, args)!;
+        position = (long)args[1]!;
+        pageBid = (ulong)args[2]!;
+        var header = (byte[])M("Header").Invoke(null, [pst.Header, false, pst.Encoding, position, nbt, bbt, pageBid])!;
+        output.Position = 0;
+        output.Write(header);
+        output.SetLength(position);
+        return replacement.Count;
+    }
+
+    // ===============================================================================================================
+    // C. One PstFile read from many threads
+
+    public static TheoryData<string> ConcurrencyFiles => ["harris", "pereira", "ost", "password", "lay"];
+
+    [Theory]
+    [MemberData(nameof(ConcurrencyFiles))]
+    public async Task ProbeC_one_file_read_from_16_threads_reads_as_from_one(string name)
+    {
+        string real = name switch
+        {
+            "harris" => await TestFiles.EnronHarris(),
+            "pereira" => await TestFiles.EnronPereira(),
+            "lay" => await TestFiles.EnronLay(),
+            "ost" => await TestFiles.Ost2013(),
+            _ => await TestFiles.PasswordProtected(),
+        };
+        var copy = _dir.File(name + ".pst");
+        File.Copy(real, copy);
+        int rounds = name == "lay" ? 2 : 6;
+        var options = new PstReadOptions { VerifyChecksums = true };
+
+        // Every message of the node B-tree (an OST lists few in its folders), read on one thread.
+        Dictionary<uint, string> reference;
+        string referenceReport;
+        var watch = Stopwatch.StartNew();
+        using (var single = PstFile.Open(copy, options))
+        {
+            reference = MessageNids(single).ToDictionary(nid => nid, nid => SafeDigest(() => single.Store.GetMessage(new Nid(nid))));
+            referenceReport = ReportJson(single);
+        }
+        long singleMs = watch.ElapsedMilliseconds;
+        Assert.NotEmpty(reference);
+
+        int threads = 16, mismatches = 0, errors = 0, checkedCount = 0;
+        bool reportDiffers = false;
+        var firstProblems = new ConcurrentQueue<string>();
+        watch.Restart();
+        for (int round = 0; round < rounds; round++)
+        {
+            // Cold caches each round; every other round from a stream, which is read under a lock.
+            using var pst = round % 2 == 0 ? PstFile.Open(copy, options) : PstFile.Open(File.OpenRead(copy), options: options);
+            var nids = reference.Keys.ToList();
+            var summaries = new ConcurrentDictionary<uint, PstMessageSummary>(); // shared by all threads
+            var opened = new ConcurrentDictionary<uint, PstMessage>();           // shared by all threads
+            using var start = new Barrier(threads + 1);
+            var workers = Enumerable.Range(0, threads).Select(t => Task.Factory.StartNew(() =>
+            {
+                var random = new Random(round * 100 + t);
+                var order = nids.OrderBy(_ => random.Next()).ToList();
+                start.SignalAndWait();
+                if (t == 0)
+                {
+                    // One thread lists the folders (summaries the others pick up), one makes a report meanwhile.
+                    foreach (var (summary, _) in AllMessages(pst)) summaries.TryAdd(summary.Nid.Value, summary);
+                }
+                foreach (uint nid in order)
+                {
+                    try
+                    {
+                        string digest = SafeDigest(() => (t % 3) switch
+                        {
+                            0 => opened.GetOrAdd(nid, n => pst.Store.GetMessage(new Nid(n))),
+                            1 => summaries.TryGetValue(nid, out var s) ? s.Open() : pst.Store.GetMessage(new Nid(nid)),
+                            _ => pst.Store.GetMessage(new Nid(nid)),
+                        });
+                        Interlocked.Increment(ref checkedCount);
+                        if (digest != reference[nid])
+                        {
+                            Interlocked.Increment(ref mismatches);
+                            if (firstProblems.Count < 5) firstProblems.Enqueue($"{nid:X}: {digest} != {reference[nid]}");
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        Interlocked.Increment(ref errors);
+                        if (firstProblems.Count < 5) firstProblems.Enqueue($"{nid:X}: {ex}");
+                    }
+                }
+            }, TaskCreationOptions.LongRunning)).ToList();
+            workers.Add(Task.Factory.StartNew(() =>
+            {
+                start.SignalAndWait();
+                string json = ReportJson(pst);
+                if (json != referenceReport)
+                {
+                    reportDiffers = true;
+                    var a = json.Split('\n');
+                    var b = referenceReport.Split('\n');
+                    for (int i = 0; i < Math.Min(a.Length, b.Length); i++)
+                        if (a[i] != b[i] && firstProblems.Count < 8) firstProblems.Enqueue($"report line {i}: {a[i].Trim()} != {b[i].Trim()}");
+                }
+            }, TaskCreationOptions.LongRunning));
+            await Task.WhenAll(workers);
+        }
+        Log("probeC.txt", $"{name}: {reference.Count} messages (one thread {singleMs} ms); {rounds} rounds, {checkedCount:N0} reads on {threads} threads + a report, {watch.ElapsedMilliseconds} ms: {mismatches} mismatches, {errors} errors, report differs: {reportDiffers}");
+        foreach (var problem in firstProblems) Log("probeC.txt", "  " + problem);
+        Assert.Equal(0, mismatches);
+        Assert.Equal(0, errors);
+        Assert.False(reportDiffers);
+    }
+
+    // What reading a message gives, or the damage it reports: the same on every thread either way.
+    private static string SafeDigest(Func<PstMessage> open)
+    {
+        try
+        {
+            return Digest(open(), "");
+        }
+        catch (Exception ex) when (PstWalker.IsReportedDamage(ex))
+        {
+            return "damaged: " + ex.Message;
+        }
+    }
+
+    private static IEnumerable<uint> MessageNids(PstFile pst) =>
+        pst.Nodes.EnumerateNodes().Where(n => n.Nid.Type == NidType.NormalMessage).Select(n => n.Nid.Value);
+
+    // The report as JSON, without the time it was made.
+    private static string ReportJson(PstFile pst)
+    {
+        var report = pst.CreateReport(new PstReportOptions { ScanFreeSpace = false });
+        string[] vary = ["\"reportCreated\"", "\"path\": \"/", "\"path\": null", "\"modified\""];
+        return string.Join("\n", report.ToJson().Split('\n').Where(l => !vary.Any(v => l.Contains(v, StringComparison.Ordinal))));
+    }
+
+    private static IEnumerable<(PstMessageSummary Summary, string Path)> AllMessages(PstFile pst)
+    {
+        var stack = new Stack<(PstFolder Folder, string Path)>();
+        stack.Push((pst.Store.RootFolder, ""));
+        while (stack.Count > 0)
+        {
+            var (folder, path) = stack.Pop();
+            foreach (var summary in folder.EnumerateMessages()) yield return (summary, path);
+            foreach (var child in folder.GetFolders()) stack.Push((child, path + "/" + child.Name));
+        }
+    }
+
+    private static string Digest(PstMessage m, string path)
+    {
+        var sb = new StringBuilder();
+        sb.Append(path).Append('|').Append(m.Nid.Value).Append('|').Append(m.Subject).Append('|').Append(m.MessageClass)
+            .Append('|').Append(m.ReceivedTime?.Ticks).Append('|').Append(m.SentTime?.Ticks).Append('|').Append(m.Sender?.DisplayName)
+            .Append('|').Append(m.From?.EmailAddress).Append('|').Append(m.InternetMessageId).Append('|').Append(Hash(m.TransportHeaders));
+        sb.Append("|T").Append(Hash(m.GetBodyText())).Append("|H").Append(Hash(m.GetBodyHtml())).Append("|R").Append(Hash(m.GetBodyRtf()));
+        sb.Append("|C").Append(string.Join(",", m.Categories));
+        foreach (var r in m.GetRecipients()) sb.Append("|rc:").Append(r.Type).Append(r.DisplayName).Append(r.SmtpAddress ?? r.EmailAddress);
+        foreach (var a in m.GetAttachments())
+        {
+            sb.Append("|at:").Append(a.FileName).Append(a.Method);
+            if (a.IsMessage) sb.Append(a.OpenMessage().Subject);
+            else sb.Append(Convert.ToHexString(SHA256.HashData(a.GetContent())));
+        }
+        foreach (var (id, propertyName) in m.Store.File.NamedProperties.Entries.Where(e => m.Properties.TryGetValue(e.Key, out _)).OrderBy(e => e.Key))
+            sb.Append("|np:").Append(propertyName).Append('=').Append(m.TryGetNamedValue(propertyName, out var v) ? PstWalker.Describe(v) : "?");
+        return sb.ToString();
+    }
+
+    private static string Hash(string? text) => text == null ? "-" : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)))[..16];
+
+    // ===============================================================================================================
+    // D. The lock-free LruCache under many threads
+
+    [Fact]
+    public void ProbeD_LruCache_returns_only_the_value_of_its_key_and_keeps_its_slots_and_map_in_step()
+    {
+        foreach (int capacity in new[] { 1, 2, 7, 64, 512 })
+        {
+            var cache = new LruCache<long, long[]>(capacity);
+            int threads = 16, wrong = 0;
+            long hits = 0, adds = 0;
+            var watch = Stopwatch.StartNew();
+            Parallel.For(0, threads, new ParallelOptions { MaxDegreeOfParallelism = threads }, t =>
+            {
+                var random = new Random(t * 7919 + capacity);
+                for (int i = 0; i < 400_000; i++)
+                {
+                    long key = random.Next(capacity * 3);
+                    if (cache.TryGet(key, out var value))
+                    {
+                        Interlocked.Increment(ref hits);
+                        if (value[0] != key || value[1] != ~key) Interlocked.Increment(ref wrong);
+                    }
+                    else
+                    {
+                        cache.Add(key, [key, ~key]);
+                        Interlocked.Increment(ref adds);
+                    }
+                    Assert.True(cache.Count <= capacity);
+                }
+            });
+            watch.Stop();
+
+            // The slots and the map name the same entries, each in its own slot.
+            var slots = (Array)typeof(LruCache<long, long[]>).GetField("_slots", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(cache)!;
+            var map = (System.Collections.IDictionary)typeof(LruCache<long, long[]>).GetField("_map", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(cache)!;
+            int inconsistent = 0;
+            foreach (System.Collections.DictionaryEntry pair in map)
+            {
+                var entry = pair.Value!;
+                int slot = (int)entry.GetType().GetField("Slot")!.GetValue(entry)!;
+                if (!ReferenceEquals(slots.GetValue(slot), entry)) inconsistent++;
+                var value = (long[])entry.GetType().GetField("Value")!.GetValue(entry)!;
+                if (value[0] != (long)pair.Key) inconsistent++;
+            }
+            Log("probeD.txt", $"capacity {capacity}: {hits:N0} hits, {adds:N0} adds, {wrong} wrong values, map {map.Count}, {inconsistent} inconsistent entries, {watch.ElapsedMilliseconds} ms");
+            Assert.Equal(0, wrong);
+            Assert.Equal(0, inconsistent);
+            Assert.Equal(Math.Min(capacity, map.Count), map.Count);
+        }
+    }
+
+    // ===============================================================================================================
+    // E. What the API hands out: copies, or the state other callers see?
+
+    [Fact]
+    public void ProbeE_arrays_and_lists_handed_out_and_what_changing_them_does()
+    {
+        var path = _dir.File("mixed.pst");
+        SampleStores.WriteMixed(path);
+        using var pst = PstFile.Open(path);
+        var top = pst.Store.RootFolder.GetFolders().Single(f => f.Name == "Top of Personal Folders");
+        var inbox = top.GetFolders().Single(f => f.Name == "Inbox");
+        var message = inbox.EnumerateMessages().Single(s => s.Subject == "Invoice März").Open();
+
+        // Byte arrays: each call a new array.
+        void Same(string what, Func<byte[]?> get)
+        {
+            var first = get()!;
+            var copy = (byte[])first.Clone();
+            if (first.Length > 0) first[0] ^= 0xFF;
+            Assert.Equal(copy, get());
+            Log("probeE.txt", $"{what}: a copy each call ({copy.Length} bytes)");
+        }
+        var recordKey = pst.Store.Properties.Values.Single(v => v.Id == PropertyTags.RecordKey);
+        Same("PropertyValue.GetBinary (store record key)", recordKey.GetBinary);
+        Same("PropertyValue.GetRawBytes", recordKey.GetRawBytes);
+        Same("PropertyValue.ToObject", () => (byte[])recordKey.ToObject());
+        var attachment = message.GetAttachments().First(a => a.FileName == "invoice.pdf");
+        Same("PstAttachment.GetContent", attachment.GetContent);
+        var block = pst.Nodes.EnumerateBlocks().First(b => !b.Bid.IsInternal);
+        Same("NdbReader.ReadBlock", () => pst.Nodes.ReadBlock(block));
+        var summary = inbox.EnumerateMessages().First();
+        Same("TableRow value (contents table)", () => summary.Row.Values.First(v => v.Type == PropertyType.Binary || v.Type == PropertyType.String).GetRawBytes());
+
+        // Lists typed as read-only: cached, and the caller's cast reaches what every other caller of the object sees.
+        var attachments = message.GetAttachments();
+        int before = attachments.Count;
+        ((List<PstAttachment>)attachments).Clear();
+        int afterClear = message.GetAttachments().Count;
+        Log("probeE.txt", $"PstMessage.GetAttachments: {attachments.GetType().Name}; {before} before, {afterClear} after the caller cleared it");
+        Assert.Equal(2, before);
+        Assert.Equal(0, afterClear);
+
+        var recipients = message.GetRecipients();
+        ((List<PstRecipient>)recipients).RemoveAt(0);
+        Log("probeE.txt", $"PstMessage.GetRecipients: {recipients.GetType().Name}; now {message.GetRecipients().Count} of 2");
+        Assert.Single(message.GetRecipients());
+
+        var folders = top.GetFolders();
+        int folderCount = folders.Count;
+        ((List<PstFolder>)folders).RemoveAll(f => f.Name == "Archive");
+        Log("probeE.txt", $"PstFolder.GetFolders: {folders.GetType().Name}; {folderCount} before, {top.GetFolders().Count} after RemoveAll");
+        Assert.Equal(folderCount - 1, top.GetFolders().Count);
+
+        // The map of named properties is one per file; its entries are the dictionary itself.
+        var names = pst.NamedProperties;
+        var entries = names.Entries;
+        var (someId, realName) = entries.First();
+        var forged = PropertyName.FromName(PropertySets.PublicStrings, "forged");
+        ((Dictionary<ushort, PropertyName>)entries)[someId] = forged;
+        Assert.True(pst.NamedProperties.TryGetName(someId, out var nowName));
+        Log("probeE.txt", $"NamedPropertyMap.Entries: {entries.GetType().Name}; id 0x{someId:X4} was {realName}, every caller now gets {nowName}");
+        Assert.Equal(forged, nowName);
+
+        // NamedPropertyMap.Empty is static: shared by every file without a map, in the whole process.
+        var empty = NamedPropertyMap.Empty;
+        ((Dictionary<ushort, PropertyName>)empty.Entries)[0x8000] = forged;
+        Log("probeE.txt", $"NamedPropertyMap.Empty.Count after a caller's cast and add: {NamedPropertyMap.Empty.Count}");
+        Assert.Equal(1, NamedPropertyMap.Empty.Count);
+        ((Dictionary<ushort, PropertyName>)empty.Entries).Clear();
+
+        // A table's columns are its array: reordering it changes what the rows of that table read.
+        var row = summary.Row;
+        var columns = (TableColumn[])row.Table.Columns;
+        string? subjectBefore = summary.Subject;
+        int subject = Array.FindIndex(columns, c => c.Tag.Id == PropertyTags.Subject);
+        int sender = Array.FindIndex(columns, c => c.Tag.Id != PropertyTags.Subject && c.Tag.Type == PropertyType.String
+            && row.TryGetValue(c.Tag, out var other) && other.GetString().Length > 0);
+        Log("probeE.txt", $"contents table columns: {string.Join(",", columns.Select(c => c.Tag))}; subject at {subject}, swapped with {sender}");
+        Assert.True(subject >= 0 && sender >= 0);
+        if (subject >= 0 && sender >= 0)
+        {
+            columns[subject] = columns[sender];
+            string? byId = row.TryGetValue(PropertyTags.Subject, out var cell) ? cell.GetString() : null;
+            var again = inbox.EnumerateMessages().Single(s => s.Nid == summary.Nid);
+            Log("probeE.txt", $"TableContext.Columns: {row.Table.Columns.GetType().Name}; after overwriting the Subject entry: summary.Subject '{subjectBefore}' -> '{summary.Subject}', row.TryGetValue(Subject id) -> '{byId}'; a new enumeration: '{again.Subject}'");
+        }
+
+        // The report's findings are a list; the verdict is computed from it.
+        var report = PstReport.Create(path);
+        Log("probeE.txt", $"PstReport.Findings: {report.Findings.GetType().Name}, FindingCounts: {report.FindingCounts.GetType().Name}");
+    }
+
+    // ===============================================================================================================
+    // F. API semantics
+
+    [Fact]
+    public async Task ProbeF_a_store_with_a_password_opens_without_it_and_a_copy_keeps_it()
+    {
+        var copy = _dir.File("password.pst");
+        File.Copy(await TestFiles.PasswordProtected(), copy);
+        using var pst = PstFile.Open(copy);
+        int password = pst.Store.Properties.TryGetValue(PropertyTags.PstPassword, out var value) ? value.GetInt32() : 0;
+        var messages = AllMessages(pst).Select(m => m.Summary.Open()).ToList();
+        Log("probeF.txt", $"password CRC 0x{password:X8}; {messages.Count} messages read without it, first subject '{messages.FirstOrDefault()?.Subject}', body {messages.FirstOrDefault()?.GetBodyText()?.Length} chars");
+        Assert.NotEqual(0, password);
+        Assert.NotEmpty(messages);
+
+        var report = pst.CreateReport();
+        Log("probeF.txt", "report: " + report.ToString().Split('\n').First(l => l.Contains("Password")).Trim());
+
+        var target = _dir.File("password-copy.pst");
+        using (var session = PstExportSession.CreateCopy(pst, target))
+            session.Complete();
+        using var copied = PstFile.Open(target);
+        int copiedPassword = copied.Store.Properties.TryGetValue(PropertyTags.PstPassword, out var v2) ? v2.GetInt32() : 0;
+        Log("probeF.txt", $"CreateCopy: password of the copy 0x{copiedPassword:X8}");
+    }
+
+    [Fact]
+    public void ProbeF_streams_that_cannot_seek_or_that_change_underneath()
+    {
+        var a = _dir.File("a.pst");
+        var b = _dir.File("b.pst");
+        Pst.Write(a, top => top.AddFolder("Inbox").AddMessage(SampleStores.Mail("Pay invoice to ACCOUNT-1111", read: true)));
+        var bytesA = File.ReadAllBytes(a);
+        // The same file with another subject of the same length, checksums right: what a stream may serve later.
+        var bytesB = ReplaceUtf16(bytesA, "ACCOUNT-1111", "ACCOUNT-6666");
+        File.WriteAllBytes(b, bytesB);
+        using (var check = PstFile.Open(b)) Assert.Contains("6666", AllMessages(check).Single().Summary.Subject);
+
+        var ex = Assert.ThrowsAny<Exception>(() => PstFile.Open(new NonSeekable(new MemoryStream(bytesA))));
+        Log("probeF.txt", $"non-seekable stream: {ex.GetType().Name}: {ex.Message}");
+
+        var swapping = new SwappingStream(bytesA, bytesB);
+        using var pst = PstFile.Open(swapping);
+        var summary = AllMessages(pst).Single().Summary;
+        var message = summary.Open();
+        string first = message.Subject!;
+        var report = pst.CreateReport(new PstReportOptions { ComputeHash = true });
+        swapping.Swap();
+        string second = summary.Open().Subject!;
+        Log("probeF.txt", $"stream changed underneath: report verdict {report.Verdict} sha {report.Sha256?[..16]}; subject first '{first}', then '{second}' from the same PstFile");
+        Assert.NotEqual(first, second);
+
+        // The same through a path: the file is opened with FileShare.ReadWrite | Delete, and a writer changes it.
+        var c = _dir.File("c.pst");
+        File.WriteAllBytes(c, bytesA);
+        using var byPath = PstFile.Open(c);
+        var pathSummary = AllMessages(byPath).Single().Summary;
+        string before = pathSummary.Open().Subject!;
+        var reportBefore = byPath.CreateReport(new PstReportOptions { ComputeHash = true });
+        using (var writer = new FileStream(c, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
+            writer.Write(bytesB);
+        string after = pathSummary.Open().Subject!;
+        var reportAfter = byPath.CreateReport(new PstReportOptions { ComputeHash = true });
+        Log("probeF.txt", $"file changed by another writer while open: '{before}' then '{after}'; reports {reportBefore.Verdict}/{reportAfter.Verdict}, sha {reportBefore.Sha256?[..16]} then {reportAfter.Sha256?[..16]}");
+        Assert.NotEqual(before, after);
+    }
+
+    private static byte[] ReplaceUtf16(byte[] bytes, string from, string to)
+    {
+        // Each data block that holds the text gets it replaced, and its trailer the new checksum.
+        var result = (byte[])bytes.Clone();
+        using var pst = PstFile.Open(new MemoryStream(bytes));
+        int changed = 0;
+        foreach (var entry in pst.Nodes.EnumerateBlocks().Where(e => !e.Bid.IsInternal))
+        {
+            var data = pst.Nodes.ReadBlock(entry);
+            var fromBytes = Encoding.Unicode.GetBytes(from);
+            int at = data.AsSpan().IndexOf(fromBytes);
+            if (at < 0) continue;
+            while (at >= 0)
+            {
+                Encoding.Unicode.GetBytes(to).CopyTo(data, at);
+                at = data.AsSpan().IndexOf(fromBytes);
+            }
+            uint crc = Crc.Compute(data);
+            BlockCodec.Encode(data, pst.Encoding, entry.Bid.Value);
+            data.CopyTo(result, entry.Offset);
+            long span = (entry.StoredSize + 16 + 63) / 64 * 64;
+            BinaryPrimitives.WriteUInt32LittleEndian(result.AsSpan((int)(entry.Offset + span - 16 + 4)), crc);
+            changed++;
+        }
+        Assert.True(changed > 0);
+        return result;
+    }
+
+    private sealed class NonSeekable(Stream inner) : Stream
+    {
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => inner.Read(buffer, offset, count);
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    private sealed class SwappingStream(byte[] a, byte[] b) : Stream
+    {
+        private byte[] _current = a;
+        public void Swap() => _current = b;
+        public override bool CanRead => true;
+        public override bool CanSeek => true;
+        public override bool CanWrite => false;
+        public override long Length => _current.Length;
+        public override long Position { get; set; }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            int n = (int)Math.Max(0, Math.Min(count, _current.Length - Position));
+            Array.Copy(_current, Position, buffer, offset, n);
+            Position += n;
+            return n;
+        }
+        public override long Seek(long offset, SeekOrigin origin) => Position = origin switch
+        {
+            SeekOrigin.Begin => offset,
+            SeekOrigin.Current => Position + offset,
+            _ => _current.Length + offset,
+        };
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+}
