@@ -1,0 +1,86 @@
+# Differential-Robustness-Test: fünf korrupte Dateien gegen drei Leser
+
+Zu [`security-review-2026-12.md`](security-review-2026-12.md). Die Frage: Sind die leserseitigen Funde (S2, S3,
+S11) Fehler nur von OutlookPst, oder teilen andere PST-Leser sie? Dazu dieselbe fehlerhafte Datei durch drei
+unabhängige Parser schicken und messen, wer abstürzt, wer den Speicher erschöpft und wer sauber ablehnt.
+
+Das ist ein Robustheitstest für Datei-Parser, wie Fuzzing. Die Dateien sind fehlerhafte Dokumente, keine Exploits.
+Sie liegen nur lokal (Scratchpad), nicht im Repo.
+
+## Die drei Leser
+
+| Leser | Sprache | Herkunft |
+|---|---|---|
+| **OutlookPst** | C# | dieses Projekt (Commit `6165a14`, nach S1) |
+| **XstReader** 1.0.6 | C# | unabhängig, teilt keinen Code (ohnehin schon Test-Orakel) |
+| **libpst** 0.6.76 (`readpst`) | C | seit Jahren verbreitet, deskriptorbasiert |
+
+## Die fünf Dateien
+
+Erzeugt mit dem Synth-NDB-Builder aus `security-review-2026-12-repro/SecProbeReader.cs.txt`
+(`[Fact] GenerateCorruptFiles`, Ziel über `CORRUPT_OUT`):
+
+1. `01-named-property-bomb.pst` (308 KB) – Named-Property-Map mit 32768 Einträgen auf einen 8-KiB-Namen (S2).
+2. `02-phantom-row-count.pst` (1,7 MB) – Wurzel-Hierarchietabelle, die 100 Mio. Zeilen behauptet; die Blöcke
+   fehlen (S3).
+3. `03-phantom-row-count-4k.ost` (2,2 MB) – dasselbe als 4K-OST, ~1,06 Mrd. Zeilen (S3).
+4. `04-folder-self-cycle.pst` (271 KB) – ein Ordner, dessen Hierarchietabelle ihn selbst als Kind listet (S11).
+5. `05-truncated-after-header.pst` (18 KB) – gültiger Header, Datei danach abgeschnitten (Grundlinie).
+
+## Der Rahmen
+
+Jeder Leser läuft über alle Daten der Datei (Ordner, Nachrichten, Texte, Empfänger, Anhänge), in einem eigenen
+Prozess, gedeckelt auf **1 GiB** (verwalteter Heap für .NET per `DOTNET_GCHeapHardLimit`, 2 GB virtuell für
+`readpst` per `ulimit -v`), mit **60 s** Zeitgrenze und hartem Abbruch über 3 GiB RSS. Der .NET-Harness ruft
+OutlookPst und XstReader über dieselbe Schleife auf (`harness/Program.cs`), `readpst -o <tmp> -q -e`. Die Spitze ist
+`VmHWM` aus `/proc`. Der Ordner-Zyklus (4) würde einen rekursiven Walker in den Stacküberlauf treiben; der Harness
+bricht bei Tiefe 10.000 selbst ab, damit der Testprozess überlebt — der Abbruch zeigt also, dass der Leser dem
+Zyklus folgt.
+
+## Ergebnis
+
+| Datei | OutlookPst (6165a14) | XstReader 1.0.6 | libpst 0.6.76 |
+|---|---|---|---|
+| 01 named-property-bomb | ⚠️ **266 MiB** (870× der Datei), ok | 41 MiB, ok | 2 MiB, ok (11,5 s) |
+| 02 phantom-rows (Unicode) | ⚠️ ~0,8 GB angefordert, dann `PstFormatException` | 7 MiB, leer | 2 MiB, ok |
+| 03 phantom-rows (4K) | ❌ **OutOfMemory** (Prozess tot) | 9 MiB, leer | 2 MiB, ok |
+| 04 folder-self-cycle | ❌ folgt dem Zyklus (Abbruch bei Tiefe 10.000) | ❌ folgt dem Zyklus | ✅ ok |
+| 05 truncated | ✅ `PstFormatException` | ✅ `XstException` | ✅ „Could not get root record“ |
+
+## Was das zeigt
+
+* **S2 und S3 sind OutlookPst-eigen.** Bei 01 hält OutlookPst 266 MiB, wo XstReader 41 MiB und libpst 2 MiB
+  brauchen. Bei 03 stirbt nur OutlookPst (OOM); die beiden anderen geben eine leere Liste bzw. „ok“ zurück. Bei 02
+  fordert OutlookPst eine 0,8-GB-Liste an (das RSS-Hochwasser zeigt sie nicht, weil die Nullseiten nicht angefasst
+  werden) und wirft dann die dokumentierte `PstFormatException`. Beide Male reserviert OutlookPst nach der Zahl, die
+  die Datei behauptet — genau S2/S3. Die anderen Leser tun das nicht.
+* **libpst ist gegen alle fünf robust.** Sein deskriptorbasierter Aufbau zählt keine Größe aus der Datei vor und
+  folgt dem Ordner-Zyklus nicht (es dedupliziert über die Descriptor-IDs). Der Preis bei 01 sind 11,5 s statt
+  Bruchteilen.
+* **Der Ordner-Zyklus (S11) ist branchenweit.** XstReader folgt ihm genauso wie OutlookPst; ein rekursiver Walker
+  liefe in beiden über. Das stützt die Empfehlung aus S11, die Ordnertiefe in `PstFolder` selbst zu begrenzen, statt
+  sich auf den Aufrufer zu verlassen.
+* **Die Grundlinie stimmt.** Alle drei lehnen die abgeschnittene Datei sauber ab.
+
+## Nach den Fixes
+
+Nach S2, S3 und S11 sollte OutlookPst bei 01–04 in dieselbe Spalte wie libpst rücken: beschränkter Speicher, eine
+dokumentierte `PstFormatException` statt OOM, und ein Ordner-Zyklus, den die Bibliothek selbst beendet. Dieser Test
+wird dann wiederholt und die Tabelle ersetzt.
+
+## Nachstellen
+
+```bash
+# 1. Dateien erzeugen (Generator liegt im Repro-Ordner als .cs.txt):
+cp docs/security-review-2026-12-repro/SecProbeReader.cs.txt tests/OutlookPst.Tests/SecProbeReader.cs
+CORRUPT_OUT=<dir> dotnet run --project tests/OutlookPst.Tests -c Release -- -method "*GenerateCorruptFiles*" -showliveoutput
+```
+
+```bash
+# 2. Harness bauen (verweist auf OutlookPst.dll und XstReader.Api.dll aus den Build-Ausgaben) und je Leser/Datei
+#    gedeckelt laufen lassen; das Skript steht in security-review-2026-12-repro/.
+```
+
+`readpst` kommt aus `pst-utils` (`apt-get install pst-utils`). Der Harness und das Runner-Skript sind in
+[`security-review-2026-12-repro/`](security-review-2026-12-repro/) als `DiffHarness.cs.txt` und `diff-run.sh`
+abgelegt.

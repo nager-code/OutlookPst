@@ -32,3 +32,15 @@ schreiben ihre Messwerte nur in die Ausgabe (`-showliveoutput`) und prüfen sie 
 
 Die Proben, die echte Dateien lesen, brauchen sie wie die normale Suite (`OUTLOOKPST_TESTDATA`). Sie arbeiten
 immer auf Kopien.
+
+## Differential-Test
+
+Zusätzlich zum obigen prüft [`../security-review-2026-12-differential.md`](../security-review-2026-12-differential.md)
+fünf korrupte Dateien gegen drei Leser:
+
+| Datei | Zweck |
+|---|---|
+| `SecProbeReader.cs.txt` → `GenerateCorruptFiles` | schreibt die fünf Dateien nach `$CORRUPT_OUT` |
+| `DiffHarness.cs.txt` | kleines Konsolenprogramm, das eine Datei mit OutlookPst oder XstReader durchläuft; verweist auf `OutlookPst.dll` und `XstReader.Api.dll` aus den Build-Ausgaben (`<REPO>` ersetzen) |
+| `diff-run.sh` | führt einen Leser auf einer Datei gedeckelt aus (1 GiB, 60 s) und meldet Spitze/Zeit/Ausgang |
+| `diff-results.txt` | der gemessene Lauf |

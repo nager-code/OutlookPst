@@ -429,6 +429,66 @@ public sealed class SecProbeReader : IDisposable
     }
 
     // ---------------------------------------------------------------------------------------------------------------
+    // Writes five malformed files to $CORRUPT_OUT for the differential robustness test (OutlookPst vs. other readers).
+
+    [Fact]
+    public void GenerateCorruptFiles()
+    {
+        string outDir = Environment.GetEnvironmentVariable("CORRUPT_OUT")
+            ?? throw new InvalidOperationException("set CORRUPT_OUT");
+        Directory.CreateDirectory(outDir);
+
+        void Emit(string name, byte[] bytes) { File.WriteAllBytes(Path.Combine(outDir, name), bytes); Log($"{name}: {bytes.Length:N0} bytes"); }
+
+        // 1. Named-property map with 32768 entries that all point at one 8 KiB name (S2).
+        Emit("01-named-property-bomb.pst", NamesBomb(PstFormat.Unicode, 8192));
+
+        // 2/3. A root hierarchy table that claims a huge row count whose blocks do not exist (S3).
+        Emit("02-phantom-row-count.pst", PhantomRows(PstFormat.Unicode, leaves: 48_924));     // ~100 M rows
+        Emit("03-phantom-row-count-4k.ost", PhantomRows(PstFormat.Unicode4K, leaves: 65_000)); // ~1.06 G rows
+
+        // 4. A folder whose hierarchy table is its parent's, so it lists itself as its own child (S11).
+        Emit("04-folder-self-cycle.pst", FolderSelfCycle());
+
+        // 5. A sound header, then the file cut off before its first block: every reader should reject it cleanly.
+        var whole = File.ReadAllBytes(Small());
+        Emit("05-truncated-after-header.pst", whole.AsSpan(0, Math.Min(whole.Length, 0x4600)).ToArray());
+    }
+
+    // A folder "A" (with a child "Sub") whose hierarchy-table node is pointed at its parent's hierarchy table, which
+    // lists A: so A.GetFolders() returns A, and a walk down never ends.
+    private byte[] FolderSelfCycle()
+    {
+        string path = _dir.File($"cycle-{Guid.NewGuid():N}.pst");
+        Pst.Write(path, top => top.AddFolder("A").AddFolder("Sub"));
+        var bytes = File.ReadAllBytes(path);
+        uint a, parentTable, aTable;
+        using (var pst = PstFile.Open(new MemoryStream(bytes)))
+        {
+            var top = pst.Store.IpmSubtree!;
+            a = top.GetFolders().Single(f => f.Name == "A").Nid.Value;
+            parentTable = new Nid(NidType.HierarchyTable, top.Nid.Index).Value;
+            aTable = new Nid(NidType.HierarchyTable, new Nid(a).Index).Value;
+        }
+        ulong parentData = 0;
+        (int Page, int Offset)? aEntry = null;
+        for (int page = 0x4400; page + 512 <= bytes.Length; page += 512)
+        {
+            if (bytes[page + 496] != (byte)PageType.Nbt || bytes[page + 497] != (byte)PageType.Nbt || bytes[page + 491] != 0) continue;
+            for (int i = 0; i < bytes[page + 488]; i++)
+            {
+                uint nid = BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(page + i * 32));
+                if (nid == parentTable) parentData = BinaryPrimitives.ReadUInt64LittleEndian(bytes.AsSpan(page + i * 32 + 8));
+                if (nid == aTable) aEntry = (page, page + i * 32);
+            }
+        }
+        var (p, o) = aEntry!.Value;
+        BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(o + 8), parentData);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(p + 500), Crc.Compute(bytes.AsSpan(p, 496)));
+        return bytes;
+    }
+
+    // ---------------------------------------------------------------------------------------------------------------
     // F1: the name-to-ID map keeps one decoded copy of a name for each of up to 32768 entries that point at it.
 
     /// <summary>

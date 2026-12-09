@@ -14,6 +14,8 @@ getrennt untersucht:
 
 Dazu kommen die CI und die Pakete.
 
+Ein ergänzender Differential-Test schickt fünf korrupte Dateien durch OutlookPst, XstReader und libpst; er steht in [`security-review-2026-12-differential.md`](security-review-2026-12-differential.md) und bestätigt S2, S3 und S11 gegen unabhängige Leser.
+
 Jeder Befund unten ist **mit einem lauffähigen Proof of Concept auf `f770f2d` bestätigt**. Die Proben liegen in
 [`security-review-2026-12-repro/`](security-review-2026-12-repro/). Was nur vermutet ist, steht getrennt am Ende.
 
