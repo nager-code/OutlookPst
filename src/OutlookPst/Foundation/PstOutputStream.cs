@@ -118,12 +118,21 @@ public sealed class PstOutputStream : IDisposable
         else _stream.Flush();
     }
 
-    /// <inheritdoc/>
+    /// <summary>
+    /// Flushes the underlying stream and, unless it was to be left open, closes it. The stream is closed also when the
+    /// flush fails (a full disk); the failure is then passed on.
+    /// </summary>
     public void Dispose()
     {
         if (_disposed) return;
         _disposed = true;
-        _stream.Flush();
-        if (!_leaveOpen) _stream.Dispose();
+        try
+        {
+            _stream.Flush();
+        }
+        finally
+        {
+            if (!_leaveOpen) _stream.Dispose();
+        }
     }
 }

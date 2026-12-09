@@ -251,6 +251,11 @@ public sealed class PstExportSession : IDisposable
             regionLimit: regionLimit);
     }
 
+    // Test seam: a session over outputs the test makes, which it owns as it owns the files it makes itself.
+    internal static PstExportSession CreateOver(Func<int, PstOutputStream> openOutput, Func<int, string> partName) =>
+        new PstExportSession(openOutput, partName, ownsOutputs: true, maxBytes: 0, "Personal Folders", queueCapacity: 1024,
+            progress: null, progressInterval: 256);
+
     /// <summary>
     /// Creates a session that writes a copy of <paramref name="source"/> to <paramref name="path"/> and adds the
     /// items given to it, as an update of the file: everything the source holds is taken over as it is (mails,
@@ -765,17 +770,45 @@ public sealed class PstExportSession : IDisposable
     private void Release()
     {
         if (Interlocked.Exchange(ref _released, 1) == 1) return;
-        _store.Dispose();
-        if (_inPlace != null)
+        try
         {
-            _inPlace.Updater.Abort();
-            _inPlace.Dispose();
+            _store.Dispose();
         }
-        else if (_ownsOutputs)
+        finally
+        {
+            if (_inPlace != null)
+            {
+                try
+                {
+                    _inPlace.Updater.Abort();
+                }
+                finally
+                {
+                    _inPlace.Dispose();
+                }
+            }
+            else if (_ownsOutputs)
+            {
+                ReleaseOutput();
+            }
+        }
+    }
+
+    private void ReleaseOutput()
+    {
+        // A part whose store was not completed has no header and no B-trees: it is no PST, only a file that looks
+        // like one, and is removed; that its last bytes could not be written (a full disk) does not matter then. One
+        // whose store was completed is whole even if closing it failed, and stays.
+        try
         {
             _output?.Dispose();
-            // A part whose store was not completed has no header and no B-trees: it is no PST, only a file that
-            // looks like one. One whose store was completed is whole even if closing it failed, and stays.
+        }
+        catch (Exception ex) when (!_currentPartCounted && ex is IOException or UnauthorizedAccessException)
+        {
+            // Removed below.
+        }
+        finally
+        {
             if (!_currentPartCounted) DeleteUnfinished(_partName(_partIndex));
         }
     }

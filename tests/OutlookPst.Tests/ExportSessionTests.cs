@@ -1,3 +1,4 @@
+using OutlookPst.Foundation;
 using OutlookPst.Messaging;
 using OutlookPst.Tests.Support;
 
@@ -295,6 +296,53 @@ public sealed class ExportSessionTests : IDisposable
 
         Assert.Equal(0, Volatile.Read(ref opened));
         Assert.False(File.Exists(path));
+    }
+
+    [Fact]
+    public void An_output_whose_last_flush_fails_is_closed_all_the_same()
+    {
+        var stream = new FlushFails(_dir.File("flush.bin")) { Fail = true };
+        var output = new PstOutputStream(stream);
+
+        Assert.Throws<IOException>(output.Dispose);
+        Assert.True(stream.Closed);
+        output.Dispose(); // once is enough
+    }
+
+    [Fact]
+    public void Giving_an_export_up_on_a_full_disk_removes_its_part_and_closes_the_file()
+    {
+        var path = _dir.File("full-disk.pst");
+        FlushFails? stream = null;
+        var session = PstExportSession.CreateOver(_ => new PstOutputStream(stream = new FlushFails(path)), _ => path);
+        session.AddMessage("Inbox", StoreWriterTests.Mail("Written before the disk is full", read: true), "IPF.Note");
+
+        stream!.Fail = true;
+        session.Dispose(); // what was written is no PST and is removed: that its last bytes could not go out does not matter
+
+        Assert.True(stream.Closed);
+        Assert.False(File.Exists(path));
+    }
+
+    // A file whose flush fails from a point on, as one on a full disk.
+    private sealed class FlushFails(string path) : FileStream(path, FileMode.Create, FileAccess.ReadWrite)
+    {
+        public volatile bool Fail;
+        public bool Closed;
+
+        public override void Flush() => Flush(flushToDisk: false);
+
+        public override void Flush(bool flushToDisk)
+        {
+            if (Fail) throw new IOException("There is not enough space on the disk.");
+            base.Flush(flushToDisk);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            Closed = true;
+            base.Dispose(disposing);
+        }
     }
 
     [Fact]
