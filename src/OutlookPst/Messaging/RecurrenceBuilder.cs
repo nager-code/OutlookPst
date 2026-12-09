@@ -20,7 +20,6 @@ public static class RecurrenceBuilder
 {
     private static readonly DateTime Epoch1601 = new DateTime(1601, 1, 1, 0, 0, 0, DateTimeKind.Unspecified);
     private const uint NeverEndDate = 0x5AE980DF;
-    private const int MaxOccurrences = 5000;
 
     // The largest interval Outlook lets a series have. A rule that names more (INTERVAL=134217728) made the
     // period, counted in minutes or months, wrap around to zero.
@@ -101,17 +100,24 @@ public static class RecurrenceBuilder
         switch (r.End)
         {
             case RecurrenceEnd.AfterCount:
+            {
                 endType = 0x00002022;
-                occurrenceCount = (uint)Math.Max(1, r.Count);
-                endDate = Minutes1601(Occurrences(r, start, dayMask, nth).Take((int)occurrenceCount).Last());
+                // Counted, not listed: a series may have hundreds of thousands of occurrences. One that would go
+                // past the last day a series can name ends there, and says how many it has up to then.
+                var (count, last) = CountOccurrences(Occurrences(r, start, dayMask, nth).Take(Math.Max(1, r.Count)), start.Date);
+                occurrenceCount = count;
+                endDate = Minutes1601(last);
                 break;
+            }
             case RecurrenceEnd.ByDate:
+            {
                 endType = 0x00002021;
-                DateTime until = r.UntilUtc >= LastDate ? LastDate : zone.ToLocal(r.UntilUtc).Date; // "until the year 9999"
-                var within = Occurrences(r, start, dayMask, nth).TakeWhile(d => d <= until).ToList();
-                occurrenceCount = (uint)Math.Max(1, within.Count);
-                endDate = Minutes1601(within.Count > 0 ? within[within.Count - 1] : start.Date);
+                DateTime until = Until(r, zone);
+                var (count, last) = CountOccurrences(Occurrences(r, start, dayMask, nth).TakeWhile(d => d <= until), start.Date);
+                occurrenceCount = Math.Max(1, count);
+                endDate = Minutes1601(last);
                 break;
+            }
             default:
                 endType = 0x00002023;
                 occurrenceCount = 0x0000000A;
@@ -187,10 +193,28 @@ public static class RecurrenceBuilder
         if (r.End == RecurrenceEnd.AfterCount) dates = dates.Take(Math.Max(1, r.Count));
         if (r.End == RecurrenceEnd.ByDate)
         {
-            DateTime until = zone.ToLocal(r.UntilUtc).Date;
+            DateTime until = Until(r, zone);
             dates = dates.TakeWhile(d => d <= until);
         }
         return dates.Take(Math.Max(0, maxCount)).Select(d => zone.ToUtc(d + start.TimeOfDay)).ToList();
+    }
+
+    // The last day (local) a series that ends by a date may have an occurrence on; "until the year 9999" is the
+    // last day a series can name.
+    private static DateTime Until(Recurrence r, PstTimeZone zone) =>
+        r.UntilUtc >= LastDate ? LastDate : zone.ToLocal(r.UntilUtc).Date;
+
+    // How many dates there are, and the last of them (the first occurrence when there are none).
+    private static (uint Count, DateTime Last) CountOccurrences(IEnumerable<DateTime> dates, DateTime first)
+    {
+        uint count = 0;
+        DateTime last = first;
+        foreach (var day in dates)
+        {
+            count++;
+            last = day;
+        }
+        return (count, last);
     }
 
     // ExceptionInfo: the new times, the original start and what else differs, with the strings in
@@ -271,47 +295,39 @@ public static class RecurrenceBuilder
         if (!any) yield return start.Date;
     }
 
+    // Every series ends at the last day a series can name at the latest, so the dates are never endless: a daily
+    // series from today has about 900,000.
     private static IEnumerable<DateTime> AllOccurrences(Recurrence r, DateTime start, uint dayMask, bool nth)
     {
         int interval = Math.Clamp(r.Interval, 1, MaxInterval);
         DateTime first = start.Date;
-        int produced = 0;
 
         switch (r.Frequency)
         {
             case RecurrenceFrequency.Daily:
-                for (int i = 0; i < MaxOccurrences && first <= LastDate; i++) yield return first.AddDays((long)i * interval);
+                for (DateTime day = first; day <= LastDate; day = day.AddDays(interval)) yield return day;
                 yield break;
 
             case RecurrenceFrequency.Weekly:
-                DateTime week = WeekStart(first, r.FirstDayOfWeek);
-                while (produced < MaxOccurrences && week <= LastDate)
+                for (DateTime week = WeekStart(first, r.FirstDayOfWeek); week <= LastDate; week = week.AddDays(7 * interval))
                 {
                     for (int d = 0; d < 7; d++)
                     {
                         DateTime day = week.AddDays(d);
                         if (day < first || (dayMask & (1u << (int)day.DayOfWeek)) == 0) continue;
-                        produced++;
                         yield return day;
                     }
-                    week = week.AddDays(7 * interval);
                 }
                 yield break;
 
             default:
                 int step = r.Frequency == RecurrenceFrequency.Monthly ? interval : interval * 12;
-                var month = new DateTime(first.Year, first.Month, 1);
-                while (produced < MaxOccurrences && month <= LastDate)
+                for (var month = new DateTime(first.Year, first.Month, 1); month <= LastDate; month = month.AddMonths(step))
                 {
                     DateTime day = nth
                         ? NthWeekday(month, dayMask, Math.Min(r.WeekOfMonth, 5))
                         : month.AddDays(Math.Min(start.Day, DateTime.DaysInMonth(month.Year, month.Month)) - 1);
-                    if (day >= first)
-                    {
-                        produced++;
-                        yield return day;
-                    }
-                    month = month.AddMonths(step);
+                    if (day >= first) yield return day;
                 }
                 yield break;
         }
