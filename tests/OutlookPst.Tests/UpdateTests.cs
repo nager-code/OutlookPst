@@ -584,7 +584,109 @@ public sealed class UpdateTests : IDisposable
     }
 
     [Fact]
-    public void A_table_of_many_rows_is_written_anew_when_more_happens_to_it_than_rows_added_at_its_end()
+    public void The_table_of_a_folder_with_many_messages_stays_where_it_is_when_messages_leave_change_and_move_in()
+    {
+        var path = Many(1500);
+        Nid bulk = FolderNid(path, "Bulk");
+        var table = new Nid(NidType.ContentsTable, bulk.Index);
+        HashSet<ulong> heapBefore, rowsBefore;
+        using (var pst = PstFile.Open(path)) (heapBefore, rowsBefore) = TableConsistency.Blocks(pst, table);
+        Assert.True(heapBefore.Count >= 15 && rowsBefore.Count >= 20, $"The table has {heapBefore.Count} blocks of heap and {rowsBefore.Count} of rows.");
+
+        // What the folder lists after, and how many blocks of the heap and of the rows of its table were written.
+        List<string?> After(string updated, int heapWritten, int rowsWritten)
+        {
+            using var pst = PstFile.Open(updated);
+            Assert.Empty(TableConsistency.Problems(pst, table, asWeWrite: true));
+            var (heap, rows) = TableConsistency.Blocks(pst, table);
+            int heapStayed = heap.Intersect(heapBefore).Count(), rowsStayed = rows.Intersect(rowsBefore).Count();
+            Assert.True(heapStayed >= heapBefore.Count - heapWritten, $"Of {heapBefore.Count} blocks of the heap, {heapStayed} stayed.");
+            Assert.True(rowsStayed >= rowsBefore.Count - rowsWritten, $"Of {rowsBefore.Count} blocks of the rows, {rowsStayed} stayed.");
+            var folder = Folder(pst, "Bulk");
+            var subjects = folder.EnumerateMessages().Select(m => m.Subject).ToList();
+            Assert.Equal(subjects.Count, folder.ContentCount);
+            return subjects;
+        }
+        Nid first = MessageNid(path, "Message 0000"), early = MessageNid(path, "Message 0700"), late = MessageNid(path, "Message 1100"), alone = MessageNid(path, "Alone");
+
+        // A message leaves the folder: the last one of the table takes the place of its row. The pages of the
+        // heap that held its values and its record in the index are written, and two blocks of the rows.
+        var subjects = After(AssertSameAsCopy(path, o => o.LeaveOut.Add(early)), heapWritten: 6, rowsWritten: 2);
+        Assert.Equal(1499, subjects.Count);
+        Assert.Equal(["Message 0699", "Message 1499", "Message 0701"], subjects.Skip(699).Take(3));
+        Assert.Equal("Message 1498", subjects[^1]);
+
+        // It leaves while another is added.
+        subjects = After(AssertSameAsCopy(path, o => o.LeaveOut.Add(early), s => s.AddMessage("Bulk", StoreWriterTests.Mail("Instead", read: true))), heapWritten: 7, rowsWritten: 2);
+        Assert.Equal(1500, subjects.Count);
+        Assert.Equal(["Message 1499", "Message 0701"], subjects.Skip(700).Take(2));
+        Assert.Equal("Instead", subjects[^1]);
+
+        // A message is read: one block of the rows is written, and nothing of the heap.
+        string read = AssertSameAsCopy(path, o => o.MarkAsRead(early));
+        After(read, heapWritten: 0, rowsWritten: 1);
+        using (var pst = PstFile.Open(read))
+        {
+            Assert.Equal(999, Folder(pst, "Bulk").UnreadCount);
+            Assert.True(Folder(pst, "Bulk").EnumerateMessages().ElementAt(700).IsRead);
+        }
+        // It is marked as what it is already: the table is the one the file had.
+        string same = AssertSameAsCopy(path, o => o.MarkAsRead(early, read: false));
+        using (var before = PstFile.Open(path))
+        using (var pst = PstFile.Open(same))
+        {
+            Assert.True(NodeComparison.Same(before, pst, table));
+            var (heap, rows) = TableConsistency.Blocks(pst, table);
+            Assert.True(heap.SetEquals(heapBefore) && rows.SetEquals(rowsBefore));
+        }
+
+        // A message gets another subject, and another loses the name of who sent it.
+        subjects = After(AssertSameAsCopy(path, o =>
+        {
+            o.SetProperty(late, Property.Unicode(PropertyTags.Subject, "Another subject, longer than the one before"));
+            o.RemoveProperty(early, PropertyTags.SentRepresentingName);
+        }), heapWritten: 5, rowsWritten: 2);
+        Assert.Equal(["Message 1099", "Another subject, longer than the one before", "Message 1101"], subjects.Skip(1099).Take(3));
+
+        // A message moves in from another folder, and one moves out to it.
+        subjects = After(AssertSameAsCopy(path, o => o.Move(alone, bulk)), heapWritten: 3, rowsWritten: 1);
+        Assert.Equal(["Message 1499", "Alone"], subjects.Skip(1499));
+        subjects = After(AssertSameAsCopy(path, o => o.Move(first, FolderNid(path, "Other"))), heapWritten: 6, rowsWritten: 2);
+        Assert.Equal(["Message 1499", "Message 0001"], subjects.Take(2));
+
+        // All of it at once, and again on the table as that left it.
+        var gone = Enumerable.Range(0, 12).Select(i => MessageNid(path, $"Message {40 + i * 111:D4}")).ToList();
+        void Everything(PstChangeOptions o)
+        {
+            foreach (var nid in gone) o.LeaveOut.Add(nid);
+            o.Move(alone, bulk);
+            o.MarkAsRead(late);
+            o.SetProperty(first, Property.Unicode(PropertyTags.Subject, "First"));
+        }
+        static void More(PstExportSession s)
+        {
+            for (int i = 0; i < 5; i++) s.AddMessage("Bulk", StoreWriterTests.Mail($"More {i}", read: i > 2));
+        }
+        var once = AssertSameAsCopy(path, Everything, More);
+        subjects = After(once, heapWritten: heapBefore.Count, rowsWritten: 2 * gone.Count + 4);
+        Assert.Equal(1500 - gone.Count + 1 + 5, subjects.Count);
+        Assert.Equal("First", subjects[0]);
+        Assert.Equal(["Alone", "More 0", "More 1", "More 2", "More 3", "More 4"], subjects.Skip(subjects.Count - 6));
+
+        using (var pst = PstFile.Open(once)) (heapBefore, rowsBefore) = TableConsistency.Blocks(pst, table);
+        Nid moved = MessageNid(once, "Alone"), other = MessageNid(once, "Message 0300");
+        subjects = After(AssertSameAsCopy(once, o =>
+        {
+            o.Move(moved, FolderNid(once, "Inbox"));
+            o.LeaveOut.Add(other);
+            o.MarkAsRead(MessageNid(once, "More 1"));
+        }, More), heapWritten: 12, rowsWritten: 5);
+        Assert.DoesNotContain("Alone", subjects);
+        Assert.Equal(1500 - gone.Count + 5 - 1 + 5, subjects.Count);
+    }
+
+    [Fact]
+    public void A_table_of_many_rows_is_written_anew_when_it_cannot_be_changed_where_it_is()
     {
         var path = Many(1500);
         var table = new Nid(NidType.ContentsTable, FolderNid(path, "Bulk").Index);
@@ -598,25 +700,45 @@ public sealed class UpdateTests : IDisposable
             Assert.Empty(TableConsistency.Blocks(pst, table).Heap.Intersect(heapBefore));
         }
 
-        // A message leaves the folder while another is added.
-        Nid gone = MessageNid(path, "Message 0700");
-        AssertWrittenAnew(AssertSameAsCopy(path, o => o.LeaveOut.Add(gone), s => s.AddMessage("Bulk", StoreWriterTests.Mail("Instead", read: true))), 1500);
-
-        // A row of the folder changes.
-        AssertWrittenAnew(AssertSameAsCopy(path, o => o.MarkAsRead(gone, read: false), s => s.AddMessage("Bulk", StoreWriterTests.Mail("Besides", read: true))), 1501);
-
-        // A message moves in from another folder.
-        Nid moved = MessageNid(path, "Alone");
-        AssertWrittenAnew(AssertSameAsCopy(path, o => o.Move(moved, FolderNid(path, "Bulk")), s => s.AddMessage("Bulk", StoreWriterTests.Mail("With it", read: true))), 1502);
-
-        // A value of the new row is too large for the heap of the table: the names of so many recipients take
-        // more than an item of a heap holds.
+        // A value of a new row is too large for the heap of the table: the names of so many recipients take
+        // more than an item of a heap holds, and need a subnode of their own.
         var crowd = StoreWriterTests.Mail("To many", read: true);
         crowd.DisplayTo = string.Join("; ", Enumerable.Range(0, 200).Select(i => $"Recipient number {i:D3}"));
         var withCrowd = AssertSameAsCopy(path, add: s => s.AddMessage("Bulk", crowd));
         AssertWrittenAnew(withCrowd, 1501);
-        using var read = PstFile.Open(withCrowd);
-        Assert.True(Folder(read, "Bulk").EnumerateMessages().Last().DisplayTo!.Length > 1790);
+        using (var read = PstFile.Open(withCrowd))
+            Assert.True(Folder(read, "Bulk").EnumerateMessages().Last().DisplayTo!.Length > 1790);
+
+        // From the table as the copy wrote it, the row with the large value goes with its subnode.
+        Nid crowded = MessageNid(withCrowd, "To many");
+        HashSet<ulong> heapWith;
+        using (var pst = PstFile.Open(withCrowd))
+        {
+            heapWith = TableConsistency.Blocks(pst, table).Heap;
+            Assert.Single(TableConsistency.ValueSubnodes(pst, table).Has);
+        }
+        var kept = _dir.File("with-crowd.pst");
+        File.Copy(withCrowd, kept);
+        var without = AssertSameAsCopy(kept, o => o.LeaveOut.Add(crowded));
+        using (var pst = PstFile.Open(without))
+        {
+            Assert.Empty(TableConsistency.ValueSubnodes(pst, table).Has);
+            Assert.True(TableConsistency.Blocks(pst, table).Heap.Intersect(heapWith).Count() >= heapWith.Count - 6);
+            Assert.Equal(1500, Folder(pst, "Bulk").ContentCount);
+        }
+
+        // So is a value a row gets.
+        Nid early = MessageNid(path, "Message 0700");
+        var subject = new string('s', 2000);
+        var withSubject = AssertSameAsCopy(path, o => o.SetProperty(early, Property.Unicode(PropertyTags.Subject, subject)));
+        AssertWrittenAnew(withSubject, 1500);
+        using (var read = PstFile.Open(withSubject))
+            Assert.Equal(subject, Folder(read, "Bulk").EnumerateMessages().ElementAt(700).Subject);
+
+        // Every message of the folder leaves it: a table without rows is laid out anew.
+        var all = new List<Nid>();
+        using (var pst = PstFile.Open(path)) all.AddRange(Folder(pst, "Bulk").EnumerateMessages().Select(m => m.Nid));
+        AssertWrittenAnew(AssertSameAsCopy(path, o => { foreach (var nid in all) o.LeaveOut.Add(nid); }), 0);
     }
 
     [Fact]
@@ -686,6 +808,85 @@ public sealed class UpdateTests : IDisposable
                     Assert.Empty(StoreConsistency.Problems(pst));
                     Assert.Empty(TableConsistency.Problems(pst, table, asWeWrite: true));
                     Assert.Equal("After the stop", Folder(pst, "Bulk").EnumerateMessages().Last().Subject);
+                }
+                File.Delete(work);
+            }
+        }
+    }
+
+    [Fact]
+    public void A_change_of_the_rows_of_a_folder_with_many_messages_that_stops_at_any_write_leaves_the_file_as_it_was_or_as_it_would_be()
+    {
+        var path = Many(500);
+        Nid bulk = FolderNid(path, "Bulk");
+        var table = new Nid(NidType.ContentsTable, bulk.Index);
+        Nid gone = MessageNid(path, "Message 0100"), read = MessageNid(path, "Message 0200"), named = MessageNid(path, "Message 0300"), alone = MessageNid(path, "Alone");
+        PstUpdateOptions Changes()
+        {
+            var options = new PstUpdateOptions();
+            options.LeaveOut.Add(gone);
+            options.MarkAsRead(read);
+            options.SetProperty(named, Property.Unicode(PropertyTags.Subject, "Named anew, with more letters than before"));
+            options.Move(alone, bulk);
+            return options;
+        }
+
+        var done = _dir.File("done.pst");
+        File.Copy(path, done);
+        CrashingTarget? counter = null;
+        using (var session = PstExportSession.Update(done, Changes(), h => counter = new CrashingTarget(h, int.MaxValue, true)))
+            session.Complete();
+        int operations = counter!.Operations;
+        Assert.True(operations > 15, $"The change took {operations} operations only.");
+        HashSet<ulong> heapBefore;
+        using (var pst = PstFile.Open(path)) heapBefore = TableConsistency.Blocks(pst, table).Heap;
+        using var changed = PstFile.Open(done);
+        Assert.True(TableConsistency.Blocks(changed, table).Heap.Intersect(heapBefore).Count() >= heapBefore.Count - 6, "The table was changed where it is.");
+        Assert.Equal(500, Folder(changed, "Bulk").ContentCount);
+
+        using var original = PstFile.Open(path);
+        var originalProblems = NdbConsistency.Problems(original).ToHashSet();
+        foreach (bool unflushedWritesLand in new[] { false, true })
+        {
+            for (int stop = 0; stop <= operations; stop++)
+            {
+                var work = _dir.File($"stopped-{stop}.pst");
+                File.Copy(path, work);
+                try
+                {
+                    using var session = PstExportSession.Update(work, Changes(), h => new CrashingTarget(h, stop, unflushedWritesLand));
+                    session.Complete();
+                    Assert.True(stop == operations, $"The change went through although it stopped at operation {stop}.");
+                }
+                catch (IOException) when (stop < operations)
+                {
+                }
+
+                bool asItWas;
+                using (var pst = PstFile.Open(work))
+                {
+                    asItWas = NodeComparison.Differences(original, pst).Count == 0;
+                    Assert.True(asItWas || NodeComparison.Differences(changed, pst).Count == 0,
+                        $"Stopped at operation {stop}, the file is neither as it was nor as it would be.");
+                    Assert.Empty(StoreConsistency.Problems(pst));
+                    Assert.Empty(TableConsistency.Problems(pst, table, asWeWrite: true));
+                    Assert.DoesNotContain(NdbConsistency.Problems(pst), p => !originalProblems.Contains(p));
+                }
+
+                // The next change takes the file as it is, and leaves it whole.
+                var next = new PstUpdateOptions();
+                next.LeaveOut.Add(read);
+                using (var session = PstExportSession.Update(work, next))
+                    session.Complete();
+                using (var pst = PstFile.Open(work))
+                {
+                    Assert.Equal(0x02, pst.Header.AMapValid);
+                    Assert.DoesNotContain(NdbConsistency.Problems(pst), p => !originalProblems.Contains(p));
+                    Assert.Empty(StoreConsistency.Problems(pst));
+                    Assert.Empty(TableConsistency.Problems(pst, table, asWeWrite: true));
+                    // The message that is read leaves; before, one had left and one had come, or none had.
+                    Assert.Equal(499, Folder(pst, "Bulk").ContentCount);
+                    Assert.DoesNotContain("Message 0200", Folder(pst, "Bulk").EnumerateMessages().Select(m => m.Subject));
                 }
                 File.Delete(work);
             }
@@ -774,6 +975,66 @@ public sealed class UpdateTests : IDisposable
         var (heap, rows) = TableConsistency.Blocks(last, table);
         Assert.True(heap.Intersect(heapBetween).Count() >= heapBetween.Count - 3, $"Of {heapBetween.Count} blocks of the heap, {heap.Intersect(heapBetween).Count()} stayed.");
         Assert.Equal(rowsBetween.Count - 1, rows.Intersect(rowsBetween).Count());
+    }
+
+    // Rows of an Outlook table are taken out and changed where the table is; it needs no column for that. Outlook
+    // keeps the names of many recipients in subnodes of the table, which go with their rows.
+    [Theory]
+    [InlineData("harris")]
+    [InlineData("lay")]
+    public async Task Messages_of_the_largest_folder_of_an_Outlook_file_leave_and_change_and_its_table_stays_where_it_is(string name)
+    {
+        var path = await RealFile(name);
+        string[] names;
+        Nid table, other;
+        var leaving = new List<Nid>();
+        var changing = new List<Nid>();
+        Nid? coming = null;
+        int before, valuesBefore;
+        HashSet<ulong> heapBefore, rowsBefore;
+        using (var source = PstFile.Open(path))
+        {
+            var folders = AllFolders(source.Store.IpmSubtree!).Where(f => !f.IsSearchFolder).OrderByDescending(f => f.ContentCount).ToList();
+            var largest = folders[0];
+            names = NamesOf(largest);
+            before = largest.ContentCount;
+            table = new Nid(NidType.ContentsTable, largest.Nid.Index);
+            (heapBefore, rowsBefore) = TableConsistency.Blocks(source, table);
+            Assert.NotEmpty(rowsBefore);
+            // A few messages leave, with some whose row has a value in a subnode among them.
+            var rows = source.ReadTableContext(table).Rows.ToList();
+            var inSubnode = rows.Where(r => r.Values.Any(v => v.IsInSubnode)).Select(r => r.RowId).Take(2).ToList();
+            valuesBefore = TableConsistency.ValueSubnodes(source, table).Has.Count;
+            leaving.AddRange(rows.Where((r, i) => i == 1 || i == rows.Count / 2 || inSubnode.Contains(r.RowId)).Select(r => new Nid(r.RowId)));
+            changing.AddRange(rows.Where((r, i) => i % 20 == 11 && !inSubnode.Contains(r.RowId)).Select(r => new Nid(r.RowId)).Take(3));
+            other = folders[1].Nid;
+            coming = folders[1].EnumerateMessages().Select(m => (Nid?)m.Nid).FirstOrDefault();
+        }
+
+        var updated = AssertSameAsCopy(path, o =>
+        {
+            foreach (var nid in leaving) o.LeaveOut.Add(nid);
+            for (int i = 0; i < changing.Count; i++)
+            {
+                if (i % 3 == 0) o.MarkAsRead(changing[i], read: i % 2 == 0);
+                else if (i % 3 == 1) o.SetProperty(changing[i], Property.Unicode(PropertyTags.Subject, $"Changed where it is {i}"));
+                else o.Move(changing[i], other);
+            }
+            if (coming is { } c) o.Move(c, new Nid(NidType.NormalFolder, table.Index));
+        });
+
+        using var pst = PstFile.Open(updated);
+        var folder = Folder(pst, names);
+        int moved = Enumerable.Range(0, changing.Count).Count(i => i % 3 == 2);
+        Assert.Equal(before - leaving.Count - moved + (coming == null ? 0 : 1), folder.ContentCount);
+        Assert.Equal(folder.ContentCount, folder.EnumerateMessages().Count());
+        var (heap, rowBlocks) = TableConsistency.Blocks(pst, table);
+        // The values of the rows that went lay all over the heap; what no row of them touched stayed.
+        Assert.True(heap.Intersect(heapBefore).Any(), $"Of {heapBefore.Count} blocks of the heap, none stayed.");
+        Assert.True(rowBlocks.Intersect(rowsBefore).Any(), $"Of {rowsBefore.Count} blocks of the rows, none stayed.");
+        var (has, named) = TableConsistency.ValueSubnodes(pst, table);
+        Assert.Equal(named, has);
+        if (valuesBefore > 0) Assert.True(has.Count < valuesBefore, $"Of {valuesBefore} subnodes with values, {has.Count} are left.");
     }
 
     [Fact]
@@ -1183,11 +1444,28 @@ public sealed class UpdateTests : IDisposable
         using var original = PstFile.Open(path);
         using var expected = PstFile.Open(copy);
         using var actual = PstFile.Open(updated);
-        // A message written anew gets a search key of its own, which its row in the contents table shows: those are
-        // compared by what they say.
+        // A table of many rows is changed where it is and a copy writes it anew: the two hold the same rows, each
+        // with the same values, but not in the same blocks nor in the same order. A message written anew gets a
+        // search key of its own, which its row in the contents table shows: of those rows only that they are there.
         var known = original.Nodes.EnumerateNodes().Select(n => n.Nid.Value).ToHashSet();
-        Func<Nid, bool>? skip = add == null ? null : nid => !known.Contains(nid.Value) || nid.Type == NidType.ContentsTable;
-        Assert.Empty(NodeComparison.Differences(expected, actual, skip));
+        static bool IsRows(Nid nid) => nid.Type is NidType.ContentsTable or NidType.SearchContentsTable;
+        Assert.Empty(NodeComparison.Differences(expected, actual, nid => IsRows(nid) || (add != null && !known.Contains(nid.Value))));
+        var tables = expected.Nodes.EnumerateNodes().Select(n => n.Nid).Where(IsRows).ToList();
+        Assert.Equal(tables, actual.Nodes.EnumerateNodes().Select(n => n.Nid).Where(IsRows));
+        foreach (var table in tables)
+        {
+            if (NodeComparison.Same(expected, actual, table)) continue;
+            var rows = TableConsistency.RowsById(expected, table, withVersion: add == null);
+            var rowsNow = TableConsistency.RowsById(actual, table, withVersion: add == null);
+            if (add != null)
+            {
+                foreach (uint id in rows.Keys.Where(id => !known.Contains(id)).ToList()) rows[id] = "new";
+                foreach (uint id in rowsNow.Keys.Where(id => !known.Contains(id)).ToList()) rowsNow[id] = "new";
+            }
+            Assert.Equal(rows, rowsNow);
+            var problemsBefore = known.Contains(table.Value) ? TableConsistency.Problems(original, table) : [];
+            Assert.DoesNotContain(TableConsistency.Problems(actual, table), p => !problemsBefore.Contains(p));
+        }
         Assert.Equal(StoreConsistency.Problems(expected), StoreConsistency.Problems(actual));
         Assert.Empty(NewProblems(original, actual));
         SnapshotAssert.Equal(ApiSnapshot.Read(expected), ApiSnapshot.Read(actual));
@@ -1220,6 +1498,7 @@ public sealed class UpdateTests : IDisposable
         "south" => TestFiles.EnronSouth(),
         "harris" => TestFiles.EnronHarris(),
         "pereira" => TestFiles.EnronPereira(),
+        "lay" => TestFiles.EnronLay(),
         "dist-list" => TestFiles.DistributionList(),
         _ => TestFiles.Small(name),
     };

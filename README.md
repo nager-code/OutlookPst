@@ -135,8 +135,10 @@ correctly, leaves nothing to find. To prove that a file is unchanged, compare it
 A PST is changed in place: messages and folders are moved, renamed, marked as read or unread, given or relieved of
 properties, deleted and added, and everything else stays where it is in the file. Messages and folders are named by
 their node IDs (`PstMessageSummary.Nid`, `PstFolder.Nid`), which stay the same from one opening to the next. A
-message added to a folder goes to the end of the folder's list of messages: that takes a few blocks, however many
-messages the folder has.
+message added to a folder goes to the end of the folder's list of messages, and one that leaves it gives its place
+in the list to the last one: adding, deleting, moving and marking as read take a few blocks each, however many
+messages the folder has, and the file does not grow with every change. The list is therefore not in the order in
+which the messages came; sort by `ReceivedTime` where the order matters.
 
 ```csharp
 using OutlookPst;

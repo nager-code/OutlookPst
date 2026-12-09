@@ -191,22 +191,45 @@ moved folder its row of the old hierarchy table.
 * **Reference counts follow MS-PST 2.6.1.1.7.** A block referred to once counts 2. A node, a subnode list entry, an
   XBLOCK or XXBLOCK entry and an SIBLOCK entry are references; a block whose count drops below 2 is given up, and the
   blocks it lists lose a reference. The Enron files keep to this without exception.
-* **Rows are added to a contents table where it is.** When all that happens to a folder is that messages are added,
-  their rows go to the end of its contents table (`TableAppend`): the last block of the row matrix is written anew
-  and blocks follow it, the values go into the heap, and the row IDs to the end of the row index. Of the heap only
-  the pages that take them are written (`HeapChange`), and above them the lists of blocks that change
-  (`DataTreeChange`, `SubnodeListChange`); every other block of the table is referred to once more and stays. One
-  message added to a folder of 100,000 writes about 55 KB, where the table written as a whole takes 37 MB. A page of
-  the heap is written as Outlook writes it: the page map after the last item, the rest of the block free, a full
-  block unless it is the last page, and its fill level noted. The Enron mailboxes have this layout in each of their
-  376 pages that are not the last one of a table. The last item of each level of the row index grows where it is,
-  and room for it to get full is kept in its page, so values do not fill the page and force it out. An item without
-  room moves to another page and leaves its place to later values; a full one gets a new item beside it.
-  The table is written as a whole, as in a copy, when rows leave it, change or move into it, when it keeps its rows
-  in its heap (a table of few rows), when it lacks a column the new rows fill, when a value is too large for the
-  heap (more than 3580 bytes), and when more than 16 MB are added at once, which are held until they are written.
-  The tables of the Enron mailboxes lack columns this library fills, so the first message added to one of their
-  folders writes the table once, with the columns; the messages after it go to its end.
+* **A contents table is changed where it is.** When messages are added to a folder, leave it, move into it or
+  change what their rows show, the contents table of the folder is not written anew (`TableChange`); nor is the
+  table of a search folder that lists them. A new row goes after the last one: the last block of the row matrix is
+  written anew and blocks follow it, the values go into the heap, and the row ID into the row index. A row that
+  leaves gives its place to the last row of the table, which the row index then names there; the two blocks of the
+  two rows are written, the values of the row give up their places in the heap, and a value in a subnode of its own
+  goes with the subnode. A cell that changes is written in its block of the rows; a value in the heap stays where
+  it is when it fits there, so the row is not written at all. Of the heap only the pages this touches are written
+  (`HeapChange`), and above them the lists of blocks that change (`DataTreeChange`, `SubnodeListChange`); every
+  other block of the table is referred to once more and stays. In a folder of 100,000 messages, a message marked
+  as read writes about 9 KB, one that leaves about 80 KB and one added about 55 KB, where the table written as a
+  whole takes 37 MB and the file grows by as much.
+  * *The last row fills the gap.* [MS-PST] 2.6.2.4.7 has the rows after a deleted one move up, which would write
+    all of the table after it. Outlook does not do that: in the Enron mailboxes every table has exactly the rows
+    its index names, one after the other, and in a folder of one of them, at the two places where a row is missing
+    from the run of IDs, lie the two rows with the highest IDs and the latest versions of the table. So the order
+    of the rows of a table is not the order in which they came, here as in Outlook, and a folder lists its
+    messages in the order of the rows.
+  * *The row index* takes a record where its row ID belongs, and loses one anywhere. An item grows where it is
+    while its page has room; one without room moves to another page and leaves its place to later values. A full
+    item is halved and the level above names both halves; at the end of the index, where rows with rising IDs go,
+    a new item beside the full one takes the record instead, and room for it to get full is kept in its page, so
+    values do not fill the page and force it out. An item that loses its last record is given up, and the first
+    key of an item is the key the level above has for it (MS-PST 2.6.2.2.4).
+  * *A page of the heap* is written as Outlook writes it: the page map after the last item, the rest of the block
+    free, a full block unless it is the last page, and its fill level noted. The Enron mailboxes have this layout
+    in each of their 376 pages that are not the last one of a table. An item that is given up keeps its place in
+    the map without bytes, and the next item added to the page takes it. Values go to the last page or to a page
+    the change writes anyway; room in a page that no change touches again is not looked for.
+  * *Values in subnodes.* Outlook keeps values of about a kilobyte and more (the names of many recipients) in
+    subnodes of the table, in some folders for every fifth row. Such a subnode goes with its row, once the
+    rows have been gone through to see that no other row names it. A value of more than 3580 bytes, which needs a
+    subnode, is not given to a row this way.
+  * *The table is written as a whole*, as in a copy, when it keeps its rows in its heap (a table of few rows),
+    when it lacks a column that a row coming in fills, when a value needs a subnode of its own, when no row would
+    be left, and when the pages read to be changed and the bytes added come to more than 16 MB, which are held
+    until they are written. The tables of the Enron mailboxes lack columns this library fills for a new message,
+    so the first message added to one of their folders writes the table once, with the columns; rows leave and
+    change without that. The version of a row (`PidTagLtpRowVer`) is left as it is when a cell changes.
 * **The header is written last.** `NdbUpdater.Commit` writes, waiting for the disk after each step: the header with
   the maps marked as not valid; the maps with the space taken, the map pages of new regions, the density list
   cleared (Outlook rebuilds it) and the new length; the header with the new B-trees, still marked as not valid; the
@@ -230,9 +253,12 @@ free space in the header agree with the B-trees, and that every block counts its
 mailboxes up to 357 MB and on the Outlook file of java-libpst with a valid density list; read the results with
 XstReader; and stop a change at every write, flush and length change, once with the unflushed writes lost and once
 with them on the disk, checking that the file is as it was or as it would be and that the next change leaves it whole.
-Rows are added to tables at every edge (a block of rows that is full, an item of the index that is full, an index
-that gets a level more, a list of blocks that becomes a list of lists) and to the contents tables of the Enron
-mailboxes; `TableConsistency` then checks every page of the heap and every record of the row index.
+Rows are added to tables, taken out of them and changed at every edge (a block of rows that is full or goes, an
+item of the index that is full or loses its last record, an index that gets a level more, a list of blocks that
+becomes a list of lists or one block, a value that moves to another page or leaves a subnode), in thousands of
+random changes held against a model, and in the contents tables of the Enron mailboxes; `TableConsistency` then
+checks every page of the heap and every record of the row index. A table changed where it is is compared with the
+table of the copy row by row, as the two do not keep their rows in the same order.
 
 ## Threading
 
