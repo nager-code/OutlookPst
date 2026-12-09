@@ -190,7 +190,7 @@ public static class DataTreeBuilder
         return ndb.AddBlock(BuildXBlock(xbids, (uint)total, level: 2), isInternal: true);
     }
 
-    private static byte[] BuildXBlock(List<Bid> bids, uint lcbTotal, int level)
+    internal static byte[] BuildXBlock(List<Bid> bids, uint lcbTotal, int level)
     {
         var buffer = new byte[8 + bids.Count * 8];
         var w = new SpanWriter(buffer);

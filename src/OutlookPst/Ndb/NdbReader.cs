@@ -551,7 +551,7 @@ public sealed class NdbReader
     }
 
     // XBLOCK and XXBLOCK (MS-PST 2.2.2.8.3.2.1, 2.2.2.8.3.2.2): btype 1, cLevel, cEnt, lcbTotal, block IDs.
-    private (int Level, long Total, ulong[] Ids) ReadDataList(BlockEntry entry)
+    internal (int Level, long Total, ulong[] Ids) ReadDataList(BlockEntry entry)
     {
         var data = ReadBlock(entry);
         int w = Layout.BidSize;
