@@ -1,4 +1,6 @@
+using OutlookPst.Ltp;
 using OutlookPst.Messaging;
+using OutlookPst.Ndb;
 using OutlookPst.Tests.Support;
 
 namespace OutlookPst.Tests;
@@ -81,5 +83,57 @@ public sealed class PstWriteTests : IDisposable
         var inProjects = pst.Store.IpmSubtree!.GetFolders().Single(f => f.Name == "Projects").GetFolders().Single();
         Assert.Equal(["A folder of its own"], inProjects.EnumerateMessages().Select(m => m.Subject));
         Assert.Empty(StoreConsistency.Problems(pst));
+    }
+
+    [Fact]
+    public void Every_heap_of_a_written_file_is_laid_out_as_Outlook_lays_it_out()
+    {
+        // A message whose values fill some 150 pages of its heap, past the pages 8 and 136, which note how full
+        // the 128 pages are that they start; one with more small values than the 2047 a page can name; and a
+        // folder whose tables are written page by page.
+        static byte[] Value(int i, int length) => Enumerable.Range(0, length).Select(k => (byte)(i * 31 + k)).ToArray();
+        var large = new MessageItem { Subject = "Large values" };
+        for (int i = 0; i < 300; i++) large.Properties.Add(Property.Binary((ushort)(0x6600 + i), Value(i, 3000)));
+        var many = new MessageItem { Subject = "Many values" };
+        for (int i = 0; i < 2500; i++) many.Properties.Add(Property.Binary((ushort)(0x6600 + i), Value(i, 1)));
+        var path = _dir.File("heaps.pst");
+        Pst.Write(path, top =>
+        {
+            var inbox = top.AddFolder("Inbox");
+            inbox.AddMessage(large);
+            inbox.AddMessage(many);
+            for (int i = 0; i < 1000; i++) inbox.AddMessage(new MessageItem { Subject = $"Message {i} " + new string('x', 100) });
+        });
+
+        // Every page as Outlook writes it: a full block but the last one, the map right after the items, at most
+        // 2047 of them, and how full it is noted where the heap notes it.
+        using var pst = PstFile.Open(path);
+        int heaps = 0, mostPages = 0;
+        void Check(Node node)
+        {
+            var data = node.ReadData();
+            if (data.BlockCount > 0 && data.ReadBlock(0) is { Length: >= 12 } first && first[2] == HeapOnNodeBuilder.HnSignature)
+            {
+                var pages = TableConsistency.Pages(node);
+                Assert.Empty(TableConsistency.HeapProblems(node, asWeWrite: true, levelsOf: Enumerable.Range(0, pages.Count)).Select(p => $"{node.Nid}: {p}"));
+                Assert.All(pages, page => Assert.InRange(page.Items.Count, 1, 2047));
+                heaps++;
+                mostPages = Math.Max(mostPages, pages.Count);
+            }
+            foreach (var id in node.SubnodeIds)
+                if (node.TryGetSubnode(id, out var subnode)) Check(subnode);
+        }
+        foreach (var entry in pst.Nodes.EnumerateNodes()) Check(pst.GetNode(entry.Nid));
+        Assert.True(heaps > 10, $"{heaps} heaps");
+        Assert.True(mostPages > 136, $"The largest heap has {mostPages} pages.");
+        Assert.Empty(NdbConsistency.Problems(pst));
+
+        // And every value reads back.
+        var messages = pst.Store.IpmSubtree!.GetFolders().Single(f => f.Name == "Inbox").EnumerateMessages().ToList();
+        Assert.Equal(1002, messages.Count);
+        var readLarge = messages.Single(m => m.Subject == "Large values").Open();
+        for (int i = 0; i < 300; i++) Assert.Equal(Value(i, 3000), readLarge.Properties.Get((ushort)(0x6600 + i)).GetBinary());
+        var readMany = messages.Single(m => m.Subject == "Many values").Open();
+        for (int i = 0; i < 2500; i++) Assert.Equal(Value(i, 1), readMany.Properties.Get((ushort)(0x6600 + i)).GetBinary());
     }
 }

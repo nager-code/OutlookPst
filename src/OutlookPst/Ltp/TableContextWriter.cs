@@ -19,8 +19,9 @@ internal sealed class TableContextWriter
     internal interface ISink
     {
         /// <summary>
-        /// A block of the heap. The blocks after the first come in their order; the first one comes last, when the
-        /// table is finished.
+        /// A block of the heap, with its place among them. They do not come in their order: the first one comes
+        /// when the table is finished, and one that notes the fill levels of the 128 blocks it starts (8, 136, …)
+        /// once they are full.
         /// </summary>
         void HeapBlock(int index, byte[] block);
 

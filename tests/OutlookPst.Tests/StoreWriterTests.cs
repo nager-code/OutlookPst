@@ -148,13 +148,18 @@ public sealed class StoreWriterTests : IDisposable
         }
 
         // Before the table is finished the writer has let go of the blocks that are full: of the heap all but the
-        // first one, which names the root, and of the rows all but the block the last row is in.
-        int heapBlocksBefore = parts.Heap.Count, rowBlocksBefore = parts.RowBlocks.Count, largeCellsBefore = parts.LargeCells.Count;
+        // first one, which names the root, and the one that keeps the fill levels of the 128 pages it is still
+        // filling, and of the rows all but the block the last row is in.
+        var heapBefore = parts.Heap.Keys.ToHashSet();
+        int rowBlocksBefore = parts.RowBlocks.Count, largeCellsBefore = parts.LargeCells.Count;
         Nid? rowMatrix = writer.Finish();
         var expected = atOnce.Build();
 
-        Assert.True(heapBlocksBefore > 200, $"{heapBlocksBefore} blocks of the heap were handed on before the end.");
-        Assert.True(heapBlocksBefore >= expected.MainBlocks.Count - 25, $"{heapBlocksBefore} of {expected.MainBlocks.Count} blocks of the heap were handed on before the end.");
+        int lastBefore = heapBefore.Max();
+        Assert.True(heapBefore.Count > 200, $"{heapBefore.Count} blocks of the heap were handed on before the end.");
+        Assert.Equal([0, 8 + (lastBefore - 8) / 128 * 128], Enumerable.Range(0, lastBefore + 1).Where(i => !heapBefore.Contains(i)));
+        // After it come the page being filled and the index of the rows, which is written at the end.
+        Assert.True(expected.MainBlocks.Count - lastBefore <= 25, $"{lastBefore + 1} of {expected.MainBlocks.Count} blocks of the heap were done before the end.");
         Assert.Equal(parts.RowBlocks.Count - 1, rowBlocksBefore);
         Assert.Equal(parts.LargeCells.Count, largeCellsBefore);
 

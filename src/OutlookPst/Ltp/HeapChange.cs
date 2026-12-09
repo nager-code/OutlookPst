@@ -12,23 +12,16 @@ namespace OutlookPst.Ltp;
 /// stays in its page: the items after it move, and the page map with them.
 /// </summary>
 /// <remarks>
-/// A page is written as Outlook writes it: the items one after the other, the page map right after the last of
-/// them, and what is left of the block after the map. A page that is not the last one is a full block, and how
-/// full it is is noted in the first page or in the page that holds the fill levels of its 128 pages
-/// (<c>rgbFillLevel</c>); for the last page Outlook notes none. An item that is given up keeps its place in the
-/// map with no bytes, and the next item added to the page takes it.
+/// A page is written as <see cref="HeapPages"/> lays it out, as Outlook writes it, with how full it is noted where
+/// the heap notes it. An item that is given up keeps its place in the map with no bytes, and the next item added to
+/// the page takes it.
 /// </remarks>
 internal sealed class HeapChange
 {
     /// <summary>The most bytes an item holds.</summary>
     public const int MaxItemSize = HeapOnNodeBuilder.MaxItemSize;
 
-    private const int BlockSize = PstConstants.MaxBlockDataSize;
-    private const int FirstHeaderSize = 12;  // HNHDR
-    private const int PageHeaderSize = 2;    // HNPAGEHDR
-    private const int LevelsHeaderSize = 66; // HNBITMAPHDR
-    private const int MaxItems = 0x7FF;      // an HID names the item in 11 bits
-    private const int LevelsPerPage = 128;
+    private const int BlockSize = HeapPages.BlockSize;
 
     private sealed class Page
     {
@@ -39,11 +32,7 @@ internal sealed class HeapChange
         public bool Changed;
 
         // The bytes the page takes with one more item of the size, in a new place or a free one.
-        public int SizeWith(int more, bool newPlace)
-        {
-            int end = Header.Length + ItemBytes + more;
-            return end + (end & 1) + 4 + 2 * (Items.Count + (newPlace ? 1 : 0) + 1);
-        }
+        public int SizeWith(int more, bool newPlace) => HeapPages.Size(Header.Length, ItemBytes + more, Items.Count + (newPlace ? 1 : 0));
     }
 
     private readonly DataTreeChange _data;
@@ -160,7 +149,7 @@ internal sealed class HeapChange
             // The page that was the last one is written as a full block from now on.
             Touch(_pages.Count - 1);
             at = _pages.Count;
-            _pages.Add(new Page { Header = new byte[at >= 8 && (at - 8) % LevelsPerPage == 0 ? LevelsHeaderSize : PageHeaderSize] });
+            _pages.Add(new Page { Header = new byte[HeapPages.HeaderSize(at)] });
         }
 
         var page = PageAt(at);
@@ -205,7 +194,7 @@ internal sealed class HeapChange
     {
         var page = PageAt(at);
         bool newPlace = page.FreePlaces == 0;
-        if (newPlace && page.Items.Count >= MaxItems) return false;
+        if (newPlace && page.Items.Count >= HeapPages.MaxItems) return false;
         int kept = 0;
         foreach (var (hid, room) in _roomKept)
             if (new Hid(hid).HidBlockIndex == at) kept += room;
@@ -230,23 +219,20 @@ internal sealed class HeapChange
         return (page, index);
     }
 
-    private static int HeaderSize(int at) =>
-        at == 0 ? FirstHeaderSize : at >= 8 && (at - 8) % LevelsPerPage == 0 ? LevelsHeaderSize : PageHeaderSize;
-
     // Reads a page of the file the first time it is needed (HNPAGEMAP, MS-PST 2.3.1.5).
     private Page PageAt(int at)
     {
         if (_pages[at] is { } known) return known;
         byte[] block = _data.Read(at);
         PagesRead++;
-        int headerSize = HeaderSize(at);
+        int headerSize = HeapPages.HeaderSize(at);
         if (block.Length < headerSize + 6)
             throw new PstFormatException("The file is damaged: a page of a heap is too short.");
         int map = BinaryPrimitives.ReadUInt16LittleEndian(block);
         if (map < headerSize || map + 6 > block.Length)
             throw new PstFormatException("The file is damaged: the page map of a heap lies outside its page.");
         int count = BinaryPrimitives.ReadUInt16LittleEndian(block.AsSpan(map));
-        if (count > MaxItems || map + 4 + 2 * (count + 1) > block.Length)
+        if (count > HeapPages.MaxItems || map + 4 + 2 * (count + 1) > block.Length)
             throw new PstFormatException($"The file is damaged: the page map of a heap names {count} items.");
 
         var page = new Page { Header = block.AsSpan(0, headerSize).ToArray() };
@@ -280,14 +266,11 @@ internal sealed class HeapChange
         {
             int at = pending.Max;
             pending.Remove(at);
-            int holder = at < 8 ? 0 : 8 + (at - 8) / LevelsPerPage * LevelsPerPage;
-            int nibble = at < 8 ? at : at - holder;
+            var (holder, offset, shift) = HeapPages.LevelPlace(at);
             var header = PageAt(holder).Header;
-            int offset = (at < 8 ? 8 : 2) + nibble / 2;
-            int shift = nibble % 2 * 4;
-            int level = at == _pages.Count - 1 ? 0 : Level(BlockSize - PageAt(at).SizeWith(0, newPlace: false));
+            int level = at == _pages.Count - 1 ? 0 : HeapPages.LevelOfFull(PageAt(at).SizeWith(0, newPlace: false));
             if (((header[offset] >> shift) & 0xF) == level) continue;
-            header[offset] = (byte)((header[offset] & ~(0xF << shift)) | (level << shift));
+            HeapPages.SetLevel(header, at, level);
             if (_changed.Contains(holder)) continue;
             Touch(holder);
             pending.Add(holder);
@@ -295,37 +278,10 @@ internal sealed class HeapChange
 
         foreach (int at in _changed)
         {
-            byte[] block = Build(PageAt(at), at < _pages.Count - 1);
+            var page = PageAt(at);
+            byte[] block = HeapPages.Write(page.Header, page.Items, page.ItemBytes, page.FreePlaces, full: at < _pages.Count - 1);
             if (at < _pagesBefore) _data.Replace(at, block);
             else _data.Append(block);
         }
-    }
-
-    // The fill level of a page with so many free bytes (MS-PST 2.3.1.2).
-    private static int Level(int free) =>
-        free >= 3584 ? 0 : free >= 2560 ? 1 : free >= 2048 ? 2 : free >= 1792 ? 3 : free >= 1536 ? 4 : free >= 1280 ? 5 :
-        free >= 1024 ? 6 : free >= 768 ? 7 : free >= 512 ? 8 : free >= 256 ? 9 : free >= 128 ? 10 : free >= 64 ? 11 :
-        free >= 32 ? 12 : free >= 16 ? 13 : free >= 8 ? 14 : 15;
-
-    private static byte[] Build(Page page, bool full)
-    {
-        int size = page.SizeWith(0, newPlace: false);
-        if (size > BlockSize) throw new InvalidOperationException("A page of the heap holds more than a block.");
-        var block = new byte[full ? BlockSize : size];
-        page.Header.CopyTo(block, 0);
-        int cursor = page.Header.Length;
-        int map = cursor + page.ItemBytes;
-        map += map & 1;
-        BinaryPrimitives.WriteUInt16LittleEndian(block, (ushort)map);
-        BinaryPrimitives.WriteUInt16LittleEndian(block.AsSpan(map), (ushort)page.Items.Count);
-        BinaryPrimitives.WriteUInt16LittleEndian(block.AsSpan(map + 2), (ushort)page.FreePlaces);
-        for (int i = 0; i < page.Items.Count; i++)
-        {
-            BinaryPrimitives.WriteUInt16LittleEndian(block.AsSpan(map + 4 + 2 * i), (ushort)cursor);
-            page.Items[i].CopyTo(block, cursor);
-            cursor += page.Items[i].Length;
-        }
-        BinaryPrimitives.WriteUInt16LittleEndian(block.AsSpan(map + 4 + 2 * page.Items.Count), (ushort)cursor);
-        return block;
     }
 }

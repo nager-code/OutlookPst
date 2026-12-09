@@ -40,3 +40,5 @@ The findings of the review in `docs/review-2026-12.md`, among them:
   recurrence rule a PST cannot hold is left out instead of becoming another one.
 - A new file marks as used only the space its blocks and pages use.
 - `PstAttachment.ContentLength` is 0 for an attached message, as documented, instead of throwing.
+- The pages of every heap a new file holds are laid out as Outlook lays them out, with the fill levels the format
+  asks for, and a message with more than 2047 small values can be written.
