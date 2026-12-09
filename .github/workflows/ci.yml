@@ -33,7 +33,7 @@ jobs:
       # Real PST and OST files for the reader tests (about 400 MB): downloaded by the tests on a cache miss and
       # checked against the SHA-256 that TestFiles.cs pins.
       - name: Cache test files
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: .testdata
           key: testdata-${{ hashFiles('tests/OutlookPst.Tests/Support/TestFiles.cs') }}
