@@ -143,13 +143,15 @@ public static class VcardMapper
         else c.OtherAddress ??= address;
     }
 
+    private static readonly string[] DateFormats = { "yyyyMMdd", "yyyy-MM-dd" };
+
     private static DateTime? ParseDate(string value)
     {
         string v = value.Trim();
         if (v.Length > 10 && v.IndexOf('T') == 10) v = v.Substring(0, 10); // a date with a time: the date
         if (v.Length > 8 && v.IndexOf('T') == 8) v = v.Substring(0, 8);
         // A PST holds no day before 1601, so an earlier one is treated like one that cannot be read.
-        return DateTime.TryParseExact(v, new[] { "yyyyMMdd", "yyyy-MM-dd" }, CultureInfo.InvariantCulture, DateTimeStyles.None, out var date) && date.Year >= 1601
+        return DateTime.TryParseExact(v, DateFormats, CultureInfo.InvariantCulture, DateTimeStyles.None, out var date) && date.Year >= 1601
             ? DateTime.SpecifyKind(date, DateTimeKind.Utc)
             : (DateTime?)null;
     }

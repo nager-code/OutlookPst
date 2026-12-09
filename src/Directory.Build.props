@@ -23,6 +23,19 @@
   <PropertyGroup>
     <NoWarn>$(NoWarn);RS0026</NoWarn>
   </PropertyGroup>
+  <!--
+    The code analyzers run with the recommended rules, so in CI a new finding breaks the build. Off are rules about
+    style and names only:
+    CA1510, CA1512   the throw helpers (ThrowIfNull, ThrowIfNegative): the checks say the same, often with a message.
+    CA1711, CA1716,  names of the public API that follow MS-PST and MAPI: PropertyType.String, Property.Int32,
+    CA1720           RecurrenceException (a changed occurrence), PstMessageFlags, FollowUpFlag, the type Property.
+    CA1859           concrete instead of interface types for private helpers: no measurable gain.
+    Findings that are kept on purpose are suppressed where they are, with the reason (CA1001, CA5351).
+  -->
+  <PropertyGroup>
+    <AnalysisMode>Recommended</AnalysisMode>
+    <NoWarn>$(NoWarn);CA1510;CA1512;CA1711;CA1716;CA1720;CA1859</NoWarn>
+  </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.CodeAnalysis.PublicApiAnalyzers" PrivateAssets="all" />
     <AdditionalFiles Include="PublicAPI.Shipped.txt" />

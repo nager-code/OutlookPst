@@ -980,7 +980,7 @@ internal sealed class PstInspector
         {
             int start = path.Length - (MaxPathLength - 1);
             if (char.IsLowSurrogate(path[start])) start++;
-            path = "\u2026" + path.Substring(start);
+            path = string.Concat("\u2026", path.AsSpan(start));
         }
         return folder.Path = path;
     }
@@ -992,7 +992,7 @@ internal sealed class PstInspector
         if (!cut) return name;
         int keep = Math.Min(name.Length, MaxNameLength - 1);
         if (char.IsHighSurrogate(name[keep - 1])) keep--;
-        return name.Substring(0, keep) + "\u2026";
+        return string.Concat(name.AsSpan(0, keep), "\u2026");
     }
 
     private void ReadFolder(FolderInfo folder, Dictionary<uint, FolderInfo> folders, Dictionary<uint, NodeEntry> nodes,

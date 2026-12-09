@@ -214,7 +214,8 @@ internal sealed partial class StoreWriter : IDisposable
         var current = start.Kind switch
         {
             FolderPath.StartKind.Role => FolderWithRole(start.Role, create),
-            FolderPath.StartKind.Nid => CopiedFolder(start.Nid),
+            FolderPath.StartKind.Nid => CopiedFolder(start.Nid) ?? throw new ArgumentException(
+                $"The file has no folder 0x{start.Nid.Value:X} at or below the top of its folders that can take items.", nameof(path)),
             _ => _topState,
         };
         if (current == null) return null;
@@ -279,11 +280,7 @@ internal sealed partial class StoreWriter : IDisposable
     };
 
     // A folder of the file copied or changed, at or below the top of its folders and no search folder.
-    private FolderState CopiedFolder(Nid nid) =>
-        _copiedFolders.TryGetValue(nid.Value, out var folder)
-            ? folder
-            : throw new ArgumentException(
-                $"The file has no folder 0x{nid.Value:X} at or below the top of its folders that can take items.", "path");
+    private FolderState? CopiedFolder(Nid nid) => _copiedFolders.TryGetValue(nid.Value, out var folder) ? folder : null;
 
     /// <summary>
     /// The path <see cref="FolderPath.FromNames"/> gives for <paramref name="folder"/>, from the top of the folders;
@@ -1275,7 +1272,7 @@ internal sealed partial class StoreWriter : IDisposable
 
     // Finishes a table that was written row by row (TableContextBuilder.Write with a TableBlocks): its blocks are
     // in the file already, what is left are the lists over them.
-    private (Bid data, Bid sub) Stage(TableContextWriter table)
+    private static (Bid data, Bid sub) Stage(TableContextWriter table)
     {
         Nid? rowMatrix = table.Finish();
         return ((TableBlocks)table.Sink).Complete(rowMatrix);

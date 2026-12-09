@@ -285,6 +285,11 @@ The libraries set `IsAotCompatible`, which turns on the trimming, AOT and single
 warning as an error. `tests/OutlookPst.AotSmoke` is published with Native AOT in CI, with every trimming and AOT
 warning of every assembly as an error, and has to run without error on Linux and Windows.
 
+The libraries also build with the recommended code analysis rules (`AnalysisMode` `Recommended`), so a new finding
+fails CI as well. `src/Directory.Build.props` lists the few rules that are off and why: they are about style or about
+names of the public API that follow MS-PST and MAPI. A finding kept on purpose is suppressed where it is, with its
+reason.
+
 [MS-PST]: https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-pst/
 [MS-OXOSFLD]: https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxosfld/
 [MS-OXRTFEX]: https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxrtfex/

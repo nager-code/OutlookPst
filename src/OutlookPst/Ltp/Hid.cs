@@ -47,6 +47,10 @@ internal readonly struct Hid : IEquatable<Hid>
     public override bool Equals(object? obj) => obj is Hid o && Equals(o);
     /// <inheritdoc/>
     public override int GetHashCode() => (int)Value;
+    /// <summary>Whether two HIDs are the same.</summary>
+    public static bool operator ==(Hid left, Hid right) => left.Equals(right);
+    /// <summary>Whether two HIDs differ.</summary>
+    public static bool operator !=(Hid left, Hid right) => !left.Equals(right);
     /// <inheritdoc/>
     public override string ToString() => $"HID(0x{Value:X8}, idx={HidIndex}, blk={HidBlockIndex})";
 }

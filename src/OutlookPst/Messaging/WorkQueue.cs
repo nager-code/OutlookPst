@@ -15,6 +15,9 @@ namespace OutlookPst.Messaging;
 /// one signal per item; finding the queue empty after a signal therefore means that the queue was closed and every
 /// item has been taken.
 /// </remarks>
+[System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1001",
+    Justification = "A SemaphoreSlim holds a handle only once its AvailableWaitHandle is used, which this class never does; "
+        + "disposing them would turn an item added after the end into an ObjectDisposedException instead of a refusal.")]
 internal sealed class WorkQueue<T>
 {
     private readonly Queue<T> _items = new Queue<T>();

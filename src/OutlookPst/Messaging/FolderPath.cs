@@ -19,6 +19,7 @@ public static class FolderPath
     // path built from exact names; the second marks a path that starts at a folder given by its role or node ID.
     private const char ExactSeparator = '\u001F';
     private const char StartMarker = '\u001E';
+    private static readonly char[] Separators = { '/', '\\' };
     private const string RolePrefix = "role:";
     private const string NidPrefix = "nid:";
 
@@ -85,7 +86,7 @@ public static class FolderPath
         start = new Start(StartKind.Top);
         if (string.IsNullOrEmpty(path)) return Array.Empty<string>();
         if (path[0] == ExactSeparator) return path.Split(ExactSeparator, StringSplitOptions.RemoveEmptyEntries);
-        if (path[0] != StartMarker) return path.Split(new[] { '/', '\\' }, StringSplitOptions.RemoveEmptyEntries);
+        if (path[0] != StartMarker) return path.Split(Separators, StringSplitOptions.RemoveEmptyEntries);
 
         int end = path.IndexOf(ExactSeparator);
         var token = path.AsSpan(1, (end < 0 ? path.Length : end) - 1);
@@ -147,7 +148,7 @@ public static class FolderPath
         foreach (var name in names)
         {
             if (string.IsNullOrEmpty(name)) continue;
-            if (name.IndexOf(ExactSeparator) >= 0) throw new ArgumentException("A folder name cannot contain the unit separator character.", nameof(names));
+            if (name.Contains(ExactSeparator)) throw new ArgumentException("A folder name cannot contain the unit separator character.", nameof(names));
             parts.Add(name);
         }
         return string.Join(ExactSeparator.ToString(), parts);

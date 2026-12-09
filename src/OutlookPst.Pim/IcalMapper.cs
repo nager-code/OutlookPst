@@ -107,7 +107,7 @@ public static class IcalMapper
     public static TaskItem ToTaskItem(string ics, TimeZoneInfo? timeZone = null) => Parse(ics, timeZone).Task ?? new TaskItem();
 
     /// <summary>True if the stream contains a VTODO (vs a VEVENT).</summary>
-    public static bool IsTask(string ics) => ics.IndexOf("BEGIN:VTODO", StringComparison.OrdinalIgnoreCase) >= 0;
+    public static bool IsTask(string ics) => ics.Contains("BEGIN:VTODO", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Parses an .ics byte buffer.</summary>
     /// <param name="ics">The file.</param>
@@ -392,7 +392,7 @@ public static class IcalMapper
                 case "BYSETPOS":
                     // One position, which BYDAY then needs no number for. Several ("the first and the last")
                     // are more than a PST can say.
-                    if (val.IndexOf(',') >= 0) return null;
+                    if (val.Contains(',')) return null;
                     if (TryParseInt(val, out int setPosition) && setPosition != 0) position = setPosition;
                     break;
                 case "WKST":

@@ -63,11 +63,9 @@ public static class Conversation
     /// Derives a conversation id from a text that all messages of the conversation share, such as the
     /// Message-ID of its first message, so messages that carry no index still end up together.
     /// </summary>
-    public static Guid IdFromText(string text)
-    {
-        using var md5 = MD5.Create();
-        return new Guid(md5.ComputeHash(Encoding.UTF8.GetBytes(text ?? string.Empty)));
-    }
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "CA5351",
+        Justification = "Not cryptographic: the hash only turns a text into a GUID, which must stay the same across versions.")]
+    public static Guid IdFromText(string text) => new Guid(MD5.HashData(Encoding.UTF8.GetBytes(text ?? string.Empty)));
 }
 
 /// <summary>The role of a folder that Outlook treats specially.</summary>
