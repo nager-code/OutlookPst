@@ -1,6 +1,7 @@
 using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
+using System.IO;
 using OutlookPst.Foundation;
 
 namespace OutlookPst.Ndb;
@@ -397,6 +398,8 @@ internal sealed class NdbUpdater : NdbOutput
     /// <summary>
     /// Writes the change into the file: the B-trees, the allocation maps and the header, in an order that keeps the
     /// file whole if it stops at any point. Returns the new header; a change that changes nothing writes nothing.
+    /// Once the new header is written, the change is made and this returns: when marking the space given up as free
+    /// fails after that, the header returned says the maps are not valid, and the next change makes them anew.
     /// </summary>
     public PstHeader Commit()
     {
@@ -504,15 +507,24 @@ internal sealed class NdbUpdater : NdbOutput
         _target.Flush();
         // 3. The new header: from here on the file is the changed one.
         _switching = true;
-        WriteHeader(nbt, bbt, valid: false, old: false);
+        var switched = WriteHeader(nbt, bbt, valid: false, old: false);
         _target.Flush();
         _switched = true;
-        // 4. The space the file no longer uses is marked free, and the maps are valid again.
-        _space.WriteReleased(_target);
-        _target.Flush();
-        var header = WriteHeader(nbt, bbt, valid: true, old: false);
-        _target.Flush();
-        return header;
+        // 4. The space the file no longer uses is marked free, and the maps are valid again. The change is in the file
+        // already, so nothing that fails here may say it is not: the maps then stay marked as not valid, and the next
+        // change makes them anew from the B-trees, as Outlook does. The space given up stays used until then.
+        try
+        {
+            if (!_space.WriteReleased(_target)) return switched;
+            _target.Flush();
+            var header = WriteHeader(nbt, bbt, valid: true, old: false);
+            _target.Flush();
+            return header;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) // PstFormatException is an IOException
+        {
+            return switched;
+        }
     }
 
     private static List<(ulong Key, byte[]? Entry)> ToList(SortedDictionary<ulong, byte[]?> changes)

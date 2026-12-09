@@ -32,3 +32,5 @@ sind durch `tests/OutlookPst.Tests/PartSizeTests.cs` ersetzt. Die neuen Tests ko
 Sie setzen das Regionslimit über den internen Test-Seam der Session. `ScaledLimitRepro.cs.txt` ist entfernt.
 `F14` in `NdbLtpRepro.cs.txt` ist umgedreht als
 `UpdateTests.A_block_entry_that_names_the_place_of_another_block_does_not_give_that_space_up` übernommen.
+`F13` ist umgedreht als
+`UpdateTests.A_map_that_cannot_be_read_where_space_is_only_given_up_does_not_fail_a_change_that_is_made` übernommen.

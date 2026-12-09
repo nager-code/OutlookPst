@@ -208,13 +208,28 @@ internal sealed class SpaceMap
     }
 
     /// <summary>Marks the space given up as free, once the header names the file as it is now, and writes those maps.</summary>
-    public void WriteReleased(UpdateTarget target)
+    /// <returns>
+    /// False when the map of a region space was given up in cannot be read: that space stays marked as used, and the
+    /// maps have to stay marked as not valid, so that the next change makes them anew from the B-trees.
+    /// </returns>
+    public bool WriteReleased(UpdateTarget target)
     {
         var changed = new HashSet<int>();
+        bool whole = true;
         foreach (var (offset, size) in _released)
         {
             var (index, bit, units) = Locate(offset, size);
-            SetBits(Load(index).Map, bit, units, false);
+            Region region;
+            try
+            {
+                region = Load(index);
+            }
+            catch (PstFormatException)
+            {
+                whole = false;
+                continue;
+            }
+            SetBits(region.Map, bit, units, false);
             changed.Add(index);
         }
         _released.Clear();
@@ -225,6 +240,7 @@ internal sealed class SpaceMap
             region.Changed = false;
         }
         WriteFreeMaps(target, changed);
+        return whole;
     }
 
     // The FMap pages give, for each region from region 128 on, its longest run of free units (capped at 255; MS-PST
