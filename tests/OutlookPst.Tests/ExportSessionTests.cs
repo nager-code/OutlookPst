@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using OutlookPst.Foundation;
 using OutlookPst.Messaging;
 using OutlookPst.Tests.Support;
@@ -212,7 +213,85 @@ public sealed class ExportSessionTests : IDisposable
             session.AddMessage("Inbox", StoreWriterTests.Mail("Lost", read: true), "IPF.Note");
         }
         Assert.Equal(["Kept"], XstSnapshot.Read(first!.Name).SubjectsIn("Inbox"));
-        Assert.Equal([Path.GetFileName(first.Name)], Directory.GetFiles(_dir.Path, "parts*").Select(Path.GetFileName));
+        // Besides the part, what a resumable export needs to be taken up again: the list of the parts it finished.
+        Assert.Equal([Path.GetFileName(first.Name), "parts.pst.resume"], Directory.GetFiles(_dir.Path, "parts*").Select(Path.GetFileName).Order());
+        using (var session = PstExportSession.Resume(parts))
+        {
+            session.AddMessage("Inbox", StoreWriterTests.Mail("Lost", read: true), "IPF.Note");
+            Assert.Equal(["parts-002.pst"], session.Complete().Parts.Select(p => Path.GetFileName(p.Name)));
+        }
+        Assert.Equal(["parts-002.pst", "parts.pst"], Directory.GetFiles(_dir.Path, "parts*").Select(Path.GetFileName).Order());
+    }
+
+    [Fact]
+    public async Task Resuming_takes_only_the_parts_of_its_own_export_not_those_an_earlier_one_left_there()
+    {
+        var path = _dir.File("exp.pst");
+        // An earlier export to the same place, zipped, in three parts.
+        using (var old = PstExportSession.CreateResumable(path, compress: true))
+        {
+            for (int i = 0; i < 3; i++)
+            {
+                old.AddMessage("Inbox", StoreWriterTests.Mail($"OLD {i}", read: true), "IPF.Note");
+                if (i < 2) old.Checkpoint();
+            }
+            Assert.Equal(3, old.Complete().Parts.Count);
+        }
+        Assert.Equal(["exp-002.pst.zip", "exp-003.pst.zip", "exp.pst.zip"], Files("exp*"));
+
+        // A new export there finishes its first part and stops in its second.
+        using (var stopped = PstExportSession.CreateResumable(path, compress: true))
+        {
+            stopped.SetSpecialFolder("Inbox", SpecialFolder.Inbox);
+            stopped.AddMessage("Inbox", StoreWriterTests.Mail("NEW 0", read: true), "IPF.Note");
+            await stopped.Checkpoint()!.WhenReady;
+            stopped.AddMessage("Inbox", StoreWriterTests.Mail("NEW 1", read: true), "IPF.Note");
+        }
+
+        // Taken up again, it goes on with its second part: the second and third of the earlier export are not its own.
+        PstExportResult result;
+        using (var resumed = PstExportSession.Resume(path, compress: true))
+        {
+            resumed.AddMessage("Inbox", StoreWriterTests.Mail("NEW 1", read: true), "IPF.Note"); // replayed
+            result = resumed.Complete();
+        }
+        var part = Assert.Single(result.Parts);
+        Assert.Equal("exp-002.pst.zip", Path.GetFileName(part.Name));
+        // Both parts have the Inbox in its role: the resumed run took it over from the one it continues.
+        Assert.Equal(["NEW 1"], SubjectsInInboxOfZippedPart(part.Name));
+        Assert.Equal(["NEW 0"], SubjectsInInboxOfZippedPart(_dir.File("exp.pst.zip")));
+        // Nothing of the run is left once it is complete.
+        Assert.False(File.Exists(path + ".resume"));
+    }
+
+    [Fact]
+    public void Without_its_list_of_parts_a_part_still_being_written_beside_an_older_archive_is_not_finished()
+    {
+        var path = _dir.File("scan.pst");
+        using (var old = PstExportSession.CreateResumable(path, compress: true))
+        {
+            old.AddMessage("Inbox", StoreWriterTests.Mail("OLD 0", read: true), "IPF.Note");
+            old.Checkpoint();
+            old.AddMessage("Inbox", StoreWriterTests.Mail("OLD 1", read: true), "IPF.Note");
+            old.Complete();
+        }
+        // What a crash leaves of a second part being written: a file without the header of a PST.
+        File.WriteAllBytes(_dir.File("scan-002.pst"), new byte[4096]);
+
+        using var resumed = PstExportSession.Resume(path);
+        resumed.AddMessage("Inbox", StoreWriterTests.Mail("NEW", read: true), "IPF.Note");
+        Assert.Equal(["scan-002.pst"], resumed.Complete().Parts.Select(p => Path.GetFileName(p.Name)));
+    }
+
+    private IEnumerable<string> Files(string pattern) => Directory.GetFiles(_dir.Path, pattern).Select(Path.GetFileName).Order()!;
+
+    private string?[] SubjectsInInboxOfZippedPart(string zip)
+    {
+        var extracted = _dir.File(Guid.NewGuid().ToString("N") + ".pst");
+        using (var archive = ZipFile.OpenRead(zip))
+            Assert.Single(archive.Entries).ExtractToFile(extracted);
+        using var pst = PstFile.Open(extracted);
+        return pst.Store.GetSpecialFolder(SpecialFolder.Inbox)!.EnumerateMessages().Select(m => m.Subject).ToArray();
     }
 
     [Fact]

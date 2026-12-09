@@ -42,3 +42,4 @@ Sie setzen das Regionslimit über den internen Test-Seam der Session. `ScaledLim
 `ReadmeSnippets.cs.txt` ist als `tests/OutlookPst.Tests/ReadmeSamples.cs` übernommen; `ReadmeTests` hält die Kopie mit der README gleich.
 `S7` in `NdbLtpRepro.cs.txt` (`PstOutputStream.Dispose`) ist umgedreht als die beiden Flush-Tests in `ExportSessionTests` übernommen.
 `S6` in `ReaderRepro.cs.txt` (Kultur im Report) ist umgedreht als `ReportTests.The_messages_of_the_report_are_the_same_in_every_culture` übernommen.
+`R15` in `WriterRepro.cs.txt` (1.5) ist umgedreht als die beiden Resume-Tests in `ExportSessionTests` übernommen; der Teil zur reinen Magic-Prüfung ist nicht behoben (Kleinigkeit, und ohne Manifest nur noch Rückfall).

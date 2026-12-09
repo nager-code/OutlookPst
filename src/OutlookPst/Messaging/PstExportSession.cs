@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Win32.SafeHandles;
@@ -111,13 +112,18 @@ public sealed class PstExportSession : IDisposable
         public TaskCompletionSource<PstPart?>? Checkpoint;
     }
 
-    // The standard-folder roles handed out so far; only the consumer thread touches the list.
+    // The standard-folder roles handed out so far. The consumer thread changes the list, under _manifestLock, so that
+    // the manifest can be written from another thread.
     private readonly List<(string Path, SpecialFolder Kind)> _specialFolders = new List<(string, SpecialFolder)>();
     private long _bytesInFinishedParts;
     private long _bytesInLastFinishedPart;
     private readonly List<ExportItemError> _failures = new List<ExportItemError>();
-    // Where a resumable export remembers its standard-folder roles between runs; null when it does not.
-    private volatile string? _rolesFile;
+    // Where a resumable export remembers between runs which parts it finished and which roles its folders have; null
+    // when it does not. The parts are those of this run and of the runs it continues: the file names them, so parts
+    // an earlier export left at the same place are never taken for parts of this one.
+    private volatile string? _manifestFile;
+    private readonly List<(int Index, string Name)> _manifestParts = new List<(int, string)>();
+    private readonly object _manifestLock = new object();
 
     /// <summary>
     /// When false (the default), an item that cannot be written, for instance because one of its
@@ -438,6 +444,11 @@ public sealed class PstExportSession : IDisposable
     /// Each checkpoint writes a durable, standalone PST, so a later crash costs you only the items
     /// added since the last one. After a restart, reopen the set with <see cref="Resume"/>.
     /// </summary>
+    /// <remarks>
+    /// Until it completes, the export keeps <c>{path}.resume</c> next to the first part: the parts it finished and
+    /// the roles of its folders, for <see cref="Resume"/>. A new export at the same place starts a new list, so it
+    /// never goes on with the parts of an earlier one, though it does not delete them.
+    /// </remarks>
     public static PstExportSession CreateResumable(string path, long maxBytesPerFile = 0,
         string storeDisplayName = "Personal Folders", int queueCapacity = 1024,
         IProgress<ExportProgress>? progress = null, int progressInterval = 256, bool compress = false)
@@ -448,32 +459,44 @@ public sealed class PstExportSession : IDisposable
             i => new PstOutputStream(new FileStream(PartPath(path, i), FileMode.Create, FileAccess.ReadWrite)),
             i => PartPath(path, i), ownsOutputs: true, maxBytesPerFile, storeDisplayName, queueCapacity,
             progress, progressInterval, supportsCheckpoint: true, compress: compress);
-        session._rolesFile = RolesFilePath(path);
-        session.DeleteRolesFile(); // a new export does not take over the roles of an earlier one
+        // A new export takes over neither the parts nor the roles of an earlier one at the same place.
+        session._manifestFile = ManifestPath(path);
+        session.SaveManifest();
         return session;
     }
 
     /// <summary>
-    /// Resumes a checkpointed export after a restart: scans for the parts already on disk
-    /// (<paramref name="path"/>, "name-002.ext", …) and continues at the next slot, leaving every
-    /// completed part untouched. A trailing <em>incomplete</em> part (left behind by the crash) is
-    /// spotted by its missing header magic and overwritten. Your producer should replay only the items
-    /// it added since its last successful <see cref="Checkpoint"/>.
+    /// Resumes a checkpointed export after a restart and continues at the part after the last one it finished,
+    /// leaving every finished part untouched. Your producer should replay only the items it added since its last
+    /// successful <see cref="Checkpoint"/>.
     /// </summary>
+    /// <remarks>
+    /// An export started with <see cref="CreateResumable"/> (or resumed) keeps a small file next to the first part,
+    /// <c>{path}.resume</c>, that names the parts it finished and the roles of its folders; it is removed when the
+    /// export completes. Only those parts are taken as finished, so parts of an earlier export at the same place,
+    /// zipped or not, are never mistaken for parts of this one. Without that file (an export that was completed, or
+    /// one not started as resumable) the parts on disk are scanned: <paramref name="path"/>, "name-002.ext", … up to
+    /// the first that is missing or was not finished (no header, or a file still being written next to an archive of
+    /// the same name).
+    /// </remarks>
     public static PstExportSession Resume(string path, long maxBytesPerFile = 0,
         string storeDisplayName = "Personal Folders", int queueCapacity = 1024,
         IProgress<ExportProgress>? progress = null, int progressInterval = 256, bool compress = false)
     {
         if (maxBytesPerFile != 0 && maxBytesPerFile <= PstConstants.FirstAMapOffset)
             throw new ArgumentOutOfRangeException(nameof(maxBytesPerFile), "Threshold is unreasonably small.");
-        int next = 1;
-        while (IsCompletePst(PartPath(path, next))) next++;   // first missing/incomplete slot
+        var manifest = ReadManifest(ManifestPath(path));
+        var finished = manifest?.Parts ?? ScanFinishedParts(path);
+        int next = finished.Count == 0 ? 1 : finished.Max(p => p.Index) + 1;
         var session = new PstExportSession(
             i => new PstOutputStream(new FileStream(PartPath(path, i), FileMode.Create, FileAccess.ReadWrite)),
             i => PartPath(path, i), ownsOutputs: true, maxBytesPerFile, storeDisplayName, queueCapacity,
             progress, progressInterval, supportsCheckpoint: true, startPartIndex: next, compress: compress);
-        session._rolesFile = RolesFilePath(path);
-        session.LoadRolesFile();
+        lock (session._manifestLock) session._manifestParts.AddRange(finished);
+        session._manifestFile = ManifestPath(path);
+        session.SaveManifest();
+        foreach (var (folderPath, kind) in manifest?.Roles ?? [])
+            session.SetSpecialFolder(folderPath, kind);
         return session;
     }
 
@@ -487,14 +510,25 @@ public sealed class PstExportSession : IDisposable
         return Path.Combine(dir, $"{name}-{index:D3}{ext}");
     }
 
+    // The parts on disk from the first up to the first that is missing or was not finished.
+    private static List<(int Index, string Name)> ScanFinishedParts(string path)
+    {
+        var parts = new List<(int Index, string Name)>();
+        for (int i = 1; ; i++)
+        {
+            string file = PartPath(path, i);
+            if (IsCompletePst(file)) parts.Add((i, Path.GetFileName(file)));
+            else if (!File.Exists(file) && File.Exists(file + ".zip")) parts.Add((i, Path.GetFileName(file) + ".zip"));
+            else return parts;
+        }
+    }
+
     // True only for a fully finalized PST: the header magic ("!BDN") is written at finalization, so a
-    // partial file left by a crash reads as incomplete. A "{file}.zip" sibling is also proof of a
-    // completed part — PstPartCompressor only ever deletes the raw file after the archive is fully
-    // written and renamed into place, so the raw file surviving a crash mid-compression still reads
-    // as complete via the check below.
+    // partial file left by a crash reads as incomplete.
     private static bool IsCompletePst(string file)
     {
-        if (File.Exists(file + ".zip")) return true;
+        // A file being written next to an archive of the same name means the archive is older: PstPartCompressor
+        // deletes the file only after the archive is whole, and a file is written anew only for a part not finished.
         if (!File.Exists(file)) return false;
         try
         {
@@ -693,10 +727,13 @@ public sealed class PstExportSession : IDisposable
                 if (work.Special.HasValue)
                 {
                     // Remembered so that every later part gives the same folder the same role.
-                    _specialFolders.RemoveAll(s => s.Kind == work.Special.Value);
-                    _specialFolders.Add((work.FolderPath, work.Special.Value));
+                    lock (_manifestLock)
+                    {
+                        _specialFolders.RemoveAll(s => s.Kind == work.Special.Value);
+                        _specialFolders.Add((work.FolderPath, work.Special.Value));
+                    }
                     _store.SetSpecialFolder(folder, work.Special.Value);
-                    SaveRolesFile();
+                    SaveManifest();
                 }
                 if (work.Item != null)
                 {
@@ -756,6 +793,11 @@ public sealed class PstExportSession : IDisposable
         }
         var part = new PstPart(name, header, ready);
         _parts.Add(part);
+        if (_manifestFile != null)
+        {
+            lock (_manifestLock) _manifestParts.Add((_partIndex, Path.GetFileName(name)));
+            SaveManifest();
+        }
         return part;
     }
 
@@ -923,7 +965,7 @@ public sealed class PstExportSession : IDisposable
         _consumerDone.Task.GetAwaiter().GetResult();   // drain (the consumer captures faults; it never throws here)
         FinalizeLastPart();
         if (_compressionTasks.Count > 0) Task.WaitAll(_compressionTasks.ToArray());
-        DeleteRolesFile();
+        DeleteManifest();
         return new PstExportResult(_parts, Failures);
     }
 
@@ -948,7 +990,7 @@ public sealed class PstExportSession : IDisposable
 
         await Task.Run(FinalizeLastPart, CancellationToken.None).ConfigureAwait(false);
         if (_compressionTasks.Count > 0) await Task.WhenAll(_compressionTasks).ConfigureAwait(false);
-        DeleteRolesFile();
+        DeleteManifest();
         return new PstExportResult(_parts, Failures);
     }
 
@@ -972,36 +1014,58 @@ public sealed class PstExportSession : IDisposable
         }
     }
 
-    // A resumable export keeps its standard-folder roles in a small file next to the first part, so
-    // a run that resumes after a crash gives the folders the same roles without being told again.
-    private static string RolesFilePath(string path) => path + ".roles";
+    // The manifest of a resumable export (see Resume): a first line that says what the file is, then a line per
+    // finished part ("part", its number, the name of its file) and per role ("role", the kind, the folder path in
+    // Base64). Written to a file beside it and moved over it, so a crash leaves the one before or the one after.
+    private const string ManifestHeader = "OutlookPst resumable export 1";
 
-    private void SaveRolesFile()
+    private static string ManifestPath(string path) => path + ".resume";
+
+    private void SaveManifest()
     {
-        string? file = _rolesFile;
+        string? file = _manifestFile;
         if (file == null) return;
-        var lines = new List<string>();
-        foreach (var (path, kind) in _specialFolders)
-            lines.Add(kind + "\t" + Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(path)));
-        File.WriteAllLines(file, lines);
+        lock (_manifestLock)
+        {
+            var lines = new List<string> { ManifestHeader };
+            foreach (var (index, name) in _manifestParts)
+                lines.Add(FormattableString.Invariant($"part\t{index}\t{name}"));
+            foreach (var (path, kind) in _specialFolders)
+                lines.Add("role\t" + kind + "\t" + Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(path)));
+            string temporary = file + ".tmp";
+            File.WriteAllLines(temporary, lines);
+            File.Move(temporary, file, overwrite: true);
+        }
     }
 
-    private void DeleteRolesFile()
+    private void DeleteManifest()
     {
-        string? file = _rolesFile;
+        string? file = _manifestFile;
         if (file != null && File.Exists(file)) File.Delete(file);
     }
 
-    private void LoadRolesFile()
+    // The parts and roles a manifest names; null where there is none, or the file is not one.
+    private static (List<(int Index, string Name)> Parts, List<(string Path, SpecialFolder Kind)> Roles)? ReadManifest(string file)
     {
-        string? file = _rolesFile;
-        if (file == null || !File.Exists(file)) return;
-        foreach (var line in File.ReadAllLines(file))
+        if (!File.Exists(file)) return null;
+        var lines = File.ReadAllLines(file);
+        if (lines.Length == 0 || lines[0] != ManifestHeader) return null;
+        var parts = new List<(int Index, string Name)>();
+        var roles = new List<(string Path, SpecialFolder Kind)>();
+        foreach (var line in lines.Skip(1))
         {
-            int tab = line.IndexOf('\t');
-            if (tab <= 0 || !Enum.TryParse<SpecialFolder>(line.Substring(0, tab), out var kind)) continue;
-            try { SetSpecialFolder(System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(line.Substring(tab + 1))), kind); }
-            catch (FormatException) { /* a line that is not ours is left alone */ }
+            var fields = line.Split('\t');
+            if (fields.Length != 3) continue;
+            if (fields[0] == "part" && int.TryParse(fields[1], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int index) && index > 0)
+            {
+                parts.Add((index, fields[2]));
+            }
+            else if (fields[0] == "role" && Enum.TryParse<SpecialFolder>(fields[1], out var kind))
+            {
+                try { roles.Add((System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(fields[2])), kind)); }
+                catch (FormatException) { /* a line that is not ours is left alone */ }
+            }
         }
+        return (parts, roles);
     }
 }
