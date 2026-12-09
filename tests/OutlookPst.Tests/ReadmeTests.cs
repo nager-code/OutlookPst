@@ -26,6 +26,18 @@ public sealed partial class ReadmeTests
         }
     }
 
+    [Fact]
+    public void Every_link_of_the_README_leads_somewhere_from_the_package_as_well()
+    {
+        // The README is also the page of the NuGet packages, where a link relative to the repository leads nowhere.
+        string text = CodeBlock().Replace(Resource("README.md"), string.Empty);
+        var targets = InlineLink().Matches(text).Select(m => m.Groups[1].Value)
+            .Concat(LinkDefinition().Matches(text).Select(m => m.Groups[1].Value)).ToList();
+        Assert.NotEmpty(targets);
+        Assert.All(targets, target => Assert.True(target.StartsWith("https://", StringComparison.Ordinal) || target.StartsWith('#'),
+            $"The link to {target} works only in the repository."));
+    }
+
     private static string Resource(string name)
     {
         using var stream = typeof(ReadmeTests).Assembly.GetManifestResourceStream(name)
@@ -39,4 +51,13 @@ public sealed partial class ReadmeTests
 
     [GeneratedRegex(@"^using\s+[\w.]+;\s*$")]
     private static partial Regex UsingDirective();
+
+    [GeneratedRegex(@"```.*?```", RegexOptions.Singleline)]
+    private static partial Regex CodeBlock();
+
+    [GeneratedRegex(@"\]\(([^)\s]+)\)")]
+    private static partial Regex InlineLink();
+
+    [GeneratedRegex(@"^\[[^\]]+\]:\s*(\S+)", RegexOptions.Multiline)]
+    private static partial Regex LinkDefinition();
 }

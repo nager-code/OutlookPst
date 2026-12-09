@@ -8,15 +8,15 @@ one implementation instead of a reader from one project and a writer from anothe
 > with messages and folders left out and added, and changing a PST in place (moving, renaming, marking as read,
 > changing properties, deleting and adding) work and are tested, also against real mailboxes. MailViewer reads and
 > writes its PST files with OutlookPst and removes duplicates without losing calendars, contacts, tasks and notes;
-> MailExporter adds new mails to its PST in place. Next is wider validation, see the [roadmap](docs/roadmap.md).
+> MailExporter adds new mails to its PST in place. Next is wider validation, see the [roadmap](https://github.com/nager-code/OutlookPst/blob/main/docs/roadmap.md).
 
 ## Packages
 
-| Package | Purpose | Dependencies |
+| Package | Purpose | Depends on |
 |---|---|---|
-| `OutlookPst` | The PST format: node database, heaps, tables, property contexts, the message store; reports on files | none |
-| `OutlookPst.Eml` | Turns MIME mails (`.eml`) into PST messages | MimeKit.Core |
-| `OutlookPst.Pim` | Turns vCard contacts and iCalendar events and to-dos into PST items | none |
+| `OutlookPst` | The PST format: node database, heaps, tables, property contexts, the message store; reports on files | nothing |
+| `OutlookPst.Eml` | Turns MIME mails (`.eml`) into PST messages | `OutlookPst`, MimeKit.Core |
+| `OutlookPst.Pim` | Turns vCard contacts and iCalendar events and to-dos into PST items | `OutlookPst` |
 
 All packages target .NET 10 and work in trimmed and Native AOT applications: they are built with the trimming and
 AOT analyzers, and CI publishes and runs a Native AOT program that uses them.
@@ -215,7 +215,7 @@ Only Unicode PST files (Outlook 2003 and later) can be changed or copied; ANSI f
 
 * **Layers as in the specification.** `Ndb` (nodes and blocks), `Ltp` (heaps, B-trees on heaps, property and table
   contexts) and `Messaging` (store, folders, messages) follow the layers of [MS-PST], so each piece can be checked
-  against the chapter that defines it. See [architecture](docs/architecture.md).
+  against the chapter that defines it. See [architecture](https://github.com/nager-code/OutlookPst/blob/main/docs/architecture.md).
 * **Bounded memory.** Message content goes to disk as it arrives; the reader loads nodes on demand.
 * **Untrusted input.** PST files come from anywhere. The reader checks every size, offset, count and depth before
   it uses it, and is tested with damaged and prepared files.
@@ -252,7 +252,7 @@ as well (the IDE's code fix adds the lines); on a release its lines move to `Pub
 
 ## License
 
-MIT, see [LICENSE](LICENSE). The writer started from [PST Builder](https://github.com/duplicati/PST-Builder) (MIT);
-see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+MIT, see [LICENSE](https://github.com/nager-code/OutlookPst/blob/main/LICENSE). The writer started from [PST Builder](https://github.com/duplicati/PST-Builder) (MIT);
+see [THIRD-PARTY-NOTICES.md](https://github.com/nager-code/OutlookPst/blob/main/THIRD-PARTY-NOTICES.md).
 
 [MS-PST]: https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-pst/
