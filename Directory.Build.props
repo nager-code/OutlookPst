@@ -18,9 +18,14 @@
     <RepositoryType>git</RepositoryType>
     <PackageProjectUrl>https://github.com/nager-code/OutlookPst</PackageProjectUrl>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <!-- The symbols travel in the DLLs, so that the users of the packages get them: the feed takes no symbol packages. -->
+    <DebugType>embedded</DebugType>
   </PropertyGroup>
-  <!-- In CI a warning fails the build, so the code stays free of warnings. Local builds only show them. -->
+  <!-- In CI a warning fails the build, so the code stays free of warnings. Local builds only show them.
+       The paths of the sources in the symbols become /_/..., so that the same commit builds the same DLLs wherever it
+       is checked out, and they do not name the build machine. -->
   <PropertyGroup Condition="'$(CI)' == 'true'">
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <ContinuousIntegrationBuild>true</ContinuousIntegrationBuild>
   </PropertyGroup>
 </Project>
