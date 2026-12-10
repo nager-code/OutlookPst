@@ -85,6 +85,7 @@ public sealed class PstFolder
     /// for.
     /// </summary>
     /// <exception cref="PstFormatException">The hierarchy table is damaged.</exception>
+    /// <exception cref="PstValueTooLargeException">The table is larger than <see cref="PstReadOptions.MaxValueLength"/>.</exception>
     public IReadOnlyList<PstFolder> GetFolders() => ValueReader.Once(ref _folders, this, static folder => folder.ReadFolders());
 
     /// <summary>
@@ -92,6 +93,7 @@ public sealed class PstFolder
     /// message, without reading the message. The table is read when the enumeration starts.
     /// </summary>
     /// <exception cref="PstFormatException">The contents table is damaged.</exception>
+    /// <exception cref="PstValueTooLargeException">The table is larger than <see cref="PstReadOptions.MaxValueLength"/>.</exception>
     public IEnumerable<PstMessageSummary> EnumerateMessages() => EnumerateTable(NidType.ContentsTable);
 
     /// <summary>
@@ -99,6 +101,7 @@ public sealed class PstFolder
     /// rather than items.
     /// </summary>
     /// <exception cref="PstFormatException">The table is damaged.</exception>
+    /// <exception cref="PstValueTooLargeException">The table is larger than <see cref="PstReadOptions.MaxValueLength"/>.</exception>
     public IEnumerable<PstMessageSummary> EnumerateAssociatedMessages() => EnumerateTable(NidType.AssocContentsTable);
 
     /// <inheritdoc/>
@@ -116,9 +119,15 @@ public sealed class PstFolder
         var tableNid = new Nid(NidType.HierarchyTable, Nid.Index);
         if (!Store.File.Nodes.TryGetNode(tableNid, out var node)) return new List<PstFolder>();
         var table = TableContext.Read(node);
-        var folders = new List<PstFolder>(table.RowCount);
+        // Not sized from the number of rows, which a damaged table can claim; and a folder the table lists twice is
+        // one folder.
+        var folders = new List<PstFolder>();
+        var listed = new HashSet<uint>();
         foreach (var row in table.Rows)
-            folders.Add(new PstFolder(Store, new Nid(row.RowId), this));
+        {
+            if (listed.Add(row.RowId))
+                folders.Add(new PstFolder(Store, new Nid(row.RowId), this));
+        }
         return folders;
     }
 

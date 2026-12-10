@@ -499,6 +499,77 @@ public sealed class DamagedFileTests : IDisposable
     }
 
     [Fact]
+    public void A_table_whose_rows_are_larger_than_the_limit_for_values_is_reported_before_they_are_read()
+    {
+        // The rows of a table are counted from the sizes of their blocks, which a file can claim without having
+        // them: an OST of 10 MB can claim 4 GB of rows. They are held to the limit a value is held to.
+        var path = _dir.File("many.pst");
+        Pst.Write(path, top =>
+        {
+            var folder = top.AddFolder("Many");
+            for (int i = 0; i < 2000; i++) folder.AddMessage(new MessageItem { Subject = $"Message {i}" });
+        });
+        long heap, rows;
+        using (var pst = PstFile.Open(path))
+        {
+            var folder = pst.Store.IpmSubtree!.GetFolders().Single(f => f.Name == "Many");
+            Assert.Equal(2000, folder.EnumerateMessages().Count());
+            var table = pst.ReadTableContext(new Nid(NidType.ContentsTable, folder.Nid.Index));
+            heap = table.Node.ReadData().Length;
+            rows = (long)table.RowCount * table.RowSize;
+        }
+        // A limit the heap of the table, and every other value of the file, keeps to, and its rows do not.
+        long limit = heap + 1024;
+        Assert.True(rows > limit, $"The heap of the table has {heap} bytes, its rows {rows}.");
+
+        using var limited = PstFile.Open(path, new PstReadOptions { MaxValueLength = limit });
+        var many = limited.Store.IpmSubtree!.GetFolders().Single(f => f.Name == "Many");
+        var ex = Assert.Throws<PstValueTooLargeException>(() => many.EnumerateMessages().First());
+        Assert.True(ex.Length > limit && ex.Length != heap, $"The value is {ex.Length} bytes.");
+    }
+
+    [Fact]
+    public void A_folder_a_hierarchy_table_lists_twice_is_one_subfolder()
+    {
+        var path = _dir.File("mixed.pst");
+        SampleStores.WriteMixed(path);
+        BlockEntry block;
+        int count;
+        using (var pst = PstFile.Open(path))
+        {
+            count = pst.Store.IpmSubtree!.GetFolders().Count;
+            var data = pst.GetNode(new Nid(NidType.HierarchyTable, pst.Store.IpmSubtree!.Nid.Index)).ReadData();
+            Assert.Equal(1, data.BlockCount);
+            block = data.GetBlockEntry(0);
+        }
+        Assert.True(count >= 2, $"The sample has {count} folders at the top.");
+
+        // The second row gets the ID of the first.
+        var bytes = File.ReadAllBytes(path);
+        var heap = bytes.AsSpan((int)block.Offset, block.Size);
+        var info = HeapItem(heap, BinaryPrimitives.ReadUInt32LittleEndian(heap[4..]));
+        int rowSize = BinaryPrimitives.ReadUInt16LittleEndian(info[8..]);
+        var rows = HeapItem(heap, BinaryPrimitives.ReadUInt32LittleEndian(info[14..]));
+        rows[..4].CopyTo(rows[rowSize..]);
+        FixBlockCrc(bytes, block);
+
+        using var damaged = PstFile.Open(new MemoryStream(bytes));
+        var folders = damaged.Store.IpmSubtree!.GetFolders();
+        Assert.Equal(count - 1, folders.Count);
+        Assert.Equal(folders.Count, folders.Select(f => f.Nid).Distinct().Count());
+    }
+
+    // An item of a heap of one block (MS-PST 2.3.1): the page map at ibHnpm gives where each item starts and ends.
+    private static Span<byte> HeapItem(Span<byte> heap, uint hid)
+    {
+        int map = BinaryPrimitives.ReadUInt16LittleEndian(heap);
+        int index = (int)((hid >> 5) & 0x7FF);
+        int start = BinaryPrimitives.ReadUInt16LittleEndian(heap[(map + 4 + 2 * (index - 1))..]);
+        int end = BinaryPrimitives.ReadUInt16LittleEndian(heap[(map + 4 + 2 * index)..]);
+        return heap[start..end];
+    }
+
+    [Fact]
     public async Task A_compressed_block_zlib_cannot_read_is_reported()
     {
         var bytes = await File.ReadAllBytesAsync(await TestFiles.Ost2013(), TestContext.Current.CancellationToken);
