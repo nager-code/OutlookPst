@@ -30,8 +30,9 @@ public sealed class NodeCopier : INodeCarrier
     // What the copier may still write of the blocks it copies, in bytes (see the remarks).
     private long _budget;
 
-    // Attachments hold messages that hold attachments; no real file nests anywhere near this deep.
-    private const int MaxSubnodeDepth = 64;
+    // Attachments hold messages that hold attachments: a message attached in a message is two lists below it, one of
+    // its attachment and one its own. A message attached 64 deep, as deep as StoreWriter goes, is 130 lists deep.
+    private const int MaxSubnodeDepth = 256;
     private const long BudgetBeyondFile = 64L << 20;
     // A subnode list takes an entry of 24 bytes for each subnode it names.
     private const int SubnodeEntrySize = 24;

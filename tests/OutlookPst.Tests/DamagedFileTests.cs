@@ -139,6 +139,24 @@ public sealed class DamagedFileTests : IDisposable
     }
 
     [Fact]
+    public void Subnode_lists_nested_deeper_than_any_message_are_not_copied()
+    {
+        var path = WriteNodes("deep-lists.pst", ndb =>
+        {
+            var data = ndb.AddBlock([1, 2, 3]);
+            var below = new Bid(0);
+            for (int level = 0; level < 1000; level++)
+                below = ndb.AddBlock(SubnodeBlockBuilder.BuildSlBlock([new SlEntry(new Nid(NidType.Attachment, 1), data, below)]), isInternal: true);
+            ndb.AddNode(new Nid(NidType.NormalMessage, 1), data, below, Nid.RootFolder);
+        });
+
+        using var source = PstFile.Open(path);
+        var copier = new NodeCopier(source.Nodes, new NdbWriter(new PstOutputStream(new MemoryStream())));
+        var ex = Assert.Throws<PstFormatException>(() => copier.CopyNode(source.Nodes.EnumerateNodes().Single()));
+        Assert.Contains("nest too deep", ex.Message);
+    }
+
+    [Fact]
     public void Nodes_that_all_name_the_same_data_are_not_copied_past_four_times_the_file()
     {
         // 3000 nodes name one data tree of 100 blocks, 800 KB: a file of 1 MB whose copy would write 2.4 GB. A copy
