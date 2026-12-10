@@ -128,12 +128,31 @@ public static class FolderPath
         return from.Length == 0 ? below : below.Length == 0 ? from : from + "/" + below;
     }
 
-    // The key a folder is remembered under: its names, joined so that no name can run into the next.
-    internal static string Key(string parentKey, string name) =>
-        parentKey.Length == 0 ? name : parentKey + ExactSeparator + name;
+    /// <summary>Whether a path built with <see cref="FromNames"/> can name a folder of this name.</summary>
+    internal static bool CanName(string name) => name.Length > 0 && name.IndexOf(ExactSeparator) < 0;
 
-    // The path FromNames gives for the folder remembered under `key`.
-    internal static string FromKey(string key) => ExactSeparator + key;
+    // The key a folder is remembered under: its names, each after its length, so that no name can run into the
+    // next. A name of a file can hold the separator of paths: "A" and "B\u001FC" are not "A", "B" and "C".
+    internal static string Key(string parentKey, string name) =>
+        parentKey + name.Length.ToString(CultureInfo.InvariantCulture) + ":" + name;
+
+    // The path FromNames gives for the folder remembered under `key`; null when a name on the way is one that path
+    // cannot give (see CanName).
+    internal static string? FromKey(string key)
+    {
+        var names = new List<string>();
+        int at = 0;
+        while (at < key.Length)
+        {
+            int colon = key.IndexOf(':', at);
+            int length = int.Parse(key.AsSpan(at, colon - at), NumberStyles.None, CultureInfo.InvariantCulture);
+            string name = key.Substring(colon + 1, length);
+            if (!CanName(name)) return null;
+            names.Add(name);
+            at = colon + 1 + length;
+        }
+        return FromNames(names.ToArray());
+    }
 
     private static string Below(string[] names)
     {

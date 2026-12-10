@@ -102,6 +102,289 @@ public sealed class DamagedFileTests : IDisposable
     }
 
     [Fact]
+    public void Subnode_lists_that_name_one_list_again_and_again_are_not_copied_without_end()
+    {
+        // Four lists of 340 entries, each entry naming the list below: 340 to the third paths lead to the last list,
+        // from a file of a few kilobytes. Copied as named, that would be 39 million lists of 8 KB.
+        var path = WriteNodes("shared-lists.pst", ndb =>
+        {
+            var data = ndb.AddBlock([1, 2, 3]);
+            var below = new Bid(0);
+            for (int level = 0; level < 4; level++)
+            {
+                var entries = Enumerable.Range(0, SubnodeBlockBuilder.MaxSlEntries)
+                    .Select(i => new SlEntry(new Nid(NidType.Attachment, (uint)(i + 1)), data, below)).ToList();
+                below = ndb.AddBlock(SubnodeBlockBuilder.BuildSlBlock(entries), isInternal: true);
+            }
+            ndb.AddNode(new Nid(NidType.NormalMessage, 1), data, below, Nid.RootFolder);
+        });
+
+        using var source = PstFile.Open(path);
+        var node = source.Nodes.EnumerateNodes().Single();
+        using var target = new PstOutputStream(new MemoryStream());
+        var copier = new NodeCopier(source.Nodes, new NdbWriter(target));
+        var ex = Assert.Throws<PstFormatException>(() => copier.CopyNode(node));
+        Assert.Contains("more than once below one node", ex.Message);
+        // A list named once below each of two nodes is copied for each of them.
+        var single = WriteNodes("one-list-two-nodes.pst", ndb =>
+        {
+            var data = ndb.AddBlock([1, 2, 3]);
+            var list = ndb.AddBlock(SubnodeBlockBuilder.BuildSlBlock([new SlEntry(new Nid(NidType.Attachment, 1), data, new Bid(0))]), isInternal: true);
+            ndb.AddNode(new Nid(NidType.NormalMessage, 1), data, list, Nid.RootFolder);
+            ndb.AddNode(new Nid(NidType.NormalMessage, 2), data, list, Nid.RootFolder);
+        });
+        using var shared = PstFile.Open(single);
+        var again = new NodeCopier(shared.Nodes, new NdbWriter(new PstOutputStream(new MemoryStream())));
+        foreach (var each in shared.Nodes.EnumerateNodes()) again.CopyNode(each);
+        Assert.Equal(12, again.BytesCopied);
+    }
+
+    [Fact]
+    public void Subnode_lists_nested_deeper_than_any_message_are_not_copied()
+    {
+        var path = WriteNodes("deep-lists.pst", ndb =>
+        {
+            var data = ndb.AddBlock([1, 2, 3]);
+            var below = new Bid(0);
+            for (int level = 0; level < 1000; level++)
+                below = ndb.AddBlock(SubnodeBlockBuilder.BuildSlBlock([new SlEntry(new Nid(NidType.Attachment, 1), data, below)]), isInternal: true);
+            ndb.AddNode(new Nid(NidType.NormalMessage, 1), data, below, Nid.RootFolder);
+        });
+
+        using var source = PstFile.Open(path);
+        var copier = new NodeCopier(source.Nodes, new NdbWriter(new PstOutputStream(new MemoryStream())));
+        var ex = Assert.Throws<PstFormatException>(() => copier.CopyNode(source.Nodes.EnumerateNodes().Single()));
+        Assert.Contains("nest too deep", ex.Message);
+    }
+
+    [Fact]
+    public void Folders_that_a_damaged_file_puts_in_a_ring_are_walked_to_an_end()
+    {
+        var path = _dir.File("ring.pst");
+        using (var session = Pst.Create(path))
+        {
+            session.AddMessage(FolderPath.FromNames("A", "B", "C"), StoreWriterTests.Mail("Mail", read: true));
+            Assert.Empty(session.Complete().Failures);
+        }
+        Nid a, b, c;
+        using (var pst = PstFile.Open(path))
+        {
+            var folder = pst.Store.IpmSubtree!.GetFolders().Single(f => f.Name == "A");
+            a = folder.Nid;
+            b = Assert.Single(folder.GetFolders()).Nid;
+            c = Assert.Single(Assert.Single(folder.GetFolders()).GetFolders()).Nid;
+        }
+
+        // C lists what A lists, B, which C is in; and the file puts A below C.
+        using (var file = PstExportSession.InPlaceFile.Open(path, handle => new UpdateTarget(handle, ownsHandle: false)))
+        {
+            var nodes = file.File.Nodes;
+            Assert.True(nodes.TryFindNode(new Nid(NidType.HierarchyTable, a.Index), out var tableOfA));
+            file.Updater.AddReference(tableOfA.DataBid);
+            file.Updater.AddReference(tableOfA.SubnodeBid);
+            file.Updater.AddNode(new Nid(NidType.HierarchyTable, c.Index), tableOfA.DataBid, tableOfA.SubnodeBid, c);
+            Assert.True(nodes.TryFindNode(a, out var folderA));
+            file.Updater.KeepNode(folderA, c);
+            file.Updater.Commit();
+        }
+
+        using (var pst = PstFile.Open(path))
+        {
+            // A walk down the tree ends: B is below A, C below B, and B is not below C again.
+            int Count(PstFolder folder) => 1 + folder.GetFolders().Sum(Count);
+            var top = pst.Store.IpmSubtree!;
+            var folderA = top.GetFolders().Single(f => f.Name == "A");
+            Assert.Equal(3, Count(folderA));
+            Assert.Empty(Assert.Single(Assert.Single(folderA.GetFolders()).GetFolders()).GetFolders());
+            Assert.True(Count(top) > 3);
+
+            // From C as the file has it, B is below C, and C is not below B.
+            var folderC = pst.Store.GetFolder(c);
+            Assert.Equal(b, Assert.Single(folderC.GetFolders()).Nid);
+            Assert.Equal(2, Count(folderC));
+
+            // A walk up the tree is told that it would not end.
+            foreach (var nid in new[] { a, b, c })
+                Assert.Contains("ring", Assert.Throws<PstFormatException>(() => pst.Store.GetFolder(nid).Parent).Message);
+            Assert.Equal(top.Nid, top.GetFolders().Single(f => f.Name == "A").Parent!.Nid);
+        }
+    }
+
+    [Fact]
+    public void Nodes_that_all_name_the_same_data_are_not_copied_past_four_times_the_file()
+    {
+        // 3000 nodes name one data tree of 100 blocks, 800 KB: a file of 1 MB whose copy would write 2.4 GB. A copy
+        // stops at four times the size of the file and 64 MB more.
+        var path = WriteNodes("shared-data.pst", ndb =>
+        {
+            var block = new byte[8000];
+            var blocks = Enumerable.Range(0, 100).Select(_ => ndb.AddBlock(block)).ToList();
+            var tree = DataTreeBuilder.BuildFromWrittenBlocks(ndb, blocks, blocks.Select(_ => block.Length).ToList());
+            for (uint i = 1; i <= 3000; i++) ndb.AddNode(new Nid(NidType.NormalMessage, i), tree, new Bid(0), Nid.RootFolder);
+        });
+
+        using var source = PstFile.Open(path);
+        long length = new FileInfo(path).Length;
+        Assert.True(length < 2 << 20, $"The file has {length} bytes.");
+        var copied = _dir.File("copy.pst");
+        using var output = new PstOutputStream(new FileStream(copied, FileMode.Create, FileAccess.ReadWrite));
+        var copier = new NodeCopier(source.Nodes, new NdbWriter(output));
+        int nodes = 0;
+        var ex = Assert.Throws<PstFormatException>(() =>
+        {
+            foreach (var node in source.Nodes.EnumerateNodes())
+            {
+                copier.CopyNode(node);
+                nodes++;
+            }
+        });
+        Assert.Contains("four times the size of the file", ex.Message);
+        Assert.True(copier.BytesCopied <= length * 4 + (64 << 20), $"{copier.BytesCopied} bytes were copied.");
+        Assert.InRange(nodes, 10, 3000 - 1);
+    }
+
+    // A file of nothing but blocks and nodes: the node database, without a store above it.
+    private string WriteNodes(string name, Action<NdbWriter> fill)
+    {
+        var path = _dir.File(name);
+        using (var output = new PstOutputStream(new FileStream(path, FileMode.Create, FileAccess.ReadWrite)))
+        {
+            var writer = new NdbWriter(output);
+            fill(writer);
+            writer.Finalize();
+        }
+        return path;
+    }
+
+    [Fact]
+    public void A_list_of_lists_that_names_one_list_again_and_again_is_reported_before_it_is_read_out()
+    {
+        // A list of lists names one list 1021 times, and that list names one block 1021 times, all in two blocks of
+        // 8 KB. Read out first and checked after, that is a million look-ups and 32 MB of entries on a Unicode
+        // file, and 3.5 GB on an OST, whose lists hold eight times as many.
+        Bid top = default;
+        var path = WriteNodes("list-of-lists.pst", ndb =>
+        {
+            var data = ndb.AddBlock([1, 2, 3, 4, 5, 6, 7, 8]);
+            var list = ndb.AddBlock(DataList(level: 1, total: 0, Enumerable.Repeat(data, 1021)), isInternal: true);
+            top = ndb.AddBlock(DataList(level: 2, total: uint.MaxValue, Enumerable.Repeat(list, 1021)), isInternal: true);
+            ndb.AddNode(new Nid(NidType.NormalMessage, 1), top, new Bid(0), Nid.RootFolder);
+        });
+
+        using var pst = PstFile.Open(path);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var ex = Assert.Throws<PstFormatException>(() => pst.Nodes.ReadData(top));
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Contains("more than once", ex.Message);
+        Assert.True(allocated < 1 << 20, $"Reading the list took {allocated} bytes.");
+    }
+
+    [Fact]
+    public void Data_that_names_a_block_or_a_list_twice_is_not_changed_in_place()
+    {
+        // The file gives a block one reference for each list that names it. Kept in one place and given new content
+        // in the other, the block lost two references and got one: it was given up while the new list named it.
+        Bid blockTwice = default, listTwice = default, blockInTwoLists = default;
+        var path = WriteNodes("named-twice.pst", ndb =>
+        {
+            var a = ndb.AddBlock([1, 2, 3, 4, 5, 6, 7, 8]);
+            var b = ndb.AddBlock([9, 10, 11, 12, 13, 14, 15, 16]);
+            blockTwice = ndb.AddBlock(DataList(level: 1, total: 24, [a, b, a]), isInternal: true);
+            var both = ndb.AddBlock(DataList(level: 1, total: 16, [a, b]), isInternal: true);
+            var onlyA = ndb.AddBlock(DataList(level: 1, total: 8, [a]), isInternal: true);
+            listTwice = ndb.AddBlock(DataList(level: 2, total: 32, [both, both]), isInternal: true);
+            blockInTwoLists = ndb.AddBlock(DataList(level: 2, total: 24, [both, onlyA]), isInternal: true);
+            ndb.AddNode(new Nid(NidType.NormalMessage, 1), blockTwice, new Bid(0), Nid.RootFolder);
+            ndb.AddNode(new Nid(NidType.NormalMessage, 2), listTwice, new Bid(0), Nid.RootFolder);
+            ndb.AddNode(new Nid(NidType.NormalMessage, 3), blockInTwoLists, new Bid(0), Nid.RootFolder);
+        });
+
+        using var pst = PstFile.Open(path);
+        foreach (var (root, what) in new[] { (blockTwice, "names block"), (listTwice, "names list"), (blockInTwoLists, "names block") })
+        {
+            var ex = Assert.Throws<PstFormatException>(() => new DataTreeChange(pst.Nodes, root));
+            Assert.Contains(what, ex.Message);
+            Assert.Contains("more than once", ex.Message);
+        }
+    }
+
+    [Fact]
+    public void A_block_the_file_counts_too_few_references_for_is_kept_when_they_are_counted()
+    {
+        // Two nodes share each of the first two blocks, which the file counts as referred to once, as a damaged file
+        // or another program can have them; the third counts more references than it has. The first node goes.
+        Bid shared = default, untouched = default, tooHigh = default;
+        string Write(string name) => WriteNodes(name, ndb =>
+        {
+            shared = ndb.AddBlock([1, 2, 3, 4, 5, 6, 7, 8]);
+            untouched = ndb.AddBlock([9, 10, 11, 12]);
+            tooHigh = ndb.AddBlock([13, 14], isInternal: false, refCount: 9);
+            ndb.AddNode(new Nid(NidType.NormalMessage, 1), shared, new Bid(0), Nid.RootFolder);
+            ndb.AddNode(new Nid(NidType.NormalMessage, 2), shared, new Bid(0), Nid.RootFolder);
+            ndb.AddNode(new Nid(NidType.NormalMessage, 3), untouched, new Bid(0), Nid.RootFolder);
+            ndb.AddNode(new Nid(NidType.NormalMessage, 4), untouched, new Bid(0), Nid.RootFolder);
+            ndb.AddNode(new Nid(NidType.NormalMessage, 5), tooHigh, new Bid(0), Nid.RootFolder);
+        });
+        void DeleteFirst(string path, bool verify, int tooLow)
+        {
+            using var file = PstExportSession.InPlaceFile.Open(path, handle => new UpdateTarget(handle, ownsHandle: false), verify);
+            Assert.Equal(tooLow, file.Updater.BlocksCountedTooLow);
+            file.Updater.DeleteNode(new Nid(NidType.NormalMessage, 1));
+            file.Updater.Commit();
+        }
+
+        // Taken at its word, the count lets the shared block go while the second node still names it.
+        var trusted = Write("trusted.pst");
+        DeleteFirst(trusted, verify: false, tooLow: 0);
+        using (var pst = PstFile.Open(trusted))
+            Assert.False(pst.Nodes.TryFindBlock(shared, out _));
+
+        // Counted, it stays, and both counts that were too low are put right; the one too high stays.
+        var counted = Write("counted.pst");
+        DeleteFirst(counted, verify: true, tooLow: 2);
+        using (var pst = PstFile.Open(counted))
+        {
+            Assert.Equal(new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 }, pst.Nodes.ReadData(shared).ToArray());
+            Assert.True(pst.Nodes.TryFindBlock(shared, out var a));
+            Assert.Equal(2, a.RefCount);
+            Assert.True(pst.Nodes.TryFindBlock(untouched, out var b));
+            Assert.Equal(3, b.RefCount);
+            Assert.True(pst.Nodes.TryFindBlock(tooHigh, out var c));
+            Assert.Equal(9, c.RefCount);
+        }
+    }
+
+    [Fact]
+    public void A_change_in_place_gives_up_no_space_beyond_the_end_the_file_had()
+    {
+        // Space past the old end is space the change took for what it writes: given up, it would be marked free.
+        var path = WriteNodes("space.pst", ndb =>
+            ndb.AddNode(new Nid(NidType.NormalMessage, 1), ndb.AddBlock([1, 2, 3, 4, 5, 6, 7, 8]), new Bid(0), Nid.RootFolder));
+        using var pst = PstFile.Open(path);
+        var space = new SpaceMap(pst.Nodes);
+        long taken;
+        do taken = space.Allocate(PstConstants.MaxBlockSize, page: false);
+        while (taken < space.InitialFileEnd);
+
+        Assert.Throws<PstFormatException>(() => space.Release(taken, PstConstants.MaxBlockSize));
+        Assert.Throws<PstFormatException>(() => space.Release(space.InitialFileEnd - 64, 128));
+        space.Release(space.InitialFileEnd - 64, 64);
+    }
+
+    // An XBLOCK or XXBLOCK (MS-PST 2.2.2.8.3.2) naming the given blocks.
+    private static byte[] DataList(int level, uint total, IEnumerable<Bid> ids)
+    {
+        var list = ids.ToList();
+        var bytes = new byte[8 + list.Count * 8];
+        bytes[0] = 0x01;
+        bytes[1] = (byte)level;
+        BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(2), (ushort)list.Count);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(4), total);
+        for (int i = 0; i < list.Count; i++) BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(8 + i * 8), list[i].Value);
+        return bytes;
+    }
+
+    [Fact]
     public void A_damaged_header_is_found_by_its_checksum()
     {
         var path = _dir.File("mixed.pst");
@@ -280,8 +563,8 @@ public sealed class DamagedFileTests : IDisposable
                 Assert.Equal("Fwd: Original question", message.Subject);
             }
         });
-        Assert.Equal(64, depth);
-        Assert.Contains("64 levels", stop.Message, StringComparison.Ordinal);
+        Assert.Equal(100, depth);
+        Assert.Contains("more than 100 deep", stop.Message, StringComparison.Ordinal);
 
         var report = damaged.CreateReport();
         var loop = Assert.Single(report.Findings, f => f.Code == "subnode-loop");
@@ -336,6 +619,73 @@ public sealed class DamagedFileTests : IDisposable
 
         using var damaged = PstFile.Open(new MemoryStream(bytes));
         Assert.Throws<PstFormatException>(() => damaged.NamedProperties);
+    }
+
+    [Fact]
+    public void A_name_to_ID_map_whose_entries_all_name_one_long_name_keeps_it_once()
+    {
+        // 32768 entries name one name of 16 KB. Read for each entry, that was 512 MB of strings from a map of 280 KB.
+        var strings = NameStream(16 * 1024);
+        var path = WriteNameToIdMap("one-name.pst", Enumerable.Range(0, 0x8000).Select(i => (0u, (ushort)i)), strings);
+
+        using var pst = PstFile.Open(path);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var map = pst.NamedProperties;
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Equal(0x8000, map.Count);
+        Assert.Single(map.Entries.Select(e => e.Value).Distinct());
+        Assert.True(map.TryGetName(0xFFFF, out var last) && last.Name!.Length == 8 * 1024 - 2);
+        Assert.True(allocated < 32 << 20, $"Reading the map took {allocated} bytes.");
+    }
+
+    [Fact]
+    public void A_name_to_ID_map_whose_names_overlap_is_reported_once()
+    {
+        // Every fourth byte of the string stream starts a name of 32 KB, so 8000 entries could name 8000 names of
+        // 32 KB in a stream of 64 KB. Names have places of their own; these overlap.
+        var strings = new byte[64 * 1024];
+        for (int i = 0; i < strings.Length; i += 4) BinaryPrimitives.WriteUInt32LittleEndian(strings.AsSpan(i), 0x8000);
+        var path = WriteNameToIdMap("overlapping-names.pst", Enumerable.Range(0, 8000).Select(i => ((uint)i * 4, (ushort)i)), strings);
+
+        using var pst = PstFile.Open(path);
+        var ex = Assert.Throws<PstFormatException>(() => pst.NamedProperties);
+        Assert.Contains("overlap", ex.Message);
+        // The map is not read again each time it is asked for.
+        Assert.Same(ex, Assert.Throws<PstFormatException>(() => pst.NamedProperties));
+    }
+
+    // A string stream of the name-to-ID map holding one name of the given length in bytes.
+    private static byte[] NameStream(int length)
+    {
+        var bytes = new byte[4 + length];
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes, (uint)length - 4);
+        bytes.AsSpan(4, length - 4).Fill((byte)'A');
+        return bytes;
+    }
+
+    // A file with nothing but a name-to-ID map, whose entries give string names at the offsets given, under PS_MAPI.
+    private string WriteNameToIdMap(string name, IEnumerable<(uint Offset, ushort Index)> names, byte[] strings)
+    {
+        var entries = new List<byte>();
+        foreach (var (offset, index) in names)
+        {
+            var entry = new byte[8];
+            BinaryPrimitives.WriteUInt32LittleEndian(entry, offset);
+            BinaryPrimitives.WriteUInt16LittleEndian(entry.AsSpan(4), (1 << 1) | 1);
+            BinaryPrimitives.WriteUInt16LittleEndian(entry.AsSpan(6), index);
+            entries.AddRange(entry);
+        }
+        var content = new PropertyContextBuilder()
+            .Add(Property.Binary(PropertyTags.NameidStreamGuid, []))
+            .Add(Property.Binary(PropertyTags.NameidStreamEntry, entries.ToArray()))
+            .Add(Property.Binary(PropertyTags.NameidStreamString, strings))
+            .Build();
+        return WriteNodes(name, ndb =>
+        {
+            var data = DataTreeBuilder.BuildFromBlocks(ndb, content.MainBlocks);
+            var subnodes = content.Subnodes.Select(sn => new SlEntry(sn.Nid, DataTreeBuilder.Build(ndb, sn.Data!), new Bid(0))).ToList();
+            ndb.AddNode(Nid.NameToIdMap, data, subnodes.Count > 0 ? SubnodeBlockBuilder.Build(ndb, subnodes) : new Bid(0), new Nid(0));
+        });
     }
 
     [Fact]
@@ -411,6 +761,102 @@ public sealed class DamagedFileTests : IDisposable
         BinaryPrimitives.WriteUInt32LittleEndian(info.AsSpan(14), 0x3F);                                 // hnidRows: subnode
         hn.UserRoot = hn.Add(info);
         return new LtpContent(hn.Build(), Array.Empty<LtpSubnode>());
+    }
+
+    [Fact]
+    public void A_table_whose_rows_are_larger_than_the_limit_for_values_is_reported_before_they_are_read()
+    {
+        // The rows of a table are counted from the sizes of their blocks, which a file can claim without having
+        // them: an OST of 10 MB can claim 4 GB of rows. They are held to the limit a value is held to.
+        var path = _dir.File("many.pst");
+        Pst.Write(path, top =>
+        {
+            var folder = top.AddFolder("Many");
+            for (int i = 0; i < 2000; i++) folder.AddMessage(new MessageItem { Subject = $"Message {i}" });
+        });
+        long heap, rows;
+        using (var pst = PstFile.Open(path))
+        {
+            var folder = pst.Store.IpmSubtree!.GetFolders().Single(f => f.Name == "Many");
+            Assert.Equal(2000, folder.EnumerateMessages().Count());
+            var table = pst.ReadTableContext(new Nid(NidType.ContentsTable, folder.Nid.Index));
+            heap = table.Node.ReadData().Length;
+            rows = (long)table.RowCount * table.RowSize;
+        }
+        // A limit the heap of the table, and every other value of the file, keeps to, and its rows do not.
+        long limit = heap + 1024;
+        Assert.True(rows > limit, $"The heap of the table has {heap} bytes, its rows {rows}.");
+
+        using var limited = PstFile.Open(path, new PstReadOptions { MaxValueLength = limit });
+        var many = limited.Store.IpmSubtree!.GetFolders().Single(f => f.Name == "Many");
+        var ex = Assert.Throws<PstValueTooLargeException>(() => many.EnumerateMessages().First());
+        Assert.True(ex.Length > limit && ex.Length != heap, $"The value is {ex.Length} bytes.");
+    }
+
+    [Fact]
+    public void A_folder_a_hierarchy_table_lists_twice_is_one_subfolder()
+    {
+        var path = _dir.File("mixed.pst");
+        SampleStores.WriteMixed(path);
+        BlockEntry block;
+        int count;
+        using (var pst = PstFile.Open(path))
+        {
+            count = pst.Store.IpmSubtree!.GetFolders().Count;
+            var data = pst.GetNode(new Nid(NidType.HierarchyTable, pst.Store.IpmSubtree!.Nid.Index)).ReadData();
+            Assert.Equal(1, data.BlockCount);
+            block = data.GetBlockEntry(0);
+        }
+        Assert.True(count >= 2, $"The sample has {count} folders at the top.");
+
+        // The second row gets the ID of the first.
+        var bytes = File.ReadAllBytes(path);
+        var heap = bytes.AsSpan((int)block.Offset, block.Size);
+        var info = HeapItem(heap, BinaryPrimitives.ReadUInt32LittleEndian(heap[4..]));
+        int rowSize = BinaryPrimitives.ReadUInt16LittleEndian(info[8..]);
+        var rows = HeapItem(heap, BinaryPrimitives.ReadUInt32LittleEndian(info[14..]));
+        rows[..4].CopyTo(rows[rowSize..]);
+        FixBlockCrc(bytes, block);
+
+        using var damaged = PstFile.Open(new MemoryStream(bytes));
+        var folders = damaged.Store.IpmSubtree!.GetFolders();
+        Assert.Equal(count - 1, folders.Count);
+        Assert.Equal(folders.Count, folders.Select(f => f.Nid).Distinct().Count());
+    }
+
+    // An item of a heap of one block (MS-PST 2.3.1): the page map at ibHnpm gives where each item starts and ends.
+    private static Span<byte> HeapItem(Span<byte> heap, uint hid)
+    {
+        int map = BinaryPrimitives.ReadUInt16LittleEndian(heap);
+        int index = (int)((hid >> 5) & 0x7FF);
+        int start = BinaryPrimitives.ReadUInt16LittleEndian(heap[(map + 4 + 2 * (index - 1))..]);
+        int end = BinaryPrimitives.ReadUInt16LittleEndian(heap[(map + 4 + 2 * index)..]);
+        return heap[start..end];
+    }
+
+    [Theory]
+    [InlineData(0x41469240FFFFFFFFUL)] // 2958465.9999999995 days: rounds to the end of the year 9999
+    [InlineData(0x4146924100000000UL)] // 2958466 days: after the year 9999
+    [InlineData(0x7FF8000000000000UL)] // not a number
+    public void An_application_time_past_the_year_9999_is_reported(ulong bits)
+    {
+        var bytes = BitConverter.GetBytes(bits);
+        var path = _dir.File("apptime.pst");
+        Pst.Write(path, top =>
+        {
+            var message = new MessageItem { Subject = "When" };
+            message.Properties.Add(new Property(0x6700, PropertyType.AppTime, bytes));
+            message.Properties.Add(new Property(0x6701, PropertyType.MultipleAppTime, [.. BitConverter.GetBytes(45000.5), .. bytes]));
+            top.AddFolder("Times").AddMessage(message);
+        });
+
+        using var pst = PstFile.Open(path);
+        var properties = pst.Store.IpmSubtree!.GetFolders().Single(f => f.Name == "Times").EnumerateMessages().Single().Open().Properties;
+        Assert.True(properties.TryGetValue(0x6700, out var single));
+        Assert.True(properties.TryGetValue(0x6701, out var multiple));
+        Assert.Throws<PstFormatException>(() => single.GetDateTime());
+        Assert.Throws<PstFormatException>(() => multiple.GetDateTimeArray());
+        Assert.Throws<PstFormatException>(() => single.ToObject());
     }
 
     [Fact]
@@ -512,7 +958,7 @@ public sealed class DamagedFileTests : IDisposable
     }
 
     [Fact]
-    public void A_folder_whose_hierarchy_table_lists_itself_stops_with_a_format_error_instead_of_descending_without_end()
+    public void A_folder_whose_hierarchy_table_lists_itself_is_not_its_own_subfolder_so_a_walk_down_ends()
     {
         var path = _dir.File("folder-cycle.pst");
         Pst.Write(path, top => top.AddFolder("A").AddFolder("Sub"));
@@ -548,17 +994,16 @@ public sealed class DamagedFileTests : IDisposable
 
         using var file = PstFile.Open(path);
         var folder = file.Store.IpmSubtree!.GetFolders().Single(f => f.Name == "A");
-        int depth = 0;
-        Assert.Throws<PstFormatException>(() =>
+        // A lists what its parent lists, itself among them. A folder that is the one listing it or above it is left
+        // out, so A is not its own subfolder, and a walk down every subfolder comes to an end.
+        Assert.DoesNotContain(folder.GetFolders(), f => f.Nid == folder.Nid);
+        int seen = 0;
+        var pending = new Stack<PstFolder>([file.Store.IpmSubtree!]);
+        while (pending.Count > 0)
         {
-            while (depth < 100_000)
-            {
-                folder = folder.GetFolders().Single(f => f.Name == "A");
-                depth++;
-            }
-        });
-        // It stopped at the depth limit, after descending into A again and again, not after an unbounded walk.
-        Assert.True(depth > 200 && depth <= PstConstants.MaxFolderDepth, $"the walk went {depth} deep before it stopped");
+            Assert.True(++seen < 1000, "the walk down the folders does not end");
+            foreach (var child in pending.Pop().GetFolders()) pending.Push(child);
+        }
     }
 
 }

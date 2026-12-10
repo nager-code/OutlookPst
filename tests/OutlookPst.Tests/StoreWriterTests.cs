@@ -16,6 +16,35 @@ public sealed class StoreWriterTests : IDisposable
     public void Dispose() => _dir.Dispose();
 
     [Fact]
+    public void A_store_written_twice_with_the_same_IDs_is_the_same_to_the_byte()
+    {
+        // The test files of nager-code/pst-test-corpus are written anew to prove they are what their generator makes:
+        // given its IDs, the writer has nothing of its own that changes from one run to the next.
+        byte[] Write(int firstId)
+        {
+            int next = firstId;
+            var store = new StoreWriter { NewGuid = () => new Guid(next++, 0, 0, new byte[8]) };
+            var inbox = store.IpmSubtree.AddFolder("Inbox");
+            inbox.SpecialFolder = SpecialFolder.Inbox;
+            var mail = Mail("With an attached mail", read: false);
+            mail.Attachments.Add(new AttachmentItem { FileName = "a.txt", Content = "a"u8.ToArray() });
+            mail.Attachments.Add(new AttachmentItem { FileName = "Inner", EmbeddedMessage = Mail("Inner", read: true) });
+            inbox.AddMessage(mail);
+            // An appointment, like a contact, is created now unless it is told otherwise.
+            var review = new AppointmentItem { Subject = "Review", StartUtc = SampleStores.March, EndUtc = SampleStores.March.AddHours(1) }.ToMessageItem();
+            review.SubmitTimeUtc = review.CreationTimeUtc = review.LastModificationTimeUtc = SampleStores.March;
+            store.IpmSubtree.AddFolder("Calendar").AddMessage(review);
+            var file = new MemoryStream();
+            using (var output = new PstOutputStream(file))
+                store.Write(output);
+            return file.ToArray();
+        }
+
+        Assert.Equal(Write(1), Write(1));
+        Assert.NotEqual(Write(1), Write(2));
+    }
+
+    [Fact]
     public void Rows_that_cannot_be_moved_to_a_temporary_file_stay_in_memory_and_reach_the_file()
     {
         var path = _dir.File("no-spool.pst");
@@ -384,6 +413,60 @@ public sealed class StoreWriterTests : IDisposable
         Assert.Equal("SM"u8.ToArray(), header[8..10].ToArray());
         // wVer 23: a Unicode PST (MS-PST 2.2.2.6).
         Assert.Equal(23, BitConverter.ToUInt16(header[10..12]));
+    }
+
+    [Fact]
+    public void The_header_is_written_once_what_it_names_was_flushed()
+    {
+        // The disk may keep writes in another order than they were made, up to a flush: a file cut short by a power
+        // loss must not have a header that names B-trees it does not hold.
+        var stream = new RecordingStream();
+        using (var output = new PstOutputStream(stream, leaveOpen: true))
+        {
+            var writer = new NdbWriter(output);
+            writer.AddNode(new Nid(NidType.NormalMessage, 1), writer.AddBlock([1, 2, 3, 4, 5, 6, 7, 8]), new Bid(0), Nid.RootFolder);
+            writer.Finalize();
+        }
+
+        int header = stream.Log.FindLastIndex(e => e == "write at 0");
+        int before = stream.Log.FindLastIndex(header - 1, e => e.StartsWith("write", StringComparison.Ordinal));
+        Assert.Contains("flush", stream.Log.Skip(before + 1).Take(header - before - 1));
+    }
+
+    [Fact]
+    public void An_output_that_cannot_be_flushed_is_closed_all_the_same()
+    {
+        var stream = new RecordingStream { FailFlush = true };
+        var output = new PstOutputStream(stream);
+        Assert.Throws<IOException>(output.Dispose);
+        Assert.True(stream.Closed);
+    }
+
+    // Notes where each write is made and when the stream is flushed. A write of a span goes through the write of an
+    // array for a type derived from MemoryStream.
+    private sealed class RecordingStream : MemoryStream
+    {
+        public readonly List<string> Log = new();
+        public bool FailFlush;
+        public bool Closed;
+
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            Log.Add("write at " + Position);
+            base.Write(buffer, offset, count);
+        }
+
+        public override void Flush()
+        {
+            if (FailFlush) throw new IOException("There is no space left on the disk.");
+            Log.Add("flush");
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            Closed = true;
+            base.Dispose(disposing);
+        }
     }
 
     internal static MessageItem Mail(string subject, bool read) => new()

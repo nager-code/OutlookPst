@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Runtime.ExceptionServices;
 using System.Threading;
 using OutlookPst.Foundation;
 using OutlookPst.Ltp;
@@ -33,7 +34,8 @@ namespace OutlookPst;
 public sealed class PstFile : IDisposable
 {
     private readonly PstSource _source;
-    private NamedPropertyMap? _namedProperties;
+    // The named property map, or how reading it failed.
+    private object? _namedProperties;
     private PstStore? _store;
 
     private PstFile(PstSource source, PstReadOptions options)
@@ -111,21 +113,33 @@ public sealed class PstFile : IDisposable
 
     /// <summary>
     /// The names of the named properties of the file: what the property IDs from 0x8000 on stand for. Read once,
-    /// when first asked for.
+    /// when first asked for; a map that is damaged is reported, as the same exception, each time it is asked for.
     /// </summary>
+    /// <exception cref="PstFormatException">The map is damaged.</exception>
+    /// <exception cref="PstValueTooLargeException">A stream of the map is larger than <see cref="PstReadOptions.MaxValueLength"/>.</exception>
     public NamedPropertyMap NamedProperties
     {
         get
         {
-            var map = Volatile.Read(ref _namedProperties);
-            if (map == null)
+            var state = Volatile.Read(ref _namedProperties);
+            if (state == null)
             {
-                map = Nodes.TryGetNode(Nid.NameToIdMap, out var node)
-                    ? NamedPropertyMap.Read(PropertyContext.Read(node))
-                    : NamedPropertyMap.Empty;
-                map = Interlocked.CompareExchange(ref _namedProperties, map, null) ?? map;
+                // A damaged map is not read again: its three streams can each be as large as MaxValueLength, and the
+                // map is asked for by every message whose named properties are read.
+                try
+                {
+                    state = Nodes.TryGetNode(Nid.NameToIdMap, out var node)
+                        ? NamedPropertyMap.Read(PropertyContext.Read(node))
+                        : NamedPropertyMap.Empty;
+                }
+                catch (Exception ex) when (ex is PstFormatException or PstValueTooLargeException)
+                {
+                    state = ExceptionDispatchInfo.Capture(ex);
+                }
+                state = Interlocked.CompareExchange(ref _namedProperties, state, null) ?? state;
             }
-            return map;
+            if (state is ExceptionDispatchInfo failure) failure.Throw();
+            return (NamedPropertyMap)state;
         }
     }
 

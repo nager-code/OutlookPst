@@ -12,6 +12,16 @@ namespace OutlookPst.Tests;
 public sealed class EmlMapperTests
 {
     [Fact]
+    public void Bytes_that_are_no_message_are_reported_as_a_format_error()
+    {
+        Assert.Throws<FormatException>(() => EmlMapper.ToMessageItem([]));
+        using var dir = new Support.TempDirectory();
+        var path = dir.File("empty.eml");
+        File.WriteAllBytes(path, []);
+        Assert.Throws<FormatException>(() => EmlMapper.ToMessageItemFromFile(path, null, null, null, EmlMapper.DefaultStreamThreshold));
+    }
+
+    [Fact]
     public void Winmail_dat_is_unpacked_into_body_and_attachments()
     {
         var tnef = Convert.ToBase64String(Tnef("Bericht für März.txt", "Numbers for March"u8.ToArray(), "Grüße inside TNEF"), Base64FormattingOptions.InsertLineBreaks);

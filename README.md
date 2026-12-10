@@ -127,7 +127,9 @@ properties the API does not name.
 
 A damaged file is reported as `PstFormatException`, a value larger than `PstReadOptions.MaxValueLength` (256 MB by
 default) as `PstValueTooLargeException`; both are `IOException`s. Checksums are verified unless
-`PstReadOptions.VerifyChecksums` is turned off, which lets more of a damaged file be read.
+`PstReadOptions.VerifyChecksums` is turned off, which lets more of a damaged file be read. A walk down `GetFolders`
+or `OpenMessage`, or up `Parent`, ends on a damaged file too: a folder listed below itself is left out, and a ring of
+parents or messages attached in one another more than 100 deep are reported as damage.
 
 ## Reporting on a PST or OST
 
@@ -209,15 +211,28 @@ With `CreateMissingFolders = false` in the options, an item for a folder the fil
 
 Nothing the file uses is written over: what changes goes to space that is free, and `Complete` switches the file
 over to it by writing its header last, waiting for the disk after each step. If the process or the machine stops
-before that, the file is what it was; a session disposed without `Complete` leaves it so as well. The allocation maps
-that Outlook leaves marked as not valid are rebuilt. The file is open for writing for the whole session, so Outlook
+before that, the file is what it was; a session disposed without `Complete` leaves it so as well. Once the header is
+written the change is made, and `Complete` does not report a failure after that. The allocation maps that Outlook
+leaves marked as not valid are rebuilt. Maps marked as valid are checked against the B-trees first: space a wrong map
+calls free is not taken, and the file is left with its maps marked as not valid, for Outlook or the next change to
+make anew. The file is open for writing for the whole session, so Outlook
 must not have it open; other readers can read it, and see it as it was until they open it again. On Windows a second
 session that wants to change the file is refused while the first has it open. On Linux and macOS nothing refuses it:
 make sure there that only one process changes a file at a time.
 
+A change in place trusts the reference counts of the file's blocks, which decide when a block is no longer used. A
+damaged file, or one another program wrote, can count too few, and a change can then give up a block that another
+message still uses. For files of unknown origin, or ones `PstReport` finds wrong counts in, set
+`PstUpdateOptions.VerifyReferenceCounts`: the references are counted before the change, which takes less than a
+second and about 20 MB for the 357 MB Enron mailbox, and counts that are too low are put right in the file with
+the change.
+
 A copy does the same changes into a new file, with `PstCopyOptions`, which also takes a `Progress` reporter and a
 `DamagedMessage` callback: a copy reads every message, so it can leave out one it cannot read, and it compacts the
-file, which a change in place does not (space given up is reused by later changes).
+file, which a change in place does not (space given up is reused by later changes). The copy goes to another file
+than the source: a path that leads to the source, also through a link, is refused, and the file of the copy is opened
+for the session alone before anything in it is replaced, so that the source cannot be cut while it is read under a
+second name (a hard link, a short name, a folder reached twice).
 
 ```csharp
 using (var source = PstFile.Open("mailbox.pst"))

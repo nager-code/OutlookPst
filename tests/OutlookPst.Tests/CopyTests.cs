@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using OutlookPst.Foundation;
 using OutlookPst.Ltp;
 using OutlookPst.Messaging;
@@ -145,6 +146,60 @@ public sealed class CopyTests : IDisposable
             Assert.Throws<ArgumentException>(() => PstExportSession.CreateCopy(source, target, options));
             Assert.False(File.Exists(target), $"Leaving out {nid} left a file behind.");
         }
+    }
+
+    [Fact]
+    public void A_message_attached_as_deep_as_the_writer_goes_is_copied()
+    {
+        // Each message attached in a message is two lists of subnodes below it: one of its attachment, one its own.
+        var path = _dir.File("nested.pst");
+        using (var session = Pst.Create(path))
+        {
+            var innermost = StoreWriterTests.Nested(PstConstants.MaxAttachedMessageDepth);
+            var deepest = innermost;
+            while (deepest.Attachments.Count > 0) deepest = deepest.Attachments[0].EmbeddedMessage!;
+            deepest.Attachments.Add(new AttachmentItem { FileName = "large.bin", Content = new byte[20_000] });
+            session.AddMessage("Inbox", innermost, "IPF.Note");
+            Assert.Empty(session.Complete().Failures);
+        }
+
+        var copy = _dir.File("nested-copy.pst");
+        using (var source = PstFile.Open(path))
+        using (var session = PstExportSession.CreateCopy(source, copy))
+            Assert.Empty(session.Complete().Failures);
+
+        using var result = PstFile.Open(copy);
+        var message = Assert.Single(Folder(result, "Inbox").EnumerateMessages()).Open();
+        for (int depth = 0; depth < PstConstants.MaxAttachedMessageDepth; depth++)
+            message = Assert.Single(message.GetAttachments()).OpenMessage();
+        Assert.Equal($"Level {PstConstants.MaxAttachedMessageDepth}", message.Subject);
+        Assert.Equal(20_000, Assert.Single(message.GetAttachments()).GetContent().Length);
+    }
+
+    [Fact]
+    public void Folder_names_with_the_separator_of_paths_in_them_are_copied_and_kept_apart()
+    {
+        // A name of a file can hold the character that separates the names of a path built from names.
+        var source = _dir.File("odd-names.pst");
+        using (var session = Pst.Create(source))
+        {
+            session.SetSpecialFolder("Odd\u001FInbox", SpecialFolder.Inbox);
+            session.AddMessage("A/B\u001FC", StoreWriterTests.Mail("In B-C", read: true));
+            Assert.Empty(session.Complete().Failures);
+        }
+
+        var copy = _dir.File("odd-names-copy.pst");
+        using (var pst = PstFile.Open(source))
+        using (var session = PstExportSession.CreateCopy(pst, copy))
+        {
+            session.AddMessage(FolderPath.FromNames("A", "B", "C"), StoreWriterTests.Mail("In C", read: true));
+            Assert.Empty(session.Complete().Failures);
+        }
+
+        using var result = PstFile.Open(copy);
+        Assert.Equal("Odd\u001FInbox", result.Store.GetSpecialFolder(SpecialFolder.Inbox)!.Name);
+        Assert.Equal(["In B-C"], Folder(result, "A", "B\u001FC").EnumerateMessages().Select(m => m.Subject));
+        Assert.Equal(["In C"], Folder(result, "A", "B", "C").EnumerateMessages().Select(m => m.Subject));
     }
 
     [Fact]
@@ -441,6 +496,83 @@ public sealed class CopyTests : IDisposable
         Assert.Equal(length, new FileInfo(path).Length);
         using var again = PstFile.Open(path);
         Assert.Empty(StoreConsistency.Problems(again));
+    }
+
+    [Fact]
+    public void A_copy_is_not_written_over_its_source_through_a_symbolic_link()
+    {
+        var path = Mixed();
+        var bytes = File.ReadAllBytes(path);
+        var link = _dir.File("link.pst");
+        var folder = _dir.File("linked-folder");
+        try
+        {
+            File.CreateSymbolicLink(link, path);
+            Directory.CreateSymbolicLink(folder, _dir.Path);
+        }
+        catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+        {
+            Assert.Skip($"Symbolic links cannot be made here: {ex.Message}");
+        }
+
+        using (var source = PstFile.Open(path))
+        {
+            Assert.Throws<ArgumentException>(() => PstExportSession.CreateCopy(source, link));
+            Assert.Throws<ArgumentException>(() => PstExportSession.CreateCopy(source, Path.Combine(folder, "mixed.pst")));
+        }
+        Assert.Equal(bytes, File.ReadAllBytes(path));
+        Assert.True(File.Exists(link));
+    }
+
+    [Fact]
+    public void A_copy_is_not_written_over_its_source_through_a_hard_link()
+    {
+        // Two names of one file that no path comparison tells apart: the open source keeps the copy from taking it.
+        var path = Mixed();
+        var bytes = File.ReadAllBytes(path);
+        var link = _dir.File("hard-link.pst");
+        var make = OperatingSystem.IsWindows()
+            ? new ProcessStartInfo("cmd.exe", ["/c", "mklink", "/H", link, path])
+            : new ProcessStartInfo("ln", [path, link]);
+        make.RedirectStandardOutput = make.RedirectStandardError = true;
+        using (var process = Process.Start(make)!)
+        {
+            process.WaitForExit();
+            if (process.ExitCode != 0) Assert.Skip($"A hard link cannot be made here: {process.StandardError.ReadToEnd()}");
+        }
+
+        using (var source = PstFile.Open(path))
+            Assert.Throws<IOException>(() => PstExportSession.CreateCopy(source, link));
+        Assert.Equal(bytes, File.ReadAllBytes(path));
+        Assert.True(File.Exists(link));
+        using var again = PstFile.Open(path);
+        Assert.Empty(StoreConsistency.Problems(again));
+    }
+
+    [Fact]
+    public void A_copy_leaves_a_file_another_program_has_open_as_it_is()
+    {
+        var path = Mixed();
+        var target = _dir.File("open-elsewhere.pst");
+        File.WriteAllBytes(target, [1, 2, 3]);
+        using (var other = new FileStream(target, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+        using (var source = PstFile.Open(path))
+            Assert.Throws<IOException>(() => PstExportSession.CreateCopy(source, target));
+        Assert.Equal([1, 2, 3], File.ReadAllBytes(target));
+    }
+
+    [Fact]
+    public void A_copy_replaces_a_file_that_is_there()
+    {
+        var path = Mixed();
+        var target = _dir.File("replaced.pst");
+        File.WriteAllBytes(target, new byte[1 << 20]);
+        using (var source = PstFile.Open(path))
+        using (var session = PstExportSession.CreateCopy(source, target))
+            session.Complete();
+        using var copy = PstFile.Open(target);
+        Assert.Empty(StoreConsistency.Problems(copy));
+        Assert.True(new FileInfo(target).Length < 1 << 20);
     }
 
     [Fact]

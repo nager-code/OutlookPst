@@ -4,5 +4,7 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="OutlookPst.Tests" />
+    <!-- The generator of nager-code/pst-test-corpus builds its damaged files from the node database up. -->
+    <InternalsVisibleTo Include="PstTestCorpus.Generator" />
   </ItemGroup>
 </Project>

@@ -905,7 +905,11 @@ internal sealed class PstInspector
             }
         }
 
-        foreach (var folder in folders.Values) PathOf(folder, folders, 0);
+        foreach (var folder in folders.Values)
+        {
+            Cancel();
+            PathOf(folder, folders, 0);
+        }
         foreach (var folder in folders.Values.OrderBy(f => f.Path, StringComparer.Ordinal))
         {
             Cancel();
@@ -1024,6 +1028,7 @@ internal sealed class PstInspector
                 {
                     uint id = row.RowId;
                     report.MessageCount++;
+                    if ((report.MessageCount & 0xFF) == 0) Cancel();
                     int flags = PropertyTags.MsgFlagRead;
                     long size = 0;
                     DateTime? time = null;

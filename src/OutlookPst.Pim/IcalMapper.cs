@@ -59,16 +59,12 @@ public sealed class IcalContent
 /// point in time.
 /// </para>
 /// <para>
-/// A calendar nests its components three or four levels deep (an alarm in an event in the calendar). A
-/// component more than 16 levels deep is left out with everything in it.
+/// A calendar nests its components three levels deep (an alarm in an event in the calendar). Only the
+/// components that are mapped are read; any other is left out with everything in it, however deep it nests.
 /// </para>
 /// </remarks>
 public static class IcalMapper
 {
-    // How deep components may nest, the calendar itself counted. Deeper ones are left out, so that neither
-    // reading the file nor walking its components needs a stack that grows with it.
-    internal const int MaxComponentDepth = 16;
-
     // A component of the file: its properties and the components inside it.
     private sealed class Component
     {
@@ -178,19 +174,41 @@ public static class IcalMapper
         return content;
     }
 
+    // The lines of a component that are read, by name: of these the first is read, ...
+    private static readonly HashSet<string> FirstLines = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "VERSION", "METHOD", "UID", "RECURRENCE-ID", "DTSTART", "DTEND", "DURATION", "DUE", "COMPLETED", "SUMMARY", "LOCATION",
+        "DESCRIPTION", "RRULE", "ORGANIZER", "TRIGGER", "ACTION", "CLASS", "PRIORITY", "STATUS", "PERCENT-COMPLETE", "TRANSP",
+        "X-MICROSOFT-CDO-BUSYSTATUS",
+    };
+
+    // ... and of these every one.
+    // The alarms of an event or task that are read; Outlook has one reminder, and a calendar a few alarms at most.
+    private const int MaxAlarms = 16;
+
+    private static readonly HashSet<string> EveryLine = new HashSet<string>(StringComparer.Ordinal) { "ATTENDEE", "EXDATE", "CATEGORIES" };
+
+    // Reads the components that are mapped, with the lines of them that are read: the first calendar, its events,
+    // its first task, and the first alarms of each (MaxAlarms). Everything else is passed over as it is read, so
+    // that a file of millions of lines that are not read takes no more memory than its text.
     private static Component ReadComponents(IEnumerable<ContentLine> lines)
     {
         var root = new Component();
         var stack = new Stack<Component>();
         stack.Push(root);
-        int ignored = 0; // components open below the deepest one that is kept
+        // The components open in one that is passed over, that one counted: a count, not a stack, so that
+        // components nested a million deep take no memory either.
+        int ignored = 0;
         foreach (var line in lines)
         {
+            var current = stack.Peek();
             if (line.Name == "BEGIN")
             {
-                if (ignored > 0 || stack.Count > MaxComponentDepth) { ignored++; continue; }
-                var child = new Component { Name = line.Value.Trim().ToUpperInvariant() };
-                stack.Peek().Children.Add(child);
+                if (ignored > 0) { ignored++; continue; }
+                string name = line.Value.Trim().ToUpperInvariant();
+                if (!IsMapped(current, name)) { ignored++; continue; }
+                var child = new Component { Name = name };
+                current.Children.Add(child);
                 stack.Push(child);
             }
             else if (line.Name == "END")
@@ -198,12 +216,37 @@ public static class IcalMapper
                 if (ignored > 0) ignored--;
                 else if (stack.Count > 1) stack.Pop();
             }
-            else if (ignored == 0)
+            else if (ignored == 0 && IsRead(current, line))
             {
-                stack.Peek().Lines.Add(line);
+                current.Lines.Add(line);
             }
         }
         return root;
+    }
+
+    private static bool IsMapped(Component parent, string name)
+    {
+        bool top = parent.Name.Length == 0 || parent.Name == "VCALENDAR";
+        return name switch
+        {
+            "VCALENDAR" => parent.Name.Length == 0 && !parent.Children.Any(c => c.Name == "VCALENDAR"),
+            // The events are all read: the changed occurrences of the first follow it, with its UID.
+            "VEVENT" => top,
+            "VTODO" => top && !parent.Children.Any(c => c.Name == "VTODO"),
+            // Of the alarms the first that reminds before the start is taken (see ToAppointment), so a few are read.
+            "VALARM" => (parent.Name == "VEVENT" || parent.Name == "VTODO") && parent.Children.Count(c => c.Name == "VALARM") < MaxAlarms,
+            _ => false,
+        };
+    }
+
+    private static bool IsRead(Component component, ContentLine line)
+    {
+        if (EveryLine.Contains(line.Name)) return true;
+        // Of the alternative descriptions, the first in HTML.
+        if (line.Name == "X-ALT-DESC")
+            return string.Equals(line.Param("FMTTYPE"), "text/html", StringComparison.OrdinalIgnoreCase)
+                && component.First("X-ALT-DESC") == null;
+        return FirstLines.Contains(line.Name) && component.First(line.Name) == null;
     }
 
     // Null for an event without a start that can be read.
@@ -599,7 +642,7 @@ public static class IcalMapper
         var number = new StringBuilder();
         foreach (char c in v.Substring(1))
         {
-            if (char.IsDigit(c)) { number.Append(c); continue; }
+            if (char.IsAsciiDigit(c)) { number.Append(c); continue; }
             if (c == 'T') continue;
             if (number.Length == 0 || !TryParseInt(number.ToString(), out int n)) return null;
             number.Clear();

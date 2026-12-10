@@ -821,6 +821,8 @@ OutlookPst.Messaging.PstUpdateOptions
 OutlookPst.Messaging.PstUpdateOptions.CreateMissingFolders.get -> bool
 OutlookPst.Messaging.PstUpdateOptions.CreateMissingFolders.set -> void
 OutlookPst.Messaging.PstUpdateOptions.PstUpdateOptions() -> void
+OutlookPst.Messaging.PstUpdateOptions.VerifyReferenceCounts.get -> bool
+OutlookPst.Messaging.PstUpdateOptions.VerifyReferenceCounts.set -> void
 OutlookPst.Messaging.RecipientItem
 OutlookPst.Messaging.RecipientItem.AddressType.get -> string!
 OutlookPst.Messaging.RecipientItem.AddressType.set -> void

@@ -33,6 +33,11 @@ internal sealed class DataTreeChange
     private bool _shorter;
 
     /// <summary>Reads the lists of the data that <paramref name="root"/> names; the data blocks are not read.</summary>
+    /// <remarks>
+    /// Data that names a block or a list twice is refused, as reading it is: the file gives such a block one reference
+    /// for each list that names it, so keeping one of its places and giving the other new content would give the block
+    /// up while the new list still names it.
+    /// </remarks>
     public DataTreeChange(NdbReader reader, Bid root)
     {
         _reader = reader ?? throw new ArgumentNullException(nameof(reader));

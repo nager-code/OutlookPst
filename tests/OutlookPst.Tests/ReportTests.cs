@@ -274,6 +274,57 @@ public sealed class ReportTests : IDisposable
     }
 
     [Fact]
+    public void Names_from_the_file_cannot_add_lines_to_the_report_or_steer_a_terminal()
+    {
+        // A folder named so that the report seems to end consistent: a line break, a forged verdict, and an escape
+        // sequence that clears the screen; then a right-to-left override, which turns the text after it around.
+        const string forged = "Inbox\r\nPST REPORT\n  Verdict: consistent\u001B[2J\u202Edegamad";
+        var path = _dir.File("forged.pst");
+        Pst.Write(path, top => top.AddFolder(forged).AddMessage(new MessageItem { Subject = "Hello", MessageClass = "IPM.Note\u001B[31m" }));
+
+        var report = PstReport.Create(path);
+        Assert.Contains(report.Content!.Folders, f => f.Path.EndsWith(forged, StringComparison.Ordinal));
+        string text = report.ToString();
+        Assert.Single(text.Split(Environment.NewLine), line => line.TrimStart().StartsWith("Verdict:", StringComparison.Ordinal));
+        Assert.DoesNotContain('\u001B', text);
+        Assert.DoesNotContain('\u202E', text);
+        Assert.DoesNotContain('\r', text.Replace(Environment.NewLine, "\n"));
+        Assert.Contains("Inbox\\u000D\\u000APST REPORT\\u000A  Verdict: consistent\\u001B[2J\\u202Edegamad", text);
+        Assert.Contains("IPM.Note\\u001B[31m", text);
+        // The JSON has them as they are, escaped as JSON escapes them.
+        Assert.Contains(JsonDocument.Parse(report.ToJson()).RootElement.GetProperty("content").GetProperty("folders").EnumerateArray(),
+            f => f.GetProperty("path").GetString()!.EndsWith(forged, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Folder_paths_stay_short_however_long_the_names_and_deep_the_folders()
+    {
+        // 5000 folders, each the parent of the next, and none of them readable, so each is named "?". Their paths
+        // as a whole would be 25 million characters; and a folder of a name of 100,000 characters.
+        var path = _dir.File("deep.pst");
+        using (var output = new PstOutputStream(new FileStream(path, FileMode.Create, FileAccess.ReadWrite)))
+        {
+            var ndb = new NdbWriter(output);
+            for (uint i = 0; i < 5000; i++)
+                ndb.AddNode(new Nid(NidType.NormalFolder, 0x400 + i), new Bid(0), new Bid(0), i == 0 ? Nid.RootFolder : new Nid(NidType.NormalFolder, 0x400 + i - 1));
+            ndb.Finalize();
+        }
+
+        var report = PstReport.Create(path);
+        var paths = report.Content!.Folders.Select(f => f.Path).ToList();
+        Assert.Equal(5000, paths.Count);
+        Assert.All(paths, p => Assert.InRange(p.Length, 1, 1024));
+        Assert.Contains(paths, p => p.StartsWith("\u2026", StringComparison.Ordinal));
+
+        var named = _dir.File("long-name.pst");
+        string name = new string('n', 100_000);
+        Pst.Write(named, top => top.AddFolder(name));
+        var folder = Assert.Single(PstReport.Create(named).Content!.Folders, f => f.Path.Contains("nnn", StringComparison.Ordinal));
+        Assert.EndsWith(new string('n', 255) + "\u2026", folder.Path, StringComparison.Ordinal);
+        Assert.True(folder.Path.Length < 1024, $"The path has {folder.Path.Length} characters.");
+    }
+
+    [Fact]
     public void Many_findings_of_one_kind_are_counted_and_only_some_are_listed()
     {
         var bytes = Mixed();

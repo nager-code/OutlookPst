@@ -32,6 +32,39 @@ public sealed class ExportSessionTests : IDisposable
     }
 
     [Fact]
+    public void A_compressed_export_leaves_an_archive_of_each_part_and_nothing_beside_it()
+    {
+        var path = _dir.File("zipped.pst");
+        var payload = new byte[300_000];
+        Random.Shared.NextBytes(payload);
+        PstExportResult result;
+        using (var session = PstExportSession.CreateWithAutoRoll(path, autoRollBytes: 1_000_000, compress: true))
+        {
+            for (var i = 0; i < 12; i++)
+            {
+                var mail = StoreWriterTests.Mail($"Mail {i:D2}", read: true);
+                mail.Attachments.Add(new AttachmentItem { FileName = $"data-{i}.bin", Content = payload });
+                session.AddMessage("Inbox", mail, "IPF.Note");
+            }
+            result = session.Complete();
+        }
+
+        Assert.True(result.Parts.Count > 1, $"Expected several parts, got {result.Parts.Count}");
+        var subjects = new List<string?>();
+        foreach (var part in result.Parts)
+        {
+            Assert.EndsWith(".pst.zip", part.Name);
+            Assert.False(File.Exists(part.Name[..^4]), "the part was left beside its archive");
+            Assert.False(File.Exists(part.Name + ".tmp"), "the archive was left under its temporary name");
+            var unpacked = _dir.File(Path.GetFileNameWithoutExtension(part.Name) + ".unpacked");
+            using (var archive = ZipFile.OpenRead(part.Name))
+                Assert.Single(archive.Entries).ExtractToFile(unpacked);
+            subjects.AddRange(XstSnapshot.Read(unpacked).In("Inbox").Select(m => m.Subject));
+        }
+        Assert.Equal(Enumerable.Range(0, 12).Select(i => $"Mail {i:D2}"), subjects.Order());
+    }
+
+    [Fact]
     public void A_split_export_continues_in_further_files_that_each_open_on_their_own()
     {
         var path = _dir.File("split.pst");

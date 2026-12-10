@@ -470,34 +470,22 @@ public sealed class PstReport
     }
 
     /// <summary>Writes the report as text, for people.</summary>
+    /// <remarks>
+    /// What the file gives, such as names, paths and message classes, is written with control characters, line breaks
+    /// and the characters that change the direction of text as <c>\uXXXX</c>: a name cannot add a line to the report,
+    /// or make a terminal show something other than what is written.
+    /// </remarks>
     public void WriteTo(TextWriter writer)
     {
         if (writer == null) throw new ArgumentNullException(nameof(writer));
         var inv = CultureInfo.InvariantCulture;
-        void Line(string name, string? value) => writer.WriteLine("  " + (name + ":").PadRight(30) + (value ?? "-"));
+        void Line(string name, string? value) => writer.WriteLine("  " + (name + ":").PadRight(30) + (value == null ? "-" : Printable(value)));
         string N(long value) => value.ToString("N0", inv);
         string Time(DateTime? value) => value is { } t ? t.ToString("yyyy-MM-dd HH:mm:ss 'UTC'", inv) : "-";
         string Bytes(long? value) => value is { } v ? $"{N(v)} bytes" : "not checked";
-        // Escapes a string that comes from the file, so a name or class with a newline, a NUL, an ANSI escape or a
-        // bidi override cannot forge a line or steer the terminal of someone reading the report (the JSON form escapes
-        // on its own). Q also puts it in quotes, so where it belongs is plain even when it is empty or has trailing space.
-        string Esc(string? value)
-        {
-            if (string.IsNullOrEmpty(value)) return value ?? "";
-            StringBuilder? sb = null;
-            for (int i = 0; i < value.Length; i++)
-            {
-                char c = value[i];
-                bool bad = c < 0x20 || c == 0x7F || (c >= 0x80 && c <= 0x9F)       // C0, DEL and C1 controls
-                    || c == 0x2028 || c == 0x2029                                   // line and paragraph separators
-                    || (c >= 0x202A && c <= 0x202E) || (c >= 0x2066 && c <= 0x2069); // bidirectional overrides
-                if (!bad) { sb?.Append(c); continue; }
-                sb ??= new StringBuilder(value.Length + 8).Append(value, 0, i);
-                sb.Append("\\u").Append(((int)c).ToString("X4", inv));
-            }
-            return sb?.ToString() ?? value;
-        }
-        string Q(string? value) => "\"" + Esc(value) + "\"";
+        // A name or class from the file in quotes, so where it begins and ends is plain even when it is empty or ends in
+        // space, and with what could forge a line or steer a terminal escaped (see Printable).
+        string Q(string? value) => "\"" + Printable(value ?? string.Empty) + "\"";
 
         writer.WriteLine("PST REPORT");
         Line("Verdict", Verdict switch
@@ -593,12 +581,34 @@ public sealed class PstReport
         foreach (var kind in Findings.GroupBy(f => f.Code, StringComparer.Ordinal))
         {
             foreach (var f in kind)
-                writer.WriteLine($"  [{Label(f.Severity)}] {f.Code}: {Esc(f.Message)}" + (f.Offset is { } at ? $" (at 0x{at:X})" : ""));
+                writer.WriteLine($"  [{Label(f.Severity)}] {f.Code}: {Printable(f.Message)}" + (f.Offset is { } at ? $" (at 0x{at:X})" : ""));
             int more = FindingCounts.GetValueOrDefault(kind.Key) - kind.Count();
             if (more > 0) writer.WriteLine($"      ... and {N(more)} more of this kind");
             writer.WriteLine("      Meaning: " + kind.First().Meaning);
         }
     }
+
+    // Text from the file, with what could change how the report reads on a terminal written as \uXXXX: control
+    // characters (C0, DEL, C1), line and paragraph separators, and the marks, embeddings, overrides and isolates
+    // that change the direction of text.
+    private static string Printable(string text)
+    {
+        int first = 0;
+        while (first < text.Length && !Hidden(text[first])) first++;
+        if (first == text.Length) return text;
+        var result = new StringBuilder(text.Length + 16);
+        result.Append(text, 0, first);
+        for (int i = first; i < text.Length; i++)
+        {
+            char c = text[i];
+            if (Hidden(c)) result.Append("\\u").Append(((int)c).ToString("X4", CultureInfo.InvariantCulture));
+            else result.Append(c);
+        }
+        return result.ToString();
+    }
+
+    private static bool Hidden(char c) =>
+        char.IsControl(c) || c is '\u2028' or '\u2029' or '\u061C' or '\u200E' or '\u200F' or (>= '\u202A' and <= '\u202E') or (>= '\u2066' and <= '\u2069');
 
     /// <summary>The report as JSON, for programs.</summary>
     public string ToJson(bool indented = true)

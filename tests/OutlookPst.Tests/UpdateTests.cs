@@ -33,6 +33,31 @@ public sealed class UpdateTests : IDisposable
     }
 
     [Fact]
+    public void Counting_the_references_of_a_sound_file_changes_nothing_an_update_writes()
+    {
+        // A sound file counts every reference as it should: counted first, an update writes what it writes without.
+        var path = Mixed();
+        byte[] before = File.ReadAllBytes(path);
+        var options = new PstUpdateOptions { VerifyReferenceCounts = true };
+        using (var session = PstExportSession.Update(path, options))
+            session.Complete();
+        Assert.Equal(before, File.ReadAllBytes(path));
+
+        Nid invoice = MessageNid(path, "Invoice März");
+        byte[] Delete(string name, bool verify)
+        {
+            var work = _dir.File(name);
+            File.Copy(path, work);
+            var change = new PstUpdateOptions { VerifyReferenceCounts = verify };
+            change.LeaveOut.Add(invoice);
+            using (var session = PstExportSession.Update(work, change))
+                Assert.Empty(session.Complete().Failures);
+            return File.ReadAllBytes(work);
+        }
+        Assert.Equal(Delete("trusted.pst", verify: false), Delete("counted.pst", verify: true));
+    }
+
+    [Fact]
     public void A_message_left_out_is_deleted_and_only_its_folder_changes()
     {
         var path = Mixed();
@@ -1313,6 +1338,8 @@ public sealed class UpdateTests : IDisposable
                 else
                 {
                     Assert.True(grown == 120 - leftOut && leftOut <= 1, $"Operation {fail} failed ({thrown}): the file holds {grown} of the new mails, {leftOut} left out.");
+                    // The change is made, so the session says so: a caller told it failed would make it again.
+                    Assert.True(thrown == "nothing", $"Operation {fail}: the change is in the file, yet Complete threw {thrown}.");
                     Assert.Contains(top.GetFolders(), f => f.Name == "Archiv");
                     Assert.DoesNotContain(top.GetFolders().SelectMany(f => f.EnumerateMessages()), m => m.Subject == "Invoice März");
                 }
@@ -1518,46 +1545,54 @@ public sealed class UpdateTests : IDisposable
     }
 
     [Fact]
-    public void A_valid_map_that_offers_live_space_is_refused_so_a_change_never_writes_over_it()
+    public void Allocation_maps_that_call_used_space_free_do_not_make_a_change_write_over_the_file()
     {
-        // A file whose header calls its maps valid (fAMapValid 2), but whose first map marks every unit of its region
-        // free although live blocks and pages lie there; the page's own CRC is repaired, so a reader accepts it and
-        // only the bits lie. A change must not take that space and write over the live data: each allocation that the
-        // map offers there is found to collide with a block or page the B-trees hold and is refused, so nothing is
-        // written over live data.
-        var path = Many(600);
-        var work = _dir.File("amap-live-as-free.pst");
-        File.Copy(path, work, overwrite: true);
-        using (var pst = PstFile.Open(work))
-        {
-            Assert.Equal(0x02, pst.Header.AMapValid);
-            Assert.Empty(NdbConsistency.Problems(pst));
-        }
-
-        var bytes = File.ReadAllBytes(work);
-        int amap = (int)PstConstants.FirstAMapOffset;        // the first allocation-map page
-        int t = NdbFormat.PageTrailerOffset;
-        bytes.AsSpan(amap, t).Clear();                       // its data bytes: every unit of the region now reads as free
-        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(amap + t + 4), Crc.Compute(bytes.AsSpan(amap, t)));
-        FixHeaderChecksums(bytes);
+        // A map the header calls valid is checked by its CRC only, and a program that writes wrong maps gives them the
+        // right one. This one calls everything but its own pages free: a change that took it at its word would write
+        // its new blocks over the blocks the file has.
+        var path = Mixed();
+        var work = _dir.File("wrong-maps.pst");
+        var bytes = File.ReadAllBytes(path);
+        const int amap = (int)PstConstants.FirstAMapOffset;
+        Assert.Equal(0x02, bytes[248]);
+        Assert.Equal((byte)PageType.AMap, bytes[amap + 496]);
+        bytes.AsSpan(amap + 2, 494).Clear(); // the first 16 units are the AMap and the PMap page
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(amap + 500), Crc.Compute(bytes.AsSpan(amap, 496)));
         File.WriteAllBytes(work, bytes);
 
         using (var session = PstExportSession.Update(work))
         {
-            for (int i = 0; i < 8; i++) session.AddMessage("Inbox", StoreWriterTests.Mail($"attacker {i}", read: true));
-            // No message can be written without taking space a live block or page still uses, so each one is refused
-            // instead of being written over live data and reported as a success.
-            Assert.Equal(8, session.Complete().Failures.Count);
+            for (int i = 0; i < 30; i++)
+            {
+                var mail = StoreWriterTests.Mail($"Added past the wrong map {i:D2}", read: false);
+                mail.Body = new string((char)('a' + i % 26), 3000);
+                session.AddMessage("Inbox", mail);
+            }
+            session.Complete();
         }
 
-        // Nothing was written over: the file is byte-for-byte the hostile file, and it still opens with every original
-        // message and none of the attacker's.
-        Assert.Equal(bytes, File.ReadAllBytes(work));
-        using var after = PstFile.Open(work);
-        Assert.Equal(600, Folder(after, "Bulk").EnumerateMessages().Count());
-        Assert.DoesNotContain(
-            AllFolders(after.Store.IpmSubtree!).SelectMany(f => f.EnumerateMessages()),
-            m => m.Subject is { } s && s.StartsWith("attacker", StringComparison.Ordinal));
+        using var original = PstFile.Open(path);
+        using (var updated = PstFile.Open(work))
+        {
+            // Every message the file had reads as before. The maps of the regions the change did not touch may be as
+            // wrong as the one it found, so the header leaves them to be made anew.
+            Assert.Empty(NodeComparison.Differences(original, updated, nid => nid.Type != NidType.NormalMessage || !original.Nodes.TryFindNode(nid, out _)));
+            Assert.Empty(StoreConsistency.Problems(updated));
+            Assert.Equal(30, updated.Store.IpmSubtree!.GetFolders().Single(f => f.Name == "Inbox").EnumerateMessages().Count(m => m.Subject!.StartsWith("Added past the wrong map", StringComparison.Ordinal)));
+            Assert.Equal(0, updated.Header.AMapValid);
+        }
+
+        // The next change makes the maps anew from the B-trees, and they are right again.
+        using (var session = PstExportSession.Update(work))
+        {
+            session.AddMessage("Inbox", StoreWriterTests.Mail("After the maps were made anew", read: true));
+            session.Complete();
+        }
+        using (var updated = PstFile.Open(work))
+        {
+            Assert.Empty(NewProblems(original, updated));
+            Assert.Empty(StoreConsistency.Problems(updated));
+        }
     }
 
     [Fact]

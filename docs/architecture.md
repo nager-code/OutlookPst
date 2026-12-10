@@ -27,7 +27,10 @@ code agree.
 The writer streams a new file from front to back:
 
 * `Ndb.NdbWriter` appends blocks as they are added and keeps only one small index entry per block and per node. At
-  the end it writes the node and block B-trees page by page, fills in the allocation maps and writes the header.
+  the end it writes the node and block B-trees page by page, fills in the allocation maps, flushes all of it to the
+  disk and only then writes the header, so that a file cut short by a power loss has no header naming B-trees it
+  does not hold. A part that is compressed is flushed to the disk as an archive before it takes its name and the
+  part is deleted.
 * `Ltp.PropertyContextBuilder`, `TableContextBuilder`, `HeapOnNodeBuilder` and `BthBuilder` turn properties and
   rows into heap blocks; values too large for the heap go into subnodes. `TableContextWriter` lays a table out row
   by row and hands the blocks of its heap and of its rows on as they fill.
@@ -94,11 +97,18 @@ attachments with their bytes.
 The file is untrusted input. Before the reader uses a size, offset, count or ID from the file, it checks it against
 the file and the limits of the format: B-trees may be at most 32 levels deep and each level must be one below its
 parent; a B-tree is enumerated with a record of the pages it has read, so a page reached twice is reported, as is a
-B-tree on a heap that reaches an item twice; data trees have at most two levels and must add up to the size they
-claim; heap page maps must be ordered and lie inside their block; a single value is capped at
-`PstReadOptions.MaxValueLength`. Damage is reported as `PstFormatException`, a value above the cap as
-`PstValueTooLargeException`. The tests read thousands of randomly damaged files to the end and accept no other
-exception.
+B-tree on a heap that reaches an item twice; data trees have at most two levels, must add up to the size they
+claim and may name a block or a list once, which is checked before they are read out; heap page maps must be
+ordered and lie inside their block; a single value, a heap and the rows of a table are capped at
+`PstReadOptions.MaxValueLength`; each name of the name-to-ID map is read once, and names that overlap are damage.
+Damage is reported as `PstFormatException`, a value above the cap as `PstValueTooLargeException`. The tests read
+thousands of randomly damaged files to the end and accept no other exception.
+
+A damaged file can also lead a walk round in a ring: a hierarchy table can list the folder itself or a folder it
+is in, the parents of folders can lead back to where they started, and a message can be attached in itself. So
+`PstFolder.GetFolders` leaves out the folder and the folders it was reached through, `PstFolder.Parent` reports a
+ring as damage, and `PstAttachment.OpenMessage` reads messages attached in one another to 100 deep, deeper than any
+mail and than the writer goes (`StoreWriter.MaxAttachedMessageDepth`, 64).
 
 OutlookPst writes neither ANSI files nor encoded blocks, so the tests make them: `NdbRewriter` writes the node
 database of a file anew in the other format or encoding, and both OutlookPst and XstReader must read the result as
@@ -131,6 +141,10 @@ export. This is how MailViewer removes duplicates and MailExporter adds new mail
 * **Most of the work is done before `CreateCopy` returns**: the messages and the other nodes that do not belong to
   a folder are copied there, and reported through `PstCopyOptions.Progress`. `PstCopyOptions.CancellationToken`
   stops the copy there and while the folders are written; the file is then removed.
+* **A damaged source does not make the copy grow without end.** Subnode lists that name one list more than once
+  below a node, or that nest deeper than 256 lists (a message attached 64 deep is 130), are damage; and a copy writes
+  at most four times the size of the file and 64 MB more of the data it copies, however often the nodes name the same
+  blocks. The real files copy less than the size of the file.
 * **A damaged message can be skipped.** With `PstCopyOptions.DamagedMessage` set, a message whose data or
   attachments cannot be read is reported to it and left out as if it had been named; what was written of it is
   undone with `NdbWriter.RollbackTo`. Without it, the damage stops the copy.
@@ -159,6 +173,10 @@ part that fails one is noted and the parts after it are still looked at:
   for data it still holds;
 * the store, every folder with its three tables, and every message: what each says of the others.
 
+The names in the text of a report come from the file: control characters and the marks that turn the direction of
+text are written as `\uXXXX`, so a name cannot add lines to the report or steer a terminal, and a folder path is
+shortened to 1024 characters, its names to 256.
+
 It keeps about 32 bytes for each block and each node of the file and one bit for every 64 bytes, so a file of
 50 GB takes a few hundred megabytes; with `CheckBlocks` it reads the whole file once. The findings carry a code
 that stays the same, and `PstFinding.Meaning` says what a finding of that kind comes from. The severities are set
@@ -186,7 +204,17 @@ moved folder its row of the old hierarchy table.
 * **Nothing the file uses is written over.** `SpaceMap` reads the allocation maps (one bit per 64 bytes, one map per
   region of 248 KB, MS-PST 2.2.2.7.2) and hands out only space that was free when the change began, first fit, with
   regions added at the end when none is left. Blocks given up are freed only after the new header is in the file.
-  Until then the file still is what it was, so a reader that has it open keeps reading it.
+  Until then the file still is what it was, so a reader that has it open keeps reading it. Once that header is on
+  the disk the change is made: a failure while the freed space is marked leaves the maps marked as not valid and is
+  not reported as a failure of the change.
+* **Data is checked before it is changed.** A data tree the change reads block by block is checked as the reader checks
+  it: a block or a list named twice is damage, since keeping one place and giving the other new content would give
+  the block up while the new list names it. Space is given up only within the end the file had when the change
+  began.
+* **Allocation maps are not taken at their word.** A map is checked by its CRC only, which a program that writes
+  wrong maps gives them all the same. So the maps a header calls valid are held against what the B-trees use, made
+  as for a rebuild, before anything is written; space a map calls free that a page or block takes counts as used.
+  When a map was wrong, the change ends with `fAMapValid` cleared, so that every map is made anew.
 * **Allocation maps that are not valid are rebuilt.** Outlook clears `fAMapValid` in the header while it has a file
   open; the Enron files all have it cleared. Their maps are rebuilt from the B-trees: every page of the node and
   block B-trees, every block the block B-tree lists, and the map pages. The PMaps (deprecated) are left as they are;
@@ -197,7 +225,13 @@ moved folder its row of the old hierarchy table.
   blocks.
 * **Reference counts follow MS-PST 2.6.1.1.7.** A block referred to once counts 2. A node, a subnode list entry, an
   XBLOCK or XXBLOCK entry and an SIBLOCK entry are references; a block whose count drops below 2 is given up, and the
-  blocks it lists lose a reference. The Enron files keep to this without exception.
+  blocks it lists lose a reference. The Enron files keep to this without exception. The counts are taken from the
+  file; a damaged file, or another program, can count fewer references than a block has, and a block given up that
+  way leaves a node that still names it without its data. With `PstUpdateOptions.VerifyReferenceCounts` the
+  references to every block are counted before the change (`NdbUpdater.CountReferences`, one pass over the NBT and
+  one over the internal blocks), and a count that is too low is taken as counted and written with the change, also
+  for blocks the change does not touch. A count that is too high is left: it keeps a block that nothing names, which
+  costs space and loses nothing.
 * **A contents table is changed where it is.** When messages are added to a folder, leave it, move into it or
   change what their rows show, the contents table of the folder is not written anew (`TableChange`); nor is the
   table of a search folder that lists them. A new row goes after the last one: the last block of the row matrix is

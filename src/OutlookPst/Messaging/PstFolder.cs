@@ -20,15 +20,14 @@ public sealed class PstFolder
 
     private PropertyContext? _properties;
     private PstFolder? _parent;
+    private bool _endsAbove; // the folders above this one, as the file gives them, lead to an end
     private IReadOnlyList<PstFolder>? _folders;
-    private readonly int _depth;
 
-    internal PstFolder(PstStore store, Nid nid, PstFolder? parent, int depth = 0)
+    internal PstFolder(PstStore store, Nid nid, PstFolder? parent)
     {
         Store = store;
         Nid = nid;
         _parent = parent;
-        _depth = depth;
     }
 
     /// <summary>The store the folder is in.</summary>
@@ -70,7 +69,10 @@ public sealed class PstFolder
     public SpecialFolder? SpecialFolder => Store.SpecialFolderOf(Nid);
 
     /// <summary>The folder this folder is in; null for the root folder.</summary>
-    /// <exception cref="PstFormatException">The folder is damaged or missing.</exception>
+    /// <exception cref="PstFormatException">
+    /// The folder is damaged or missing, or the folders above it are above one another in a ring, which a walk up the
+    /// tree would follow without end.
+    /// </exception>
     public PstFolder? Parent
     {
         get
@@ -78,15 +80,19 @@ public sealed class PstFolder
             if (_parent != null || Nid == Nid.RootFolder) return _parent;
             var parentNid = Node.ParentNid;
             if (parentNid == Nid || !Store.TryGetFolder(parentNid, out var parent)) return null;
+            if (!_endsAbove) CheckFoldersAbove();
+            parent._endsAbove = true;
             return _parent = parent;
         }
     }
 
     /// <summary>
     /// The subfolders of the folder, from its hierarchy table, in the order of the table. Read once, when first asked
-    /// for.
+    /// for. A folder the table lists twice is given once; one that is this folder, or a folder it was reached through,
+    /// is left out, as a damaged table can list it.
     /// </summary>
     /// <exception cref="PstFormatException">The hierarchy table is damaged.</exception>
+    /// <exception cref="PstValueTooLargeException">The table is larger than <see cref="PstReadOptions.MaxValueLength"/>.</exception>
     public IReadOnlyList<PstFolder> GetFolders() => ValueReader.Once(ref _folders, this, static folder => folder.ReadFolders());
 
     /// <summary>
@@ -94,6 +100,7 @@ public sealed class PstFolder
     /// message, without reading the message. The table is read when the enumeration starts.
     /// </summary>
     /// <exception cref="PstFormatException">The contents table is damaged.</exception>
+    /// <exception cref="PstValueTooLargeException">The table is larger than <see cref="PstReadOptions.MaxValueLength"/>.</exception>
     public IEnumerable<PstMessageSummary> EnumerateMessages() => EnumerateTable(NidType.ContentsTable);
 
     /// <summary>
@@ -101,6 +108,7 @@ public sealed class PstFolder
     /// rather than items.
     /// </summary>
     /// <exception cref="PstFormatException">The table is damaged.</exception>
+    /// <exception cref="PstValueTooLargeException">The table is larger than <see cref="PstReadOptions.MaxValueLength"/>.</exception>
     public IEnumerable<PstMessageSummary> EnumerateAssociatedMessages() => EnumerateTable(NidType.AssocContentsTable);
 
     /// <inheritdoc/>
@@ -112,24 +120,37 @@ public sealed class PstFolder
 
     private PropertyContext ReadProperties() => PropertyContext.Read(Node);
 
+    // Walks up the folders as the file gives their parents, as Parent does, to where they end.
+    private void CheckFoldersAbove()
+    {
+        var seen = new HashSet<uint> { Nid.Value };
+        var nid = Nid;
+        while (nid != Nid.RootFolder && nid.Type is NidType.NormalFolder or NidType.SearchFolder
+            && Store.File.Nodes.TryFindNode(nid, out var entry) && entry.ParentNid != nid)
+        {
+            nid = entry.ParentNid;
+            if (!seen.Add(nid.Value))
+                throw new PstFormatException($"The file is damaged: the folders above folder {Nid} are above one another in a ring.");
+        }
+    }
+
     private IReadOnlyList<PstFolder> ReadFolders()
     {
-        // A folder cannot be nested past this depth: a hierarchy table that lists the folder itself, or one above it,
-        // would make a walk that follows subfolders go round for ever (a recursive one until it overflows the stack).
-        // Below this, the subfolders a damaged file reaches lead back on themselves, so the descent stops here.
-        if (_depth >= PstConstants.MaxFolderDepth)
-            throw new PstFormatException(
-                $"The file is damaged: folders are nested more than {PstConstants.MaxFolderDepth} deep, so a folder lists itself or one above it as a subfolder.");
         // A folder without a hierarchy table has no subfolders: some writers leave the table out then.
         var tableNid = new Nid(NidType.HierarchyTable, Nid.Index);
         if (!Store.File.Nodes.TryGetNode(tableNid, out var node)) return new List<PstFolder>().AsReadOnly();
         var table = TableContext.Read(node);
-        // Grow the list as rows are read, never from table.RowCount: a damaged table can claim a row count
-        // (from the sizes its blocks declare) far past what the file holds, and a capacity taken from it would
-        // ask for gigabytes before a single row is read.
+        // Not sized from the number of rows, which a damaged table can claim. A folder the table lists twice is one
+        // folder; and the folder itself, or a folder it is in, is none of its subfolders: a walk down the tree would
+        // go round without end. A tree that is only deep is read to its bottom.
         var folders = new List<PstFolder>();
+        var listed = new HashSet<uint>();
+        for (var above = this; above != null; above = above._parent) listed.Add(above.Nid.Value);
         foreach (var row in table.Rows)
-            folders.Add(new PstFolder(Store, new Nid(row.RowId), this, _depth + 1));
+        {
+            if (listed.Add(row.RowId))
+                folders.Add(new PstFolder(Store, new Nid(row.RowId), this));
+        }
         // Read-only, so a caller that casts the result back to List cannot change the cached subfolders.
         return folders.AsReadOnly();
     }

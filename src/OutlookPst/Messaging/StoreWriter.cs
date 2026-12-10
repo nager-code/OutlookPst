@@ -82,6 +82,12 @@ internal sealed partial class StoreWriter : IDisposable
     public string? SpoolDirectory { get; set; }
 
     /// <summary>
+    /// Where the IDs of the store and the search keys of messages come from. A generator of test files that must be
+    /// the same on every run gives IDs of its own.
+    /// </summary>
+    internal Func<Guid> NewGuid { get; set; } = Guid.NewGuid;
+
+    /// <summary>
     /// How many rows of the folder listings are kept in memory before they are moved to a temporary
     /// file. Each message adds a row holding its subject, sender and recipient names; the rows are
     /// only needed when the file is completed.
@@ -166,7 +172,7 @@ internal sealed partial class StoreWriter : IDisposable
         _begun = true;
         _ndb = _writer = new NdbWriter(output, RegionLimit);
         _named = new NamedPropertyRegistry();
-        _storeUid = Guid.NewGuid().ToByteArray();
+        _storeUid = NewGuid().ToByteArray();
         _nextFolderIdx = 0x401;
         _nextMessageIdx = 0x10000;
         _nextRecipientRowId = 1;
@@ -176,8 +182,8 @@ internal sealed partial class StoreWriter : IDisposable
         _topState.Key = string.Empty;
         _deletedState = NewChild(_topState, DeletedItemsName, null);
         // A mailbox's own "Deleted Items" lands in the built-in folder instead of next to it.
-        _deletedState.Key = DeletedItemsName;
-        _folderByPath[DeletedItemsName] = _deletedState;
+        _deletedState.Key = FolderPath.Key(string.Empty, DeletedItemsName);
+        _folderByPath[_deletedState.Key] = _deletedState;
         _finderState = NewChild(root, "Finder", null);
 
         // Search root (NID_SEARCH_FOLDER 0x2223): a search folder that is a child of the root folder,
@@ -279,7 +285,7 @@ internal sealed partial class StoreWriter : IDisposable
 
     /// <summary>
     /// The path <see cref="FolderPath.FromNames"/> gives for <paramref name="folder"/>, from the top of the folders;
-    /// null for a folder that is not below the top.
+    /// null for a folder that is not below the top, or one with a name on the way that such a path cannot give.
     /// </summary>
     internal string? PathOf(FolderState folder)
     {
@@ -294,7 +300,8 @@ internal sealed partial class StoreWriter : IDisposable
             names.Add(current.Name);
             current = byNid.TryGetValue(current.ParentNid.Value, out var parent) ? parent : null;
         }
-        if (current != _topState) return null;
+        // A folder whose name a path cannot give, empty or with the separator of paths in it, has no path.
+        if (current != _topState || !names.TrueForAll(FolderPath.CanName)) return null;
         names.Reverse();
         return FolderPath.FromNames(names.ToArray());
     }
@@ -773,7 +780,7 @@ internal sealed partial class StoreWriter : IDisposable
             Property.Time(PropertyTags.ClientSubmitTime, m.SubmitTimeUtc),
             Property.Time(PropertyTags.CreationTime, m.CreationTimeUtc),
             Property.Time(PropertyTags.LastModificationTime, m.LastModificationTimeUtc),
-            Property.Binary(PropertyTags.SearchKey, Guid.NewGuid().ToByteArray()),
+            Property.Binary(PropertyTags.SearchKey, NewGuid().ToByteArray()),
         };
         if (!string.IsNullOrEmpty(m.BodyHtml))
         {

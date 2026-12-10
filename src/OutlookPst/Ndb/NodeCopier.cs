@@ -14,17 +14,28 @@ namespace OutlookPst.Ndb;
 /// The source has to be a Unicode PST: its blocks are no larger than those the writer writes. The blocks of an ANSI
 /// file can be 4 bytes larger, those of a file with 4 KB pages (an OST) up to 64 KB, so their nodes would have to be
 /// laid out anew. A block that several nodes share is copied for each of them.
+/// <para>A file can name one block from many places, and a copy that followed every name would grow without end: a
+/// few kilobytes of subnode lists that each name the next list 340 times make 340 to the power of their depth copies.
+/// So a subnode list may be named only once below one node, as in every file Outlook writes; one named again is taken
+/// as damage. And the data a copier copies may add up to four times the size of the file it reads, and 64 MB more:
+/// real files share few blocks, and a copy of one reads less than the file holds.</para>
 /// </remarks>
 internal sealed class NodeCopier : INodeCarrier
 {
     private readonly NdbReader _source;
     private readonly NdbOutput _target;
-    // The subnode lists being copied, from the node down to the current one.
-    private readonly HashSet<ulong> _open = new HashSet<ulong>();
+    // The subnode lists below the node being copied: each may be named only once.
+    private readonly HashSet<ulong> _seen = new HashSet<ulong>();
+    private int _depth;
+    // What the copier may still write of the blocks it copies, in bytes (see the remarks).
+    private long _budget;
 
-    // Attachments hold messages that hold attachments: a message's subnodes, and for every message attached to it
-    // the subnodes of the attachment and of the message, two lists for each level the writer and the reader go.
-    private const int MaxSubnodeDepth = 2 * PstConstants.MaxAttachedMessageDepth + 2;
+    // Attachments hold messages that hold attachments: a message attached in a message is two lists below it, one of
+    // its attachment and one its own. A message attached 64 deep, as deep as StoreWriter goes, is 130 lists deep.
+    private const int MaxSubnodeDepth = 256;
+    private const long BudgetBeyondFile = 64L << 20;
+    // A subnode list takes an entry of 24 bytes for each subnode it names.
+    private const int SubnodeEntrySize = 24;
 
     /// <summary>Creates a copier from <paramref name="source"/> into <paramref name="target"/>.</summary>
     /// <exception cref="NotSupportedException">The source is not a Unicode file with 512-byte pages.</exception>
@@ -35,6 +46,9 @@ internal sealed class NodeCopier : INodeCarrier
         if (source.Format != PstFormat.Unicode)
             throw new NotSupportedException(
                 $"Only nodes of a Unicode PST can be copied as they are; this file is {source.Format}.");
+        _budget = source.FileLength > (long.MaxValue - BudgetBeyondFile) / 4
+            ? long.MaxValue
+            : source.FileLength * 4 + BudgetBeyondFile;
     }
 
     /// <summary>The number of data bytes copied so far.</summary>
@@ -59,6 +73,7 @@ internal sealed class NodeCopier : INodeCarrier
         var lengths = new List<int>(data.BlockCount);
         for (int i = 0; i < data.BlockCount; i++)
         {
+            Spend(data.GetBlockEntry(i).Size);
             byte[] block = data.ReadBlock(i);
             bids.Add(_target.AddBlock(block));
             lengths.Add(block.Length);
@@ -74,20 +89,38 @@ internal sealed class NodeCopier : INodeCarrier
     public Bid CopySubnodes(Bid bid)
     {
         if (bid.Value == 0) return bid;
-        // A subnode list that names itself, or a list above it, would be copied without end.
-        if (_open.Count >= MaxSubnodeDepth || !_open.Add(bid.Value))
-            throw new PstFormatException($"The file is damaged: the subnodes under block {bid} go round in a loop or nest too deep.");
+        // The lists of one node are counted from its own: a list another node names as well is copied for each.
+        if (_depth == 0) _seen.Clear();
+        // A subnode list that names itself or a list above it would be copied without end, and lists that name one
+        // list from many places as often as those places multiply.
+        if (_depth >= MaxSubnodeDepth)
+            throw new PstFormatException($"The file is damaged: the subnodes under block {bid} nest too deep.");
+        if (!_seen.Add(bid.Value))
+            throw new PstFormatException($"The file is damaged: the subnode list in block {bid} is named more than once below one node.");
+        _depth++;
         try
         {
-            var entries = new List<SlEntry>();
-            foreach (var entry in _source.ReadSubnodes(bid).Values)
+            var subnodes = _source.ReadSubnodes(bid);
+            Spend((long)subnodes.Count * SubnodeEntrySize);
+            var entries = new List<SlEntry>(subnodes.Count);
+            foreach (var entry in subnodes.Values)
                 entries.Add(new SlEntry(entry.Nid, CopyData(entry.BidData), CopySubnodes(entry.BidSub)));
             return entries.Count == 0 ? new Bid(0) : SubnodeBlockBuilder.Build(_target, entries);
         }
         finally
         {
-            _open.Remove(bid.Value);
+            _depth--;
         }
+    }
+
+    // Counts what a copy writes against what it may write.
+    private void Spend(long bytes)
+    {
+        if (bytes > _budget)
+            throw new PstFormatException(
+                "The file is damaged: its nodes name the same data so often that a copy would write more than " +
+                "four times the size of the file.");
+        _budget -= bytes;
     }
 }
 

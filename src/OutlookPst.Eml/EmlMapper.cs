@@ -73,7 +73,7 @@ public static class EmlMapper
     /// it gets the time it is read.
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="eml"/> is null.</exception>
-    /// <exception cref="System.FormatException">The bytes are not a well-formed RFC822/MIME message (MimeKit cannot parse them, e.g. empty input, random bytes, or a header past its size limit).</exception>
+    /// <exception cref="FormatException">The bytes are no message MimeKit can read, as when they hold no headers or a header is past its size limit.</exception>
     public static MessageItem ToMessageItem(byte[] eml, DateTime? receivedUtc = null, DateTime? sentUtc = null, int? flags = null) =>
         ToMessageItem(eml, receivedUtc, sentUtc, flags, fileTime: null);
 
@@ -354,7 +354,7 @@ public static class EmlMapper
     /// the file was last written.
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="path"/> is null.</exception>
-    /// <exception cref="System.FormatException">The file is not a well-formed RFC822/MIME message (MimeKit cannot parse it, e.g. an empty file, random bytes, or a header past its size limit).</exception>
+    /// <exception cref="FormatException">The file is no message MimeKit can read, as when it holds no headers or a header is past its size limit.</exception>
     public static MessageItem ToMessageItemFromFile(string path, DateTime? receivedUtc, DateTime? sentUtc, int? flags, long streamAttachmentsOver)
     {
         if (path == null) throw new ArgumentNullException(nameof(path));

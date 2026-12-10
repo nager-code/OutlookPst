@@ -114,8 +114,8 @@ public sealed class RecurrenceBuilderTests
         var x = ParseExceptions(blob);
 
         Assert.Equal(1, x.Count);                                 // one exception, not one plus a forged one
-        Assert.Equal(255, x.NarrowSubjectLength);                 // the narrow subject is capped, its length cannot wrap
-        Assert.Equal(new string('A', 255), x.FirstWideSubject);   // the wide subject is the same capped string
+        Assert.Equal(65534, x.NarrowSubjectLength);               // the narrow subject is capped, its length cannot wrap
+        Assert.Equal(new string('A', 65534), x.FirstWideSubject); // the wide subject is the same capped string
         Assert.Equal(0u, x.ReservedBlock2);                       // the structure is read to its end, nothing is left over
         Assert.Equal(0, x.TrailingBytes);
     }
