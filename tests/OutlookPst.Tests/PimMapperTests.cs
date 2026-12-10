@@ -106,49 +106,6 @@ public sealed class PimMapperTests : IDisposable
     }
 
     [Fact]
-    public void Lines_of_a_calendar_that_are_not_read_are_not_kept_while_it_is_read()
-    {
-        // 4 million lines of a property nothing reads, in an event, and as many components nothing reads. Each line
-        // was kept to the end with a dictionary of its own: 30 MB of text took 2 GB.
-        var sb = new StringBuilder("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nDTSTART:20240101T100000Z\r\nSUMMARY:First\r\n");
-        for (int i = 0; i < 2_000_000; i++) sb.Append("X:\r\n");
-        for (int i = 0; i < 500_000; i++) sb.Append("BEGIN:X\r\nSUMMARY:Second\r\nEND:X\r\n");
-        sb.Append("SUMMARY:Third\r\nATTENDEE;CN=Bob:mailto:bob@example.com\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n");
-        string text = sb.ToString();
-
-        // What is kept, taken with full collections while the calendar is read.
-        GC.Collect();
-        long baseline = GC.GetTotalMemory(true);
-        long kept = 0;
-        int samples = 0;
-        bool done = false;
-        var sampler = new Thread(() =>
-        {
-            while (!Volatile.Read(ref done))
-            {
-                kept = Math.Max(kept, GC.GetTotalMemory(true) - baseline);
-                samples++;
-                Thread.Sleep(20);
-            }
-        });
-        sampler.Start();
-        IcalContent content;
-        try
-        {
-            content = IcalMapper.Parse(text);
-        }
-        finally
-        {
-            Volatile.Write(ref done, true);
-            sampler.Join();
-        }
-
-        Assert.Equal("First", content.Appointment!.Subject);
-        Assert.Equal("bob@example.com", Assert.Single(content.Appointment.Attendees).EmailAddress);
-        Assert.True(kept < 64 << 20, $"Reading the calendar kept {kept} bytes more than its text ({samples} samples).");
-    }
-
-    [Fact]
     public void Numbers_of_a_calendar_are_read_whatever_the_culture()
     {
         // In Arabic, as in 57 other cultures, the minus sign starts with a mark of the direction of text: "-1" and
@@ -426,5 +383,53 @@ public sealed class PimMapperTests : IDisposable
         var store = XstSnapshot.Read(path);
         Assert.Single(store.In("Contacts"));
         Assert.Equal(["Lunch"], store.SubjectsIn("Calendar"));
+    }
+}
+
+/// <summary>Tests of iCalendar files that measure the memory of the whole process.</summary>
+[Collection(nameof(RunsAlone))]
+public sealed class PimMemoryTests
+{
+    [Fact]
+    public void Lines_of_a_calendar_that_are_not_read_are_not_kept_while_it_is_read()
+    {
+        // 4 million lines of a property nothing reads, in an event, and as many components nothing reads. Each line
+        // was kept to the end with a dictionary of its own: 30 MB of text took 2 GB.
+        var sb = new StringBuilder("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nDTSTART:20240101T100000Z\r\nSUMMARY:First\r\n");
+        for (int i = 0; i < 2_000_000; i++) sb.Append("X:\r\n");
+        for (int i = 0; i < 500_000; i++) sb.Append("BEGIN:X\r\nSUMMARY:Second\r\nEND:X\r\n");
+        sb.Append("SUMMARY:Third\r\nATTENDEE;CN=Bob:mailto:bob@example.com\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n");
+        string text = sb.ToString();
+
+        // What is kept, taken with full collections while the calendar is read.
+        GC.Collect();
+        long baseline = GC.GetTotalMemory(true);
+        long kept = 0;
+        int samples = 0;
+        bool done = false;
+        var sampler = new Thread(() =>
+        {
+            while (!Volatile.Read(ref done))
+            {
+                kept = Math.Max(kept, GC.GetTotalMemory(true) - baseline);
+                samples++;
+                Thread.Sleep(20);
+            }
+        });
+        sampler.Start();
+        IcalContent content;
+        try
+        {
+            content = IcalMapper.Parse(text);
+        }
+        finally
+        {
+            Volatile.Write(ref done, true);
+            sampler.Join();
+        }
+
+        Assert.Equal("First", content.Appointment!.Subject);
+        Assert.Equal("bob@example.com", Assert.Single(content.Appointment.Attendees).EmailAddress);
+        Assert.True(kept < 64 << 20, $"Reading the calendar kept {kept} bytes more than its text ({samples} samples).");
     }
 }
