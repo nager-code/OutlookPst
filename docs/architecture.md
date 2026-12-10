@@ -179,7 +179,13 @@ moved folder its row of the old hierarchy table.
 * **Nothing the file uses is written over.** `SpaceMap` reads the allocation maps (one bit per 64 bytes, one map per
   region of 248 KB, MS-PST 2.2.2.7.2) and hands out only space that was free when the change began, first fit, with
   regions added at the end when none is left. Blocks given up are freed only after the new header is in the file.
-  Until then the file still is what it was, so a reader that has it open keeps reading it.
+  Until then the file still is what it was, so a reader that has it open keeps reading it. Once that header is on
+  the disk the change is made: a failure while the freed space is marked leaves the maps marked as not valid and is
+  not reported as a failure of the change.
+* **Allocation maps are not taken at their word.** A map is checked by its CRC only, which a program that writes
+  wrong maps gives them all the same. So the maps a header calls valid are held against what the B-trees use, made
+  as for a rebuild, before anything is written; space a map calls free that a page or block takes counts as used.
+  When a map was wrong, the change ends with `fAMapValid` cleared, so that every map is made anew.
 * **Allocation maps that are not valid are rebuilt.** Outlook clears `fAMapValid` in the header while it has a file
   open; the Enron files all have it cleared. Their maps are rebuilt from the B-trees: every page of the node and
   block B-trees, every block the block B-tree lists, and the map pages. The PMaps (deprecated) are left as they are;

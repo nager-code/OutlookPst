@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using OutlookPst.Foundation;
 using OutlookPst.Ltp;
 using OutlookPst.Messaging;
@@ -420,6 +421,83 @@ public sealed class CopyTests : IDisposable
         Assert.Equal(length, new FileInfo(path).Length);
         using var again = PstFile.Open(path);
         Assert.Empty(StoreConsistency.Problems(again));
+    }
+
+    [Fact]
+    public void A_copy_is_not_written_over_its_source_through_a_symbolic_link()
+    {
+        var path = Mixed();
+        var bytes = File.ReadAllBytes(path);
+        var link = _dir.File("link.pst");
+        var folder = _dir.File("linked-folder");
+        try
+        {
+            File.CreateSymbolicLink(link, path);
+            Directory.CreateSymbolicLink(folder, _dir.Path);
+        }
+        catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+        {
+            Assert.Skip($"Symbolic links cannot be made here: {ex.Message}");
+        }
+
+        using (var source = PstFile.Open(path))
+        {
+            Assert.Throws<ArgumentException>(() => PstExportSession.CreateCopy(source, link));
+            Assert.Throws<ArgumentException>(() => PstExportSession.CreateCopy(source, Path.Combine(folder, "mixed.pst")));
+        }
+        Assert.Equal(bytes, File.ReadAllBytes(path));
+        Assert.True(File.Exists(link));
+    }
+
+    [Fact]
+    public void A_copy_is_not_written_over_its_source_through_a_hard_link()
+    {
+        // Two names of one file that no path comparison tells apart: the open source keeps the copy from taking it.
+        var path = Mixed();
+        var bytes = File.ReadAllBytes(path);
+        var link = _dir.File("hard-link.pst");
+        var make = OperatingSystem.IsWindows()
+            ? new ProcessStartInfo("cmd.exe", ["/c", "mklink", "/H", link, path])
+            : new ProcessStartInfo("ln", [path, link]);
+        make.RedirectStandardOutput = make.RedirectStandardError = true;
+        using (var process = Process.Start(make)!)
+        {
+            process.WaitForExit();
+            if (process.ExitCode != 0) Assert.Skip($"A hard link cannot be made here: {process.StandardError.ReadToEnd()}");
+        }
+
+        using (var source = PstFile.Open(path))
+            Assert.Throws<IOException>(() => PstExportSession.CreateCopy(source, link));
+        Assert.Equal(bytes, File.ReadAllBytes(path));
+        Assert.True(File.Exists(link));
+        using var again = PstFile.Open(path);
+        Assert.Empty(StoreConsistency.Problems(again));
+    }
+
+    [Fact]
+    public void A_copy_leaves_a_file_another_program_has_open_as_it_is()
+    {
+        var path = Mixed();
+        var target = _dir.File("open-elsewhere.pst");
+        File.WriteAllBytes(target, [1, 2, 3]);
+        using (var other = new FileStream(target, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+        using (var source = PstFile.Open(path))
+            Assert.Throws<IOException>(() => PstExportSession.CreateCopy(source, target));
+        Assert.Equal([1, 2, 3], File.ReadAllBytes(target));
+    }
+
+    [Fact]
+    public void A_copy_replaces_a_file_that_is_there()
+    {
+        var path = Mixed();
+        var target = _dir.File("replaced.pst");
+        File.WriteAllBytes(target, new byte[1 << 20]);
+        using (var source = PstFile.Open(path))
+        using (var session = PstExportSession.CreateCopy(source, target))
+            session.Complete();
+        using var copy = PstFile.Open(target);
+        Assert.Empty(StoreConsistency.Problems(copy));
+        Assert.True(new FileInfo(target).Length < 1 << 20);
     }
 
     [Fact]

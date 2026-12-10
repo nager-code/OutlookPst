@@ -179,15 +179,21 @@ session.Complete();                    // the change goes into the file here
 
 Nothing the file uses is written over: what changes goes to space that is free, and `Complete` switches the file
 over to it by writing its header last, waiting for the disk after each step. If the process or the machine stops
-before that, the file is what it was; a session disposed without `Complete` leaves it so as well. The allocation maps
-that Outlook leaves marked as not valid are rebuilt. The file is open for writing for the whole session, so Outlook
+before that, the file is what it was; a session disposed without `Complete` leaves it so as well. Once the header is
+written the change is made, and `Complete` does not report a failure after that. The allocation maps that Outlook
+leaves marked as not valid are rebuilt. Maps marked as valid are checked against the B-trees first: space a wrong map
+calls free is not taken, and the file is left with its maps marked as not valid, for Outlook or the next change to
+make anew. The file is open for writing for the whole session, so Outlook
 must not have it open; other readers can read it, and see it as it was until they open it again. On Windows a second
 session that wants to change the file is refused while the first has it open. On Linux and macOS nothing refuses it:
 make sure there that only one process changes a file at a time.
 
 A copy does the same changes into a new file, with `PstCopyOptions`, which also takes a `Progress` reporter and a
 `DamagedMessage` callback: a copy reads every message, so it can leave out one it cannot read, and it compacts the
-file, which a change in place does not (space given up is reused by later changes).
+file, which a change in place does not (space given up is reused by later changes). The copy goes to another file
+than the source: a path that leads to the source, also through a link, is refused, and the file of the copy is opened
+for the session alone before anything in it is replaced, so that the source cannot be cut while it is read under a
+second name (a hard link, a short name, a folder reached twice).
 
 ```csharp
 using (var source = PstFile.Open("mailbox.pst"))
