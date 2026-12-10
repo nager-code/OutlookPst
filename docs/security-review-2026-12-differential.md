@@ -97,6 +97,24 @@ Die genauen Meldungen nach den Fixes:
   — anders als XstReader, das ihm weiter folgt — und verlangt dem Aufrufer keine eigene Tiefengrenze mehr ab.
 * **Die Grundlinie (05) bleibt.** Die abgeschnittene Datei wird weiter sauber mit `PstFormatException` abgelehnt.
 
+## Ergebnis nach dem Merge mit main (7f90ba6)
+
+main hat dieselben Befunde parallel behoben; nach dem Zusammenführen (Commit `7f90ba6`) noch einmal derselbe Rahmen,
+nur die OutlookPst-Spalte:
+
+| Datei | OutlookPst (7f90ba6) | Änderung gegenüber 95725f9 |
+|---|---|---|
+| 01 named-property-bomb | ✅ 35 MiB, ok (8 Einträge) | gleich |
+| 02 phantom-rows (Unicode) | ✅ 35 MiB, `PstValueTooLargeException` (400.002.624 Byte Zeilen) | früher erkannt: die Zeilen einer Tabelle zählen jetzt gegen die Grenze für Werte, bevor ein Block gelesen wird |
+| 03 phantom-rows (4K) | ✅ 37 MiB, `PstValueTooLargeException` (4.258.280.000 Byte Zeilen) | ebenso |
+| 04 folder-self-cycle | ✅ 28 MiB, ok (6 Einträge) | der Ordner, der sich selbst listet, wird ausgelassen; die Datei wird ganz gelesen statt mit einem Fehler abzubrechen |
+| 05 truncated | ✅ `PstFormatException` (7 MiB) | gleich |
+
+Beide Ausnahmen sind dokumentiert (`PstValueTooLargeException` ist wie `PstFormatException` eine `IOException` und
+nennt die Länge des Werts); keine Datei braucht mehr als 37 MiB. Zusätzlich liest der gemergte Stand alle 41 Dateien des
+Testkorpus `pst-test-corpus` so, wie dessen Manifest es erwartet; der Stand `95725f9` verfehlte drei davon
+(`deep-folders.pst` wegen der Tiefengrenze, `name-map-names-overlap.pst` und `apptime-out-of-range.pst`).
+
 ## Nachstellen nach den Fixes
 
 Wie oben, aber mit einem auf OutlookPst beschränkten Harness (die XstReader- und libpst-Spalten ändern sich nicht

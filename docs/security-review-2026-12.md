@@ -56,20 +56,20 @@ Jeder Befund unten ist **mit einem lauffähigen Proof of Concept auf `f770f2d` b
 
 | # | Stand | Tests |
 |---|---|---|
-| S1 | 🟢 behoben: Komponenten unterhalb von 16 Ebenen (`IcalMapper.MaxComponentDepth`) werden samt Inhalt ausgelassen; `ReadComponents` zählt nur noch ihre `BEGIN`/`END` mit. Damit ist auch die Rekursion in `Configure` begrenzt. Echte Kalender verschachteln drei bis vier Ebenen. | `PimMapperTests.Components_nested_too_deep_are_left_out_and_the_event_after_them_is_read`, `EmlMapperTests.An_invitation_with_components_nested_too_deep_inside_its_event_is_read` (beide auf einem Thread mit 256 KiB Stack; alter Code: Exit 134, „Stack overflow at IcalMapper+Component.Configure“) |
-| S2 | 🟢 behoben: `NamedPropertyMap.Read` dekodiert jeden Namen nur einmal je Offset im String-Stream und teilt die Zeichenkette unter allen Einträgen, die darauf zeigen. | `NamedPropertyMapTests.Entries_that_name_the_same_offset_share_one_decoded_string` (alter Code: jeder Eintrag hielt eine eigene Kopie) |
+| S1 | 🟢 behoben: `ReadComponents` legt nur noch die Komponenten an, die abgebildet werden (Kalender, Ereignisse, erste Aufgabe, je bis zu 16 Alarme), mit den Zeilen, die gelesen werden; jede andere Komponente wird samt Inhalt übersprungen und ihre `BEGIN`/`END` nur gezählt, wie tief sie auch verschachtelt ist (Zusammenführung mit main). Damit ist auch die Rekursion in `Configure` auf drei Ebenen begrenzt. | `PimMapperTests.Components_nested_too_deep_are_left_out_and_the_event_after_them_is_read`, `EmlMapperTests.An_invitation_with_components_nested_too_deep_inside_its_event_is_read` (beide auf einem Thread mit 256 KiB Stack; alter Code: Exit 134, „Stack overflow at IcalMapper+Component.Configure“), `PimMapperTests.Lines_of_a_calendar_that_are_not_read_are_not_kept_while_it_is_read` (main) |
+| S2 | 🟢 behoben: `NamedPropertyMap.Read` liest jeden Namen nur einmal je Offset im String-Stream und teilt die Zeichenkette; die gelesenen Namen dürfen zusammen nicht mehr Bytes belegen, als der Stream hat, sodass sich überlappende Namen als Schaden gemeldet werden (Fassung aus main). | `NamedPropertyMapTests.Entries_that_name_the_same_offset_share_one_decoded_string`, `DamagedFileTests.A_name_to_ID_map_whose_entries_all_name_one_long_name_keeps_it_once`, `DamagedFileTests.A_name_to_ID_map_whose_names_overlap_is_reported_once` (main); Korpus `name-map-names-overlap.pst` (vorher 252 MiB ohne Schadensmeldung) |
 | S3 | 🟢 behoben: `PstFolder.ReadFolders()` legt die Liste ohne Startkapazität an und lässt sie beim Lesen der Zeilen wachsen; die aus den behaupteten Blockgrößen abgeleitete `RowCount` dient nicht mehr als Reservierung. Es war die einzige Vorab-Reservierung aus einer dateibehaupteten Zahl – die übrigen `new List<>(x.Count)` zählen bereits eingelesene Sammlungen. | `DamagedFileTests.A_hierarchy_table_whose_rows_live_in_blocks_the_file_lacks_does_not_size_a_list_from_the_count` (misst die Allokation des eigenen Threads; alter Code: ~397 MB, bevor eine Zeile gelesen ist, dann `PstFormatException`) |
-| S4 | 🟢 behoben: `SpaceMap` prüft jede Stelle, die eine gültige Map zur Vergabe anbietet, gegen die Blöcke und Seiten der B-Bäume (`GuardLive`/`LiveExtents`, aus den B-Bäumen aufgebaut, ohne Map-Seiten zu lesen) und lehnt eine Stelle mit `PstFormatException` ab, die ein lebender Block oder eine Seite noch belegt. Die Prüfung läuft bei jeder Vergabe, nicht nur einmal, sodass eine Map, die über eine Stelle lügt, keine spätere Vergabe durchschlüpfen lässt. Eine neu aufgebaute Map stammt aus denselben B-Bäumen und bietet nie lebenden Platz an. | `UpdateTests.A_valid_map_that_offers_live_space_is_refused_so_a_change_never_writes_over_it` (präparierte, als gültig markierte Map; alter Code: `Complete()` meldet Erfolg und die Datei ist zerstört – neuer Code: jede Nachricht als Fehlschlag abgewiesen, Datei Byte für Byte unverändert) |
+| S4 | 🟢 behoben: `SpaceMap` ermittelt beim Öffnen einer als gültig markierten Map aus den B-Bäumen, was belegt ist (`MapsOfTrees`), und hält jede Map beim Laden dagegen: was die B-Bäume nutzen, gilt als belegt, was die Map auch sagt. Hat eine Map lebenden Platz frei genannt (`FoundWrongMaps`), schreibt die Änderung die korrigierten Maps und hinterlässt im Header „Maps nicht gültig“, sodass Outlook oder die nächste Änderung alle neu aufbauen (Fassung aus main; die eigene Variante `GuardLive`, die solche Änderungen ablehnte, ist beim Merge entfallen). | `UpdateTests.Allocation_maps_that_call_used_space_free_do_not_make_a_change_write_over_the_file` (main: alle Nachrichten lesen sich wie vorher, `AMapValid` 0, die nächste Änderung macht die Maps neu) |
 | S5 | 🟢 behoben: `EntryId.OneOff` entfernt eingebettete U+0000 aus Anzeigename, Adresstyp und Adresse, sodass die Terminatoren die echten Grenzen markieren und ein NUL im Namen die Adresse nicht mehr verschiebt. | `EmlMapperTests.A_NUL_in_a_one_off_display_name_does_not_shift_the_address`, `EmlMapperTests.A_NUL_in_an_address_display_name_does_not_rewrite_the_one_off_entry_ids_in_the_store` (alter Code: Absender, Reply-To und Empfänger trugen die hinter dem NUL geschmuggelte Adresse) |
-| S6 | 🟢 behoben: `RecurrenceBuilder` kürzt Betreff und Ort einer Ausnahme auf 255 Zeichen (`Cap`) und begrenzt die Zahl der Ausnahmen auf 65.535 (`Take(MaxExceptions)`), sodass kein 16-Bit-Feld überläuft und Zähler und geschriebene Blöcke übereinstimmen. | `RecurrenceBuilderTests.An_exception_subject_longer_than_a_16_bit_length_is_capped_in_the_blob`, `RecurrenceBuilderTests.More_exceptions_than_a_16_bit_count_can_name_are_capped_to_what_is_written` (alter Code: die Länge lief auf 9 über und erfand eine zweite Ausnahme, bzw. `ExceptionCount` 0 bei 65.536 geschriebenen Blöcken) |
-| S7 | 🟢 behoben: Der Text-Report maskiert jede Zeichenkette aus der Datei (C0/C1-Steuerzeichen, DEL, U+2028/2029, Bidi-Steuerzeichen U+202A–202E und U+2066–2069) über `Esc` als `\uXXXX` und setzt Namen und Pfade mit `Q` in Anführungszeichen; das JSON maskiert ohnehin. So kann kein Name, keine Klasse und kein Pfad eine Zeile oder ein Terminal fälschen. | `ReportTests.Control_characters_and_terminal_escapes_from_the_file_are_escaped_in_the_text_report` (alter Code: rohes ESC, U+202E, NUL und die aus einem Ordnernamen gefälschte Befundzeile standen im Text) |
+| S6 | 🟢 behoben: `RecurrenceBuilder` kürzt Betreff und Ort einer Ausnahme auf 65.534 Zeichen (`Fitted`, ohne ein Surrogatpaar zu teilen) und begrenzt die Zahl der Ausnahmen auf 65.535 (`Take(MaxExceptions)`), sodass kein 16-Bit-Feld überläuft und Zähler und geschriebene Blöcke übereinstimmen (Grenzen aus main; die eigene Fassung kürzte auf 255 Zeichen). | `RecurrenceBuilderTests.An_exception_subject_longer_than_a_16_bit_length_is_capped_in_the_blob`, `RecurrenceBuilderTests.More_exceptions_than_a_16_bit_count_can_name_are_capped_to_what_is_written` (alter Code: die Länge lief auf 9 über und erfand eine zweite Ausnahme, bzw. `ExceptionCount` 0 bei 65.536 geschriebenen Blöcken), `MessagingTests.A_series_with_more_exceptions_or_longer_texts_than_its_blob_counts_stays_within_its_fields` (main) |
+| S7 | 🟢 behoben: Der Text-Report schreibt jede Zeichenkette aus der Datei über `Printable` (aus main: Steuerzeichen, U+2028/2029, ALM, LRM/RLM und die Bidi-Einbettungen, -Überschreibungen und -Isolierungen als `\uXXXX`) und setzt Namen und Pfade mit `Q` in Anführungszeichen; das JSON maskiert ohnehin. So kann kein Name, keine Klasse und kein Pfad eine Zeile oder ein Terminal fälschen. | `ReportTests.Control_characters_and_terminal_escapes_from_the_file_are_escaped_in_the_text_report` (alter Code: rohes ESC, U+202E, NUL und die aus einem Ordnernamen gefälschte Befundzeile standen im Text), `ReportTests.Names_from_the_file_cannot_add_lines_to_the_report_or_steer_a_terminal` (main) |
 | S8 | 🟢 behoben: `PstInspector` liest Nachrichtenklasse und Speichername über `NameOf` (auf 256 Zeichen gekürzt) und hält höchstens `MaxClasses` (1.000) verschiedene Klassen auseinander; alle weiteren fallen unter „(other)“. So sprengt weder eine Flut verschiedener Klassen noch eine einzelne riesige Klasse den Speicher des Reports. | `ReportTests.The_report_bounds_how_many_message_classes_it_keeps_and_how_long_each_is` (alter Code: jede der 1.100 Klassen einzeln gehalten, die Klasse selbst ungekürzt) |
-| S11 | 🟢 behoben: `PstFolder` trägt eine Tiefe; `ReadFolders()` wirft ab `PstConstants.MaxFolderDepth` (256) `PstFormatException`, sodass ein Ordner, der sich selbst oder einen Ordner über ihm als Unterordner listet, den Abstieg nach endlich vielen Schritten beendet statt endlos (bzw. im StackOverflow eines rekursiven Aufrufers). Echte Bäume bleiben weit darunter. | `DamagedFileTests.A_folder_whose_hierarchy_table_lists_itself_stops_with_a_format_error_instead_of_descending_without_end` (alter Code: der Abstieg kam 100.000 Ebenen tief ohne Eingriff) |
+| S11 | 🟢 behoben: `PstFolder.ReadFolders()` lässt jede Zeile aus, die den Ordner selbst oder einen Ordner über ihm nennt, und jede, die ein zweites Mal kommt (Fassung aus main). So endet jeder Abstieg, ohne dass eine Tiefengrenze legitime tiefe Bäume abschneidet; die eigene Grenze von 256 Ebenen ist beim Merge entfallen, weil sie den Korpusfall `deep-folders.pst` (1.000 Ebenen) als Schaden meldete. | `DamagedFileTests.A_folder_whose_hierarchy_table_lists_itself_is_not_its_own_subfolder_so_a_walk_down_ends` (alter Code: der Abstieg kam 100.000 Ebenen tief ohne Eingriff), `DamagedFileTests.A_folder_a_hierarchy_table_lists_twice_is_one_subfolder`, `CopyTests.Folders_that_a_damaged_file_puts_in_a_ring_are_walked_to_an_end` (main); Korpus `deep-folders.pst`, `folders-in-a-ring.pst` |
 | S9 | 🟢 behoben: Manifest und Zip werden unter einem zufälligen Namen mit `CreateNew` (das Manifest auf Unix nur für den Eigentümer) geschrieben und per `File.Move` über die Zieldatei gezogen; Teile öffnet `OpenPartFile` über eine Symlink-Prüfung (`RefuseSymlink`), die einen vorab gelegten Link ablehnt. So schreibt der Export nicht mehr durch einen Link auf eine fremde Datei. | `ExportSessionTests.A_resumable_manifest_does_not_follow_a_symbolic_link_planted_at_its_temp_name`, `ExportSessionTests.A_split_part_does_not_follow_a_symbolic_link_planted_at_its_name` (alter Code: das Opfer wurde durch den Link überschrieben) |
 | S12 | 🟢 behoben: Das README zeigt eine `nuget.config` mit `packageSourceMapping`, die `OutlookPst*` nur vom GitHub-Feed bezieht und alles Übrige (u. a. `MimeKit`) von nuget.org. Ein fremdes Paket gleichen Namens auf nuget.org kann die Pakete so nicht ersetzen. | Doku — `README.md` |
 | S17 | 🟢 behoben: Bauen und Veröffentlichen sind getrennt — der `pack`-Job hat nur `contents: read` und legt die `.nupkg` als Artefakt ab, ein eigener `publish`-Job mit `packages: write` läuft nur bei Tags und baut nichts. Alle Checkouts setzen `persist-credentials: false`, und die Actions sind per Commit-SHA gepinnt. | Config — `.github/workflows/ci.yml`, `fuzz.yml` |
 | S10 | 🟢 behoben: `EmlMapper` begrenzt eine konvertierte Nachricht auf `MaxRecipients` (10.000) Empfängerzeilen und `MaxAttachments` (10.000) Anhänge; überzählige Empfänger bleiben vollständig in den Transport-Headern, überzählige Teile entfallen. So baut der Writer nicht Hunderttausende Zeilen oder Teile aus einer einzigen Mail. | `ConverterLimitsTests.More_recipients_than_the_cap_are_kept_only_in_the_transport_headers`, `ConverterLimitsTests.More_mime_parts_than_the_cap_are_not_all_turned_into_attachments` (alter Code: eine Zeile je Adresse bzw. ein Anhang je Teil, hier 10.500 bzw. 10.050 statt 10.000) |
-| S13 | 🟢 behoben: `IcalMapper.IsTask` prüft sein Argument mit `ArgumentNullException.ThrowIfNull` und wirft die dokumentierte `ArgumentNullException` statt einer `NullReferenceException`; die öffentlichen `EmlMapper.ToMessageItem`-Überladungen und `ToMessageItemFromFile` dokumentieren ihre `ArgumentNullException` und `FormatException`. | `PimMapperTests.IsTask_rejects_null_with_the_documented_exception_not_a_null_reference` (alter Code: `NullReferenceException`) |
+| S13 | 🟢 behoben: `IcalMapper.IsTask` prüft sein Argument mit `ArgumentNullException.ThrowIfNull` und wirft die dokumentierte `ArgumentNullException` statt einer `NullReferenceException`; die öffentlichen `EmlMapper.ToMessageItem`-Überladungen und `ToMessageItemFromFile` dokumentieren ihre `ArgumentNullException` und `FormatException`, `Pst.Write` seine `ArgumentNullException`, `NotSupportedException` (mehr als 173.400 Subnodes oder 65.536 Heap-Seiten in einem Element) und `IOException`. | `PimMapperTests.IsTask_rejects_null_with_the_documented_exception_not_a_null_reference` (alter Code: `NullReferenceException`); Doku — `Pst.cs`, `EmlMapper.cs` |
 | S14 | 🟢 behoben: `GetAttachments()`/`GetRecipients()` (`PstMessage`), `GetFolders()` (`PstFolder`) und `TableContext.Columns` geben ihre Sammlung als `ReadOnlyCollection` heraus, `NamedPropertyMap.Entries` als Projektion statt des Dictionaries; ein Cast auf die veränderbare Sammlung wirft `InvalidCastException`. So kann ein Nutzer einer `PstFile` einem anderen nicht still Anhänge oder Namen verbergen. | `MessagingTests.Cached_collections_are_handed_out_read_only_so_a_cast_cannot_change_them` (alter Code: der Cast gelang, und `Clear()` wirkte für alle späteren Leser derselben Nachricht) |
 | S15 | 🟢 behoben: `PstReport.Create(path)` öffnet die Datei mit `FileShare.Read`; `PstFile.Open` und `PstSource.OpenFile` haben eine Überladung mit wählbarem `FileShare`, und beide `Open`-Überladungen dokumentieren, dass Änderungen eines Schreibers nur blockweise sichtbar werden. Hinweis: `FileShare` ist unter Windows gegen fremde Schreiber wirksam; .NET erzwingt es unter Unix nur bei `FileShare.None`, daher ohne plattformübergreifend deterministische Sperrprobe. | Doku + API — `PstReport.cs`, `PstFile.cs`, `PstSource.cs` |
 | S16 | 🟢 behoben: `EmlMapper` wandelt TNEF mit `ConvertEmbeddedMessages = false` um und öffnet jede eingebettete `winmail.dat` selbst nur eine Ebene (`ToEmbeddedTnefMessage`), statt sie von MimeKit in einem Zug voll auspacken zu lassen; die dekodierten Bytes jeder Ebene zählen gegen ein Budget von `MaxTnefBytes` (128 MiB) je Nachricht, ab der Grenze bleibt die tiefere Ebene gepackt. So treibt eine tief verschachtelte `winmail.dat` den Speicher einer einzelnen Mail nicht mehr unbegrenzt. | `ConverterLimitsTests.A_winmail_dat_nested_inside_itself_is_not_unpacked_past_the_budget` (alter Code mit `ConvertEmbeddedMessages = true`: alle 18 Ebenen in einem Zug ausgepackt, die 8-MiB-Ebene am Grund erreicht) |
@@ -96,8 +96,10 @@ Jeder Befund unten ist **mit einem lauffähigen Proof of Concept auf `f770f2d` b
     `FormatException` melden.
 * **Probe:** `SecProbeConverters`: `Ical_BEGIN_nesting_overflows_the_stack`,
   `Eml_with_a_text_calendar_part_nested_deep_kills_the_process_despite_the_catch_in_MapMeeting`.
-* 🟢 **Behoben:** Komponenten unterhalb von 16 Ebenen werden ausgelassen, ihre `BEGIN`/`END` nur gezählt. Ein
-  Ereignis nach der Verschachtelung wird weiter gelesen.
+* 🟢 **Behoben:** Nur die abgebildeten Komponenten werden angelegt (Kalender, Ereignisse, erste Aufgabe, je bis zu
+  16 Alarme); jede andere wird samt Inhalt übersprungen, ihre `BEGIN`/`END` nur gezählt. Ein Ereignis nach der
+  Verschachtelung wird weiter gelesen. Die zuerst eingeführte Tiefengrenze von 16 Ebenen ist mit dem Merge von main in
+  dieser Regel aufgegangen.
 
 ### S2 Die Named-Property-Map dekodiert einen Namen 32.768-mal
 
@@ -124,7 +126,9 @@ Jeder Befund unten ist **mit einem lauffähigen Proof of Concept auf `f770f2d` b
 * **Probe:** `SecProbeReader`: `F1_named_property_map_retains_32768_copies_of_one_name`,
   `F1_named_property_map_bomb_kills_report_and_categories_in_a_1_GiB_process`.
 * 🟢 **Behoben:** Jeder Name wird nur einmal je Offset dekodiert; Einträge, die auf denselben Offset zeigen, teilen
-  eine Zeichenkette.
+  eine Zeichenkette. Seit dem Merge von main zählen die gelesenen Namen zudem gegen die Größe des String-Streams:
+  Namen, die sich überlappen (32.768 Offsets in einen langen Namen hinein), werden als Schaden gemeldet statt
+  32.768 verschiedene lange Zeichenketten zu bauen.
 
 ### S3 `GetFolders()` reserviert Platz nach der behaupteten Zeilenzahl
 
@@ -177,14 +181,13 @@ Jeder Befund unten ist **mit einem lauffähigen Proof of Concept auf `f770f2d` b
   * Mindestens jede vergebene Stelle gegen die bekannten Blöcke und Seiten prüfen, bevor geschrieben wird.
 * **Probe:** `SecProbeWriter`:
   `Hostile_AMap_marking_live_space_free_overwrites_live_data_and_Complete_reports_success`.
-* 🟢 **Behoben:** `SpaceMap` baut aus den B-Bäumen (nur NBT, BBT und Blöcke, ohne eine Map-Seite zu lesen) die Liste
-  der belegten Bereiche auf und prüft jede Stelle, die eine gültige Map zur Vergabe anbietet, dagegen (`GuardLive`).
-  Bietet die Map Platz an, den ein lebender Block oder eine Seite belegt, wird die Vergabe mit `PstFormatException`
-  abgelehnt und nichts dorthin geschrieben. Weil die Prüfung bei jeder Vergabe läuft und nicht nur einmal, kann eine
-  Map, die über eine Stelle lügt, keine spätere Vergabe durchschlüpfen lassen. Dass die Liste nicht aus den Map-Seiten,
-  sondern aus den B-Bäumen stammt, hält den bestehenden Weg offen, auf dem eine unlesbare Map-Seite in einer Region,
-  in der nur Platz freigegeben wird, die Änderung nicht scheitern lässt. Im Regressionstest werden alle acht
-  hinzugefügten Nachrichten als Fehlschlag abgewiesen, und die Datei bleibt Byte für Byte die präparierte Datei.
+* 🟢 **Behoben:** `SpaceMap` liest bei einer als gültig markierten Map beim Öffnen aus den B-Bäumen, was belegt ist
+  (`MapsOfTrees`: NBT- und BBT-Seiten, Blöcke, Map-Seiten), und ODER-verknüpft jede Map beim Laden damit. Was eine
+  Map fälschlich frei nennt, wird so nie vergeben; die korrigierten Maps werden geschrieben, und weil die Maps der
+  Regionen, die die Änderung nicht berührt, ebenso falsch sein können, bleibt der Header bei „Maps nicht gültig“
+  (`FoundWrongMaps`), sodass Outlook oder die nächste Änderung alle neu aufbauen. Das ist die Fassung aus main; die
+  eigene Variante (`GuardLive`), die jede solche Vergabe ablehnte und die Änderung scheitern ließ, ist beim Merge
+  entfallen, weil die Korrektur dasselbe Ziel erreicht und die Änderung trotzdem gelingt.
 
 ## Mittel
 
@@ -235,8 +238,9 @@ Jeder Befund unten ist **mit einem lauffähigen Proof of Concept auf `f770f2d` b
   65.535 begrenzen, oder werfen, statt still abzuschneiden.
 * **Probe:** `SecProbeConverters`: `Recurrence_exception_subject_over_64k_chars_forges_the_rest_of_the_blob`,
   `Recurrence_with_65536_changed_occurrences_says_it_has_none`.
-* 🟢 **Behoben:** `RecurrenceBuilder` kürzt Betreff und Ort einer Ausnahme auf 255 Zeichen (`Cap`, für die schmale
-  und die breite Kopie gleich) und nimmt höchstens 65.535 Ausnahmen (`Take(MaxExceptions)`). So kann kein 16-Bit-Feld
+* 🟢 **Behoben:** `RecurrenceBuilder` kürzt Betreff und Ort einer Ausnahme auf 65.534 Zeichen (`Fitted`, für die
+  schmale und die breite Kopie gleich, ohne ein Surrogatpaar zu teilen) und nimmt höchstens 65.535 Ausnahmen
+  (`Take(MaxExceptions)`). So kann kein 16-Bit-Feld
   überlaufen, und die Zahl der Ausnahmen stimmt mit der Zahl der geschriebenen Blöcke überein. Der Regressionstest
   liest den Blob zurück und prüft, dass die Struktur genau dort endet, wo sie es sagt.
 
@@ -262,7 +266,7 @@ Jeder Befund unten ist **mit einem lauffähigen Proof of Concept auf `f770f2d` b
   * Namen in Anführungszeichen setzen und die NID neben Pfaden zeigen.
   * Das JSON ist korrekt maskiert.
 * **Probe:** `SecProbeReport`: `ProbeA_text_report_passes_newlines_and_terminal_escapes_of_the_file_through`.
-* 🟢 **Behoben:** `WriteTo` maskiert jede Zeichenkette aus der Datei über die lokale Funktion `Esc` (C0/C1-Steuerzeichen, DEL, U+2028/2029, Bidi U+202A–202E und U+2066–2069) als `\uXXXX` und setzt Namen und Pfade mit `Q` in Anführungszeichen. Das JSON war schon korrekt maskiert.
+* 🟢 **Behoben:** `WriteTo` maskiert jede Zeichenkette aus der Datei über `Printable` (Steuerzeichen, U+2028/2029, ALM U+061C, LRM/RLM U+200E/200F, Bidi U+202A–202E und U+2066–2069) als `\uXXXX` und setzt Namen und Pfade mit `Q` in Anführungszeichen. Das JSON war schon korrekt maskiert. Die eigene Funktion `Esc` ist beim Merge in `Printable` aus main aufgegangen, das auch ALM, LRM und RLM erfasst.
 
 ### S8 Der Report hält Nachrichtenklassen ungekürzt
 
@@ -359,7 +363,11 @@ Jeder Befund unten ist **mit einem lauffähigen Proof of Concept auf `f770f2d` b
 * **Fix:** Nur Zeilen als Unterordner liefern, deren Knoten diesen Ordner als `ParentNid` nennt, oder `PstFolder` eine
   Tiefe geben und ab einer Grenze `PstFormatException` werfen.
 * **Probe:** `SecProbeFolderCycle`: `A_folder_whose_hierarchy_table_is_its_parents_lists_itself_without_end`.
-* 🟢 **Behoben:** `PstFolder` bekommt eine Tiefe; `ReadFolders()` wirft ab `PstConstants.MaxFolderDepth` (256) `PstFormatException`. Gewählt wurde Variante B (eine Tiefengrenze) statt der `ParentNid`-Prüfung, da `ParentNid` nicht von jedem Writer verlässlich gesetzt wird; 256 liegt weit über jedem echten Baum und tief genug unter dem StackOverflow eines naiven rekursiven Aufrufers.
+* 🟢 **Behoben:** `ReadFolders()` lässt jede Zeile aus, die den Ordner selbst oder einen seiner Vorfahren (über die
+  Kette der Elternordner, durch die er erreicht wurde) nennt, und jede doppelte Zeile. Ein Abstieg endet so immer, und
+  ein Ring über `ParentNid` hält auch die Pfadbildung nicht auf. Zuerst war hier eine Tiefengrenze von 256 Ebenen
+  eingebaut (Variante B); beim Abgleich mit dem Testkorpus meldete sie den legitimen Fall `deep-folders.pst`
+  (1.000 Ebenen) als Schaden und ist beim Merge der Zykluserkennung aus main gewichen, die ohne Grenze auskommt.
 
 ### S12 Dependency Confusion bei der Installation
 
@@ -392,8 +400,11 @@ Jeder Befund unten ist **mit einem lauffähigen Proof of Concept auf `f770f2d` b
 * 🟢 **Behoben:** `IsTask` wirft über `ArgumentNullException.ThrowIfNull(ics)` die dokumentierte
   `ArgumentNullException` statt der `NullReferenceException`; `EmlMapper.ToMessageItem(byte[])`,
   `ToMessageItem(MimeMessage)` und `ToMessageItemFromFile` haben `<exception>`-Doku für `ArgumentNullException` und,
-  wo MimeKit sie durchreicht, `FormatException`. Die > 173.400 Teile aus `Pst.Write` fängt schon die Anhanggrenze aus
-  S10 ab. Getestet in `PimMapperTests.IsTask_rejects_null_with_the_documented_exception_not_a_null_reference`.
+  wo MimeKit sie durchreicht, `FormatException`. Die Anhanggrenze aus S10 schützt nur den Weg über `EmlMapper`; wer
+  Elemente selbst baut, kann `Pst.Write` weiter über 173.400 Subnodes führen. Das ist keine Lücke, sondern eine
+  Grenze des Formats: `Pst.Write` dokumentiert die `NotSupportedException` jetzt (und `Pst.Create` führt ein solches
+  Element unter den Fehlschlägen und macht weiter). Getestet in
+  `PimMapperTests.IsTask_rejects_null_with_the_documented_exception_not_a_null_reference`.
 
 ### S14 Gecachte Sammlungen werden veränderbar herausgegeben
 

@@ -21,3 +21,10 @@ outlookpst  02-phantom-row-count.pst            40MiB    0.2s  THROW PstFormatEx
 outlookpst  03-phantom-row-count-4k.ost         44MiB    0.2s  THROW PstFormatException: block BID(0x..100000, data, idx=262144) holds 19696 bytes, its entry says 65512
 outlookpst  04-folder-self-cycle.pst            27MiB    0.2s  THROW PstFormatException: folders are nested more than 256 deep
 outlookpst  05-truncated-after-header.pst        9MiB    0.1s  THROW PstFormatException: it refers to 512 bytes beyond its end
+
+# --- OutlookPst nach dem Merge mit main (Commit 7f90ba6) ---
+outlookpst  01-named-property-bomb.pst          35MiB    0.3s  OK: items=8
+outlookpst  02-phantom-row-count.pst            35MiB    0.2s  THROW PstValueTooLargeException: The value is 400002624 bytes long, more than th
+outlookpst  03-phantom-row-count-4k.ost         37MiB    0.2s  THROW PstValueTooLargeException: The value is 4258280000 bytes long, more than t
+outlookpst  04-folder-self-cycle.pst            28MiB    0.1s  OK: items=6
+outlookpst  05-truncated-after-header.pst        7MiB    0.1s  THROW PstFormatException: The file is damaged: it refers to 512 bytes beyond its
