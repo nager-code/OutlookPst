@@ -37,6 +37,13 @@ public static class Pst
     /// });
     /// </code>
     /// </example>
+    /// <exception cref="ArgumentNullException"><paramref name="path"/> or <paramref name="compose"/> is null.</exception>
+    /// <exception cref="NotSupportedException">
+    /// An item needs more than one node of the format can address: more than 173,400 subnodes (its attachments,
+    /// recipients and large values together), or values whose heap needs more than 65,536 pages. Nothing is written
+    /// to <paramref name="path"/>. <see cref="Create"/> lists such an item among the failures and goes on.
+    /// </exception>
+    /// <exception cref="IOException">The file cannot be written.</exception>
     public static void Write(string path, Action<FolderItem> compose, string storeDisplayName = "Personal Folders")
     {
         if (path == null) throw new ArgumentNullException(nameof(path));

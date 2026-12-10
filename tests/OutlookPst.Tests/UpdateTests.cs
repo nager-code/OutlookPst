@@ -1478,6 +1478,36 @@ public sealed class UpdateTests : IDisposable
         Assert.True(updated.Header.BidNextB > counter, "The counter is past every block of the file again.");
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_block_that_claims_to_lie_on_an_allocation_map_page_is_reported_before_anything_is_written(bool rebuildMaps)
+    {
+        // The entry of a block names the place of the first allocation map. A change writes that page anew when it
+        // takes or gives up space in its region; taking the block at its word would have a map written over it, or
+        // the block given up where the map lies.
+        var path = Mixed();
+        var work = _dir.File($"on-a-map-{rebuildMaps}.pst");
+        var bytes = File.ReadAllBytes(path);
+        using (var pst = PstFile.Open(path))
+        {
+            Assert.True(pst.Nodes.TryFindNode(MessageNid(path, "Newsletter"), out var node));
+            Assert.True(pst.Nodes.TryFindBlock(node.DataBid, out var block));
+            RedirectBlock(bytes, pst, block.Bid, PstConstants.FirstAMapOffset);
+        }
+        if (rebuildMaps) bytes[248] = 0; // fAMapValid: the maps are made anew from the B-trees
+        FixHeaderChecksums(bytes);
+        File.WriteAllBytes(work, bytes);
+
+        Assert.Throws<PstFormatException>(() =>
+        {
+            using var session = PstExportSession.Update(work);
+            session.AddMessage("Inbox", StoreWriterTests.Mail("After", read: true));
+            session.Complete();
+        });
+        Assert.Equal(bytes, File.ReadAllBytes(work));
+    }
+
     [Fact]
     public void A_block_that_claims_to_lie_beyond_any_file_is_reported_when_the_maps_are_rebuilt()
     {

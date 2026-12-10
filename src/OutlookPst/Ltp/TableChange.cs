@@ -22,6 +22,11 @@ namespace OutlookPst.Ltp;
 /// 2.6.2.4.7 has every row after the one taken out move up instead, which writes all of the table after it.
 /// The values of the row give up their places in the heap, and a value that lies in a subnode of its own goes
 /// with its subnode.</para>
+/// <para>A value in the heap is taken to belong to one cell: it gives up its place when its row goes or the cell
+/// gets another value. [MS-PST] does not forbid two cells to name one heap item, but no writer that is known does it
+/// (Outlook, this library, the files of the Enron set), and finding out would mean looking through every row before
+/// a place is given up. A subnode, which more than one row may name, is counted instead and goes only with the last
+/// row that names it.</para>
 /// <para>The index of the rows (a BTH, MS-PST 2.3.2) takes a record where the ID of the row belongs. An item
 /// grows where it is while its page has room; one whose page has none moves to a page that has, and gives up
 /// its place. A full item is split in two, which the level above names; at the end of the index, where rows
@@ -458,6 +463,10 @@ internal sealed class TableChange
         byte[] item = _heap.Get(hid);
         if (item.Length == 0 || item.Length % RecordSize != 0)
             throw new PstFormatException("The file is damaged: an item of the index of a table does not hold whole records.");
+        // A heap item holds at most 3580 bytes (MS-PST 2.3.1.1). A larger one, which only a damaged file or another
+        // writer has, would be split in halves still too large for an item; the table is written as a whole instead.
+        if (item.Length > MaxRecords)
+            throw new PstFormatException($"The file is damaged: an item of the index of a table holds {item.Length} bytes, more than a heap item may.");
         return item;
     }
 
@@ -526,7 +535,7 @@ internal sealed class TableChange
         {
             int level = path.Count - 1 - depth;
             var hid = path[depth].Hid;
-            byte[] item = _heap.Get(hid);
+            byte[] item = Item(hid);
             bool last = IsLast(path, depth);
             if (item.Length + RecordSize <= MaxRecords)
             {

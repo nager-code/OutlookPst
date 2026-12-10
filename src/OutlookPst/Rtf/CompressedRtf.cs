@@ -49,7 +49,10 @@ internal static class CompressedRtf
         uint rawSize = BinaryPrimitives.ReadUInt32LittleEndian(data[4..]);
         uint compType = BinaryPrimitives.ReadUInt32LittleEndian(data[8..]);
         uint crc = BinaryPrimitives.ReadUInt32LittleEndian(data[12..]);
-        if (rawSize > maxLength) throw new PstValueTooLargeException(rawSize, maxLength);
+        // No array is longer than Array.MaxLength, whatever limit the caller sets: a RAWSIZE past it is too large
+        // to read, not a size that turns negative as an int.
+        long limit = Math.Min(maxLength, Array.MaxLength);
+        if (rawSize > limit) throw new PstValueTooLargeException(rawSize, limit);
 
         // COMPSIZE counts the content and the 12 header bytes after it. Some writers add bytes after the content;
         // the content does not reach beyond the data, whatever COMPSIZE says.
@@ -67,7 +70,7 @@ internal static class CompressedRtf
             case Compressed:
                 if (verifyChecksum && Crc.Compute(content) != crc)
                     throw new PstFormatException($"The compressed RTF is damaged: its CRC is 0x{crc:X8}, the content gives 0x{Crc.Compute(content):X8}.");
-                return Inflate(content, (int)rawSize, maxLength, verifyChecksum);
+                return Inflate(content, (int)rawSize, limit, verifyChecksum);
             default:
                 throw new PstFormatException($"The compressed RTF has the unknown compression type 0x{compType:X8}.");
         }

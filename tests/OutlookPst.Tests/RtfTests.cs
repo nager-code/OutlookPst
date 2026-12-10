@@ -310,6 +310,19 @@ public sealed class RtfTests
         return data;
     }
 
+    [Theory]
+    [InlineData(0x80000000u)] // past int: the size became negative
+    [InlineData(0xFFFFFFFFu)]
+    [InlineData(0x7FFFFFFFu)] // an int, but past the longest array
+    public void A_header_claiming_more_than_an_array_holds_is_too_large_also_under_a_limit_above_it(uint rawSize)
+    {
+        // With a limit above 2 GiB, a RAWSIZE of 2 GiB or more passed the check and made the size of the first
+        // buffer negative: an OverflowException, which no reader of the file expects.
+        var data = Compressed("ABCDEFGH"u8.ToArray(), rawSize);
+        var ex = Assert.Throws<PstValueTooLargeException>(() => CompressedRtf.Decompress(data, verifyChecksum: false, maxLength: 8L << 30));
+        Assert.Equal(rawSize, ex.Length);
+    }
+
     private static byte[] Compressed(byte[] content, uint rawSize)
     {
         var data = new byte[16 + content.Length];

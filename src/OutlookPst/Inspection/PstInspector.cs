@@ -860,6 +860,8 @@ internal sealed class PstInspector
         public int Unread;
         public bool Read;
         public HashSet<uint> Listed = new HashSet<uint>();
+        // The folders whose node names this one as their parent, in the order of the folders.
+        public readonly List<FolderInfo> Children = new List<FolderInfo>();
         public PstReportFolder? Report;
     }
 
@@ -909,6 +911,10 @@ internal sealed class PstInspector
         {
             Cancel();
             PathOf(folder, folders, 0);
+            // Grouped once, so that each folder's subfolders are compared with what it lists without going through
+            // all folders for each of them.
+            if (folder.Node.ParentNid != folder.Node.Nid && folders.TryGetValue(folder.Node.ParentNid.Value, out var parent))
+                parent.Children.Add(folder);
         }
         foreach (var folder in folders.Values.OrderBy(f => f.Path, StringComparer.Ordinal))
         {
@@ -1126,9 +1132,8 @@ internal sealed class PstInspector
         {
             var listed = new HashSet<uint>();
             foreach (var row in TableContext.Read(_reader.OpenNode(hierarchy)).Rows) listed.Add(row.RowId);
-            foreach (var child in folders.Values)
+            foreach (var child in folder.Children)
             {
-                if (child.Node.ParentNid != nid || child.Node.Nid == nid) continue;
                 if (!listed.Remove(child.Node.Nid.Value))
                     Add("folder-not-listed", PstFindingSeverity.Warning, PstFindingArea.Content,
                         $"The folder '{child.Path}' (0x{child.Node.Nid.Value:X}) is in the file as a folder of {name}, which does not list it.");

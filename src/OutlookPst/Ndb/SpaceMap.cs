@@ -277,9 +277,13 @@ internal sealed class SpaceMap
                 map = new byte[PstConstants.AMapDataBytes];
                 if (first < _initialRegions)
                 {
+                    // What the page says of the other regions it covers is kept; a page that is no FMap says nothing,
+                    // and those regions count as full until a change touches them.
                     var page = new byte[PstConstants.PageSize];
                     _reader.ReadRaw(FMapOffset(first), page);
-                    page.AsSpan(0, map.Length).CopyTo(map);
+                    int type = NdbFormat.PageTrailerOffset;
+                    if (page[type] == (byte)PageType.FMap && page[type + 1] == (byte)PageType.FMap)
+                        page.AsSpan(0, map.Length).CopyTo(map);
                 }
                 pages[first] = map;
             }
@@ -390,7 +394,13 @@ internal sealed class SpaceMap
     private byte[][] MapsOfTrees()
     {
         var maps = new byte[_initialRegions][];
-        for (int r = 0; r < _initialRegions; r++) maps[r] = EmptyMap(r);
+        // The map pages of each region lie at its start; a change writes them anew where they are.
+        var mapUnits = new int[_initialRegions];
+        for (int r = 0; r < _initialRegions; r++)
+        {
+            maps[r] = EmptyMap(r);
+            foreach (var _ in MapPages(r)) mapUnits[r] += PageUnits;
+        }
 
         void Use(long offset, int size, string what)
         {
@@ -401,6 +411,9 @@ internal sealed class SpaceMap
             int units = (size + Unit - 1) / Unit;
             if (bit + units > UnitsPerRegion)
                 throw new PstFormatException($"The file is damaged: {what} at 0x{offset:X} reaches into the next allocation map region.", offset);
+            // A block or page there would be written over by the maps, or given up where they lie.
+            if (bit < mapUnits[region])
+                throw new PstFormatException($"The file is damaged: {what} at 0x{offset:X} lies on the allocation map pages of its region.", offset);
             SetBits(maps[region], bit, units, true);
         }
 
