@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Text;
 
 namespace OutlookPst.Pim;
@@ -102,7 +103,8 @@ internal sealed class ContentLine
             // "item1.EMAIL" is a grouped property; the group name is not part of the property name.
             int dot = name.IndexOf('.');
             if (dot >= 0) name = name.Substring(dot + 1);
-            var parameters = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            // Most lines have no parameters; they share one empty set, which nothing adds to.
+            var parameters = pieces.Length > 1 ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) : NoParameters;
             Dictionary<string, StringBuilder>? repeated = null;
             for (int i = 1; i < pieces.Length; i++)
             {
@@ -120,7 +122,7 @@ internal sealed class ContentLine
                 foreach (var pair in repeated) parameters[pair.Key] = pair.Value.ToString();
 
             Encoding? charset = parameters.TryGetValue("CHARSET", out var charsetName) ? FindEncoding(charsetName) : null;
-            if (bytesAsCharacters && !IsAscii(head))
+            if (bytesAsCharacters && parameters.Count > 0 && !IsAscii(head))
                 foreach (var key in new List<string>(parameters.Keys))
                     parameters[key] = FromBytes(parameters[key], charset);
             if (IsQuotedPrintable(parameters)) value = DecodeQuotedPrintable(value, charset, bytesAsCharacters);
@@ -129,14 +131,19 @@ internal sealed class ContentLine
         }
     }
 
+    private static readonly Dictionary<string, string> NoParameters = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
     // Lines folded per RFC: a CRLF followed by a space or tab continues the previous line. A value in
     // quoted-printable (vCard 2.1, vCalendar 1.0) is continued the way that encoding does it instead:
-    // a line that ends in "=" goes on in the next line, whatever that starts with.
+    // a line that ends in "=" goes on in the next line, whatever that starts with. The lines are read one
+    // after the other (CRLF, CR or LF ends one), not split all at once: a file of millions of short lines
+    // would otherwise be held twice more, and once more as an array of strings.
     private static IEnumerable<string> Unfold(string text)
     {
         var sb = new StringBuilder();
         bool quotedPrintable = false;
-        foreach (var line in text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n'))
+        using var reader = new StringReader(text);
+        while (reader.ReadLine() is { } line)
         {
             if (quotedPrintable && sb.Length > 0 && sb[sb.Length - 1] == '=')
             {
