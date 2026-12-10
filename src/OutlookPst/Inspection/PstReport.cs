@@ -468,11 +468,16 @@ public sealed class PstReport
     }
 
     /// <summary>Writes the report as text, for people.</summary>
+    /// <remarks>
+    /// What the file gives, such as names, paths and message classes, is written with control characters, line breaks
+    /// and the characters that change the direction of text as <c>\uXXXX</c>: a name cannot add a line to the report,
+    /// or make a terminal show something other than what is written.
+    /// </remarks>
     public void WriteTo(TextWriter writer)
     {
         if (writer == null) throw new ArgumentNullException(nameof(writer));
         var inv = CultureInfo.InvariantCulture;
-        void Line(string name, string? value) => writer.WriteLine("  " + (name + ":").PadRight(30) + (value ?? "-"));
+        void Line(string name, string? value) => writer.WriteLine("  " + (name + ":").PadRight(30) + (value == null ? "-" : Printable(value)));
         string N(long value) => value.ToString("N0", inv);
         string Time(DateTime? value) => value is { } t ? t.ToString("yyyy-MM-dd HH:mm:ss 'UTC'", inv) : "-";
         string Bytes(long? value) => value is { } v ? $"{N(v)} bytes" : "not checked";
@@ -555,13 +560,13 @@ public sealed class PstReport
             {
                 writer.WriteLine("  By class:");
                 foreach (var (name, count) in c.MessagesByClass.OrderByDescending(p => p.Value).ThenBy(p => p.Key, StringComparer.Ordinal))
-                    writer.WriteLine($"    {N(count),12}  {name}");
+                    writer.WriteLine($"    {N(count),12}  {Printable(name)}");
             }
             if (c.Folders.Count > 0)
             {
                 writer.WriteLine("  Folders (messages, unread, bytes, path):");
                 foreach (var f in c.Folders)
-                    writer.WriteLine($"    {N(f.MessageCount),10} {N(f.UnreadCount),8} {N(f.MessageBytes),14}  {(f.Path.Length == 0 ? "(root)" : f.Path)}{(f.IsSearchFolder ? " [search]" : "")}");
+                    writer.WriteLine($"    {N(f.MessageCount),10} {N(f.UnreadCount),8} {N(f.MessageBytes),14}  {(f.Path.Length == 0 ? "(root)" : Printable(f.Path))}{(f.IsSearchFolder ? " [search]" : "")}");
             }
             writer.WriteLine();
         }
@@ -571,12 +576,34 @@ public sealed class PstReport
         foreach (var kind in Findings.GroupBy(f => f.Code, StringComparer.Ordinal))
         {
             foreach (var f in kind)
-                writer.WriteLine($"  [{Label(f.Severity)}] {f.Code}: {f.Message}" + (f.Offset is { } at ? $" (at 0x{at:X})" : ""));
+                writer.WriteLine($"  [{Label(f.Severity)}] {f.Code}: {Printable(f.Message)}" + (f.Offset is { } at ? $" (at 0x{at:X})" : ""));
             int more = FindingCounts.GetValueOrDefault(kind.Key) - kind.Count();
             if (more > 0) writer.WriteLine($"      ... and {N(more)} more of this kind");
             writer.WriteLine("      Meaning: " + kind.First().Meaning);
         }
     }
+
+    // Text from the file, with what could change how the report reads on a terminal written as \uXXXX: control
+    // characters (C0, DEL, C1), line and paragraph separators, and the marks, embeddings, overrides and isolates
+    // that change the direction of text.
+    private static string Printable(string text)
+    {
+        int first = 0;
+        while (first < text.Length && !Hidden(text[first])) first++;
+        if (first == text.Length) return text;
+        var result = new StringBuilder(text.Length + 16);
+        result.Append(text, 0, first);
+        for (int i = first; i < text.Length; i++)
+        {
+            char c = text[i];
+            if (Hidden(c)) result.Append("\\u").Append(((int)c).ToString("X4", CultureInfo.InvariantCulture));
+            else result.Append(c);
+        }
+        return result.ToString();
+    }
+
+    private static bool Hidden(char c) =>
+        char.IsControl(c) || c is '\u2028' or '\u2029' or '\u061C' or '\u200E' or '\u200F' or (>= '\u202A' and <= '\u202E') or (>= '\u2066' and <= '\u2069');
 
     /// <summary>The report as JSON, for programs.</summary>
     public string ToJson(bool indented = true)

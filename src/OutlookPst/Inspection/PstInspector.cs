@@ -750,6 +750,12 @@ internal sealed class PstInspector
     // ---------------------------------------------------------------------------------------------------------------
     // Content
 
+    // The longest folder name and path the report gives. A file can give a folder a name of megabytes, many folders
+    // the same name, and chain folders thousands deep: kept whole, the paths would add up to the square of the number
+    // of folders. A longer name is cut, and a longer path starts with "..." at the folder that makes it too long.
+    private const int MaxNameLength = 256;
+    private const int MaxPathLength = 1024;
+
     private sealed class FolderInfo
     {
         public FolderInfo(NodeEntry node) => Node = node;
@@ -793,7 +799,7 @@ internal sealed class PstInspector
             try
             {
                 var pc = PropertyContext.Read(_reader.OpenNode(node));
-                folder.Name = ValueReader.String(Find(pc, PropertyTags.DisplayName), encoding) ?? string.Empty;
+                folder.Name = Shorten(ValueReader.String(Find(pc, PropertyTags.DisplayName), encoding) ?? string.Empty);
                 folder.Count = ValueReader.Int32(Find(pc, PropertyTags.ContentCount)) ?? 0;
                 folder.Unread = ValueReader.Int32(Find(pc, PropertyTags.ContentUnreadCount)) ?? 0;
                 folder.Read = true;
@@ -805,7 +811,11 @@ internal sealed class PstInspector
             }
         }
 
-        foreach (var folder in folders.Values) PathOf(folder, folders, 0);
+        foreach (var folder in folders.Values)
+        {
+            Cancel();
+            PathOf(folder, folders, 0);
+        }
         foreach (var folder in folders.Values.OrderBy(f => f.Path, StringComparer.Ordinal))
         {
             Cancel();
@@ -879,8 +889,11 @@ internal sealed class PstInspector
         if (depth > 256 || !folders.TryGetValue(parent, out var parentFolder)) return folder.Path = "?/" + folder.Name;
         folder.Path = "?"; // seen: a folder that is its own ancestor ends here
         string above = PathOf(parentFolder, folders, depth + 1);
+        if (above.Length + 1 + folder.Name.Length > MaxPathLength) above = "...";
         return folder.Path = above.Length == 0 ? folder.Name : above + "/" + folder.Name;
     }
+
+    private static string Shorten(string text) => text.Length <= MaxNameLength ? text : text.Substring(0, MaxNameLength) + "...";
 
     private void ReadFolder(FolderInfo folder, Dictionary<uint, FolderInfo> folders, Dictionary<uint, NodeEntry> nodes,
         PstReportContent content, System.Text.Encoding encoding)
@@ -904,6 +917,7 @@ internal sealed class PstInspector
                 {
                     uint id = row.RowId;
                     report.MessageCount++;
+                    if ((report.MessageCount & 0xFF) == 0) Cancel();
                     int flags = ValueReader.Int32(Cell(row, PropertyTags.MessageFlags)) ?? PropertyTags.MsgFlagRead;
                     if ((flags & PropertyTags.MsgFlagRead) == 0) report.UnreadCount++;
                     long size = ValueReader.Int64(Cell(row, PropertyTags.MessageSize)) ?? 0;
@@ -932,7 +946,7 @@ internal sealed class PstInspector
                         Add("message-in-other-folder", PstFindingSeverity.Warning, PstFindingArea.Content,
                             $"The folder {name} lists message 0x{id:X}, which belongs to folder 0x{message.ParentNid.Value:X}.");
                     if ((flags & PropertyTags.MsgFlagHasAttach) != 0) content.MessagesWithAttachments++;
-                    string messageClass = ValueReader.String(Cell(row, PropertyTags.MessageClass), encoding) ?? "(none)";
+                    string messageClass = Shorten(ValueReader.String(Cell(row, PropertyTags.MessageClass), encoding) ?? "(none)");
                     var byClass = (Dictionary<string, int>)content.MessagesByClass;
                     byClass[messageClass] = byClass.GetValueOrDefault(messageClass) + 1;
                 }
