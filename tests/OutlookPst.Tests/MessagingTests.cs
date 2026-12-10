@@ -402,6 +402,89 @@ public sealed class MessagingTests : IDisposable
     }
 
     [Fact]
+    public void A_series_with_more_exceptions_or_longer_texts_than_its_blob_counts_stays_within_its_fields()
+    {
+        var start = new DateTime(2024, 1, 1, 9, 0, 0, DateTimeKind.Utc);
+        var many = new Recurrence { Frequency = RecurrenceFrequency.Daily };
+        for (int i = 69_999; i >= 0; i--)
+            many.Exceptions.Add(new RecurrenceException { OriginalStartUtc = start.AddDays(i), StartUtc = start.AddDays(i).AddHours(1), EndUtc = start.AddDays(i).AddHours(2) });
+
+        // The first 65535 by their original start are kept.
+        var kept = ExceptionsOf(RecurrenceBuilder.Build(many, start, start.AddHours(1)));
+        Assert.Equal(ushort.MaxValue, kept.Count);
+        Assert.Equal(Minutes1601(start), kept[0].Original);
+        Assert.Equal(Minutes1601(start.AddDays(ushort.MaxValue - 1)), kept[^1].Original);
+
+        // Texts are cut to what their lengths count, not between the halves of a surrogate pair.
+        var one = new Recurrence { Frequency = RecurrenceFrequency.Daily };
+        one.Exceptions.Add(new RecurrenceException
+        {
+            OriginalStartUtc = start, StartUtc = start, EndUtc = start.AddHours(1),
+            Subject = new string('s', 70_000),
+            Location = new string('l', ushort.MaxValue - 2) + "\U0001F600 and more",
+        });
+        var texts = Assert.Single(ExceptionsOf(RecurrenceBuilder.Build(one, start, start.AddHours(1))));
+        Assert.Equal(new string('s', ushort.MaxValue - 1), texts.Subject);
+        Assert.Equal(new string('l', ushort.MaxValue - 2), texts.Location);
+    }
+
+    private static uint Minutes1601(DateTime utc) => (uint)(utc - new DateTime(1601, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalMinutes;
+
+    // Walks a daily series' PidLidAppointmentRecur blob field by field (MS-OXOCAL 2.2.1.44) and gives the original
+    // start and the Unicode subject and location of each exception; every count has to match what follows it.
+    private static List<(uint Original, string? Subject, string? Location)> ExceptionsOf(byte[] blob)
+    {
+        int at = 0;
+        ushort U16() { ushort v = BinaryPrimitives.ReadUInt16LittleEndian(blob.AsSpan(at)); at += 2; return v; }
+        uint U32() { uint v = BinaryPrimitives.ReadUInt32LittleEndian(blob.AsSpan(at)); at += 4; return v; }
+
+        at += 10 + 12 + 12; // versions, frequency, pattern and calendar type; first time, period, sliding flag; end type, count, first day
+        uint deleted = U32();
+        at += 4 * (int)deleted;
+        uint modified = U32();
+        at += 4 * (int)modified;
+        at += 8 + 16; // start and end date; the second versions and the time offsets
+        int count = U16();
+        Assert.Equal(modified, (uint)count);
+
+        var exceptions = new List<(uint Original, string? Subject, string? Location)>();
+        var flags = new ushort[count];
+        for (int i = 0; i < count; i++)
+        {
+            at += 8;
+            uint original = U32();
+            flags[i] = U16();
+            foreach (ushort flag in new ushort[] { 0x0001, 0x0010 })
+            {
+                if ((flags[i] & flag) == 0) continue;
+                int withZero = U16(), length = U16();
+                Assert.Equal(length + 1, withZero);
+                at += length;
+            }
+            exceptions.Add((original, null, null));
+        }
+        uint reserved = U32();
+        at += (int)reserved; // ReservedBlock1
+        for (int i = 0; i < count; i++)
+        {
+            reserved = U32();
+            at += (int)reserved; // ReservedBlockEE1
+            if (flags[i] == 0) continue;
+            at += 12;
+            string? subject = null, location = null;
+            if ((flags[i] & 0x0001) != 0) { int n = U16(); subject = Encoding.Unicode.GetString(blob, at, n * 2); at += n * 2; }
+            if ((flags[i] & 0x0010) != 0) { int n = U16(); location = Encoding.Unicode.GetString(blob, at, n * 2); at += n * 2; }
+            reserved = U32();
+            at += (int)reserved; // ReservedBlockEE2
+            exceptions[i] = (exceptions[i].Original, subject, location);
+        }
+        reserved = U32();
+        at += (int)reserved; // ReservedBlock2
+        Assert.Equal(blob.Length, at);
+        return exceptions;
+    }
+
+    [Fact]
     public void A_large_store_reads_through_the_API()
     {
         var path = _dir.File("large.pst");
