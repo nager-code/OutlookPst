@@ -207,6 +207,52 @@ public sealed class DamagedFileTests : IDisposable
         Assert.True(allocated < 1 << 20, $"Reading the list took {allocated} bytes.");
     }
 
+    [Fact]
+    public void Data_that_names_a_block_or_a_list_twice_is_not_changed_in_place()
+    {
+        // The file gives a block one reference for each list that names it. Kept in one place and given new content
+        // in the other, the block lost two references and got one: it was given up while the new list named it.
+        Bid blockTwice = default, listTwice = default, blockInTwoLists = default;
+        var path = WriteNodes("named-twice.pst", ndb =>
+        {
+            var a = ndb.AddBlock([1, 2, 3, 4, 5, 6, 7, 8]);
+            var b = ndb.AddBlock([9, 10, 11, 12, 13, 14, 15, 16]);
+            blockTwice = ndb.AddBlock(DataList(level: 1, total: 24, [a, b, a]), isInternal: true);
+            var both = ndb.AddBlock(DataList(level: 1, total: 16, [a, b]), isInternal: true);
+            var onlyA = ndb.AddBlock(DataList(level: 1, total: 8, [a]), isInternal: true);
+            listTwice = ndb.AddBlock(DataList(level: 2, total: 32, [both, both]), isInternal: true);
+            blockInTwoLists = ndb.AddBlock(DataList(level: 2, total: 24, [both, onlyA]), isInternal: true);
+            ndb.AddNode(new Nid(NidType.NormalMessage, 1), blockTwice, new Bid(0), Nid.RootFolder);
+            ndb.AddNode(new Nid(NidType.NormalMessage, 2), listTwice, new Bid(0), Nid.RootFolder);
+            ndb.AddNode(new Nid(NidType.NormalMessage, 3), blockInTwoLists, new Bid(0), Nid.RootFolder);
+        });
+
+        using var pst = PstFile.Open(path);
+        foreach (var (root, what) in new[] { (blockTwice, "names block"), (listTwice, "names list"), (blockInTwoLists, "names block") })
+        {
+            var ex = Assert.Throws<PstFormatException>(() => new DataTreeChange(pst.Nodes, root));
+            Assert.Contains(what, ex.Message);
+            Assert.Contains("more than once", ex.Message);
+        }
+    }
+
+    [Fact]
+    public void A_change_in_place_gives_up_no_space_beyond_the_end_the_file_had()
+    {
+        // Space past the old end is space the change took for what it writes: given up, it would be marked free.
+        var path = WriteNodes("space.pst", ndb =>
+            ndb.AddNode(new Nid(NidType.NormalMessage, 1), ndb.AddBlock([1, 2, 3, 4, 5, 6, 7, 8]), new Bid(0), Nid.RootFolder));
+        using var pst = PstFile.Open(path);
+        var space = new SpaceMap(pst.Nodes);
+        long taken;
+        do taken = space.Allocate(PstConstants.MaxBlockSize, page: false);
+        while (taken < space.InitialFileEnd);
+
+        Assert.Throws<PstFormatException>(() => space.Release(taken, PstConstants.MaxBlockSize));
+        Assert.Throws<PstFormatException>(() => space.Release(space.InitialFileEnd - 64, 128));
+        space.Release(space.InitialFileEnd - 64, 64);
+    }
+
     // An XBLOCK or XXBLOCK (MS-PST 2.2.2.8.3.2) naming the given blocks.
     private static byte[] DataList(int level, uint total, IEnumerable<Bid> ids)
     {

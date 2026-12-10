@@ -33,6 +33,11 @@ internal sealed class DataTreeChange
     private bool _shorter;
 
     /// <summary>Reads the lists of the data that <paramref name="root"/> names; the data blocks are not read.</summary>
+    /// <remarks>
+    /// Data that names a block or a list twice is refused, as reading it is: the file gives such a block one reference
+    /// for each list that names it, so keeping one of its places and giving the other new content would give the block
+    /// up while the new list still names it.
+    /// </remarks>
     public DataTreeChange(NdbReader reader, Bid root)
     {
         _reader = reader ?? throw new ArgumentNullException(nameof(reader));
@@ -47,23 +52,27 @@ internal sealed class DataTreeChange
         }
         else
         {
+            var seen = new HashSet<ulong>();
             var (level, total, ids) = reader.ReadDataList(top);
             if (level == 1)
             {
-                _groups.Add(GroupOf(top.Bid, total, ids));
+                _groups.Add(GroupOf(top.Bid, total, ids, top, seen));
             }
             else
             {
+                var lists = new HashSet<ulong>();
                 long named = 0;
                 foreach (ulong id in ids)
                 {
+                    if (!lists.Add(id & ~Bid.ReservedMask))
+                        throw new PstFormatException($"The file is damaged: the list of lists {top.Bid} names list {new Bid(id)} more than once", top.Offset);
                     var child = reader.FindBlock(new Bid(id));
                     if (!child.Bid.IsInternal)
                         throw new PstFormatException($"The file is damaged: the list of lists {top.Bid} names a data block", top.Offset);
                     var (childLevel, childTotal, childIds) = reader.ReadDataList(child);
                     if (childLevel != 1)
                         throw new PstFormatException($"The file is damaged: the list of lists {top.Bid} names a list of lists", top.Offset);
-                    _groups.Add(GroupOf(child.Bid, childTotal, childIds));
+                    _groups.Add(GroupOf(child.Bid, childTotal, childIds, top, seen));
                     named += childTotal;
                 }
                 if (named != total)
@@ -73,9 +82,12 @@ internal sealed class DataTreeChange
         foreach (var group in _groups) _count += group.Blocks.Count;
     }
 
-    private static Group GroupOf(Bid list, long total, ulong[] ids)
+    private static Group GroupOf(Bid list, long total, ulong[] ids, BlockEntry top, HashSet<ulong> seen)
     {
         var group = new Group { List = list, Total = total };
+        foreach (ulong id in ids)
+            if (!seen.Add(id & ~Bid.ReservedMask))
+                throw new PstFormatException($"The file is damaged: the data under {top.Bid} names block {new Bid(id)} more than once", top.Offset);
         group.Blocks.AddRange(ids);
         return group;
     }
