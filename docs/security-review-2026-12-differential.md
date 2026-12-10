@@ -11,7 +11,7 @@ Sie liegen nur lokal (Scratchpad), nicht im Repo.
 
 | Leser | Sprache | Herkunft |
 |---|---|---|
-| **OutlookPst** | C# | dieses Projekt (Commit `6165a14`, nach S1) |
+| **OutlookPst** | C# | dieses Projekt (Läufe auf `6165a14` vor und `95725f9` nach den Fixes) |
 | **XstReader** 1.0.6 | C# | unabhängig, teilt keinen Code (ohnehin schon Test-Orakel) |
 | **libpst** 0.6.76 (`readpst`) | C | seit Jahren verbreitet, deskriptorbasiert |
 
@@ -37,7 +37,7 @@ OutlookPst und XstReader über dieselbe Schleife auf (`harness/Program.cs`), `re
 bricht bei Tiefe 10.000 selbst ab, damit der Testprozess überlebt — der Abbruch zeigt also, dass der Leser dem
 Zyklus folgt.
 
-## Ergebnis
+## Ergebnis vor den Fixes (6165a14)
 
 | Datei | OutlookPst (6165a14) | XstReader 1.0.6 | libpst 0.6.76 |
 |---|---|---|---|
@@ -62,13 +62,59 @@ Zyklus folgt.
   sich auf den Aufrufer zu verlassen.
 * **Die Grundlinie stimmt.** Alle drei lehnen die abgeschnittene Datei sauber ab.
 
-## Nach den Fixes
+## Ergebnis nach den Fixes (95725f9)
 
-Nach S2, S3 und S11 sollte OutlookPst bei 01–04 in dieselbe Spalte wie libpst rücken: beschränkter Speicher, eine
-dokumentierte `PstFormatException` statt OOM, und ein Ordner-Zyklus, den die Bibliothek selbst beendet. Dieser Test
-wird dann wiederholt und die Tabelle ersetzt.
+Derselbe Rahmen, dieselben fünf Dateien, nach S2, S3 und S11 (Commit `95725f9`). Nur die OutlookPst-Spalte wird neu
+gemessen; XstReader 1.0.6 und libpst 0.6.76 sind unveränderte Fremdstände und werden übernommen.
 
-## Nachstellen
+| Datei | OutlookPst (95725f9) | XstReader 1.0.6 | libpst 0.6.76 |
+|---|---|---|---|
+| 01 named-property-bomb | ✅ **33 MiB** (vorher 266 MiB), ok (8 Einträge) | 41 MiB, ok | 2 MiB, ok (11,5 s) |
+| 02 phantom-rows (Unicode) | ✅ **40 MiB**, dokumentierte `PstFormatException` (vorher ~0,8 GB angefordert) | 7 MiB, leer | 2 MiB, ok |
+| 03 phantom-rows (4K) | ✅ **44 MiB**, dokumentierte `PstFormatException` (vorher OutOfMemory, Prozess tot) | 9 MiB, leer | 2 MiB, ok |
+| 04 folder-self-cycle | ✅ **27 MiB**, `PstFormatException` ab Tiefe 256 (vorher dem Zyklus bis Tiefe 10.000 gefolgt) | ❌ folgt dem Zyklus | ✅ ok |
+| 05 truncated | ✅ `PstFormatException` (9 MiB) | ✅ `XstException` | ✅ „Could not get root record“ |
+
+Die genauen Meldungen nach den Fixes:
+
+* 01: kein Wurf, 8 Named-Property-Einträge gelesen, Spitze 33 MiB.
+* 02: `The file is damaged: block BID(0x…100000, data, idx=262144) holds 2199 bytes, its entry says 8176`.
+* 03: `The file is damaged: block BID(0x…100000, data, idx=262144) holds 19696 bytes, its entry says 65512`.
+* 04: `The file is damaged: folders are nested more than 256 deep, so a folder lists itself or one above it as a subfolder.`
+* 05: `The file is damaged: it refers to 512 bytes beyond its end`.
+
+## Was die Fixes ändern
+
+* **S2 (01) ist behoben.** OutlookPst hält jetzt 33 MiB statt 266 MiB — unter XstReader (41 MiB) und in derselben
+  Größenordnung wie die anderen; die 870-fache Verstärkung ist weg, weil die Named-Property-Map jeden Namen je
+  Offset nur einmal dekodiert und teilt.
+* **S3 (02, 03) ist behoben.** Keine Vorab-Reservierung mehr aus der behaupteten Zeilenzahl: Der Lauf wächst die
+  Liste zeilenweise, trifft den fehlenden/zu kurzen Block, den die Tabelle nennt, und wirft die dokumentierte
+  `PstFormatException` bei 40 bzw. 44 MiB. Vor allem bei 03 ist das der Sprung von einem toten Prozess (OOM) zu
+  einem sauberen Fehler mit beschränktem Speicher. OutlookPst steht damit bei 01–03 in derselben Spalte wie libpst.
+* **S11 (04) ist behoben.** `PstFolder` begrenzt die Tiefe selbst und wirft ab 256 `PstFormatException`, statt dem
+  Zyklus zu folgen, bis der Harness bei Tiefe 10.000 abbricht. OutlookPst beendet den Zyklus jetzt aus eigener Kraft
+  — anders als XstReader, das ihm weiter folgt — und verlangt dem Aufrufer keine eigene Tiefengrenze mehr ab.
+* **Die Grundlinie (05) bleibt.** Die abgeschnittene Datei wird weiter sauber mit `PstFormatException` abgelehnt.
+
+## Nachstellen nach den Fixes
+
+Wie oben, aber mit einem auf OutlookPst beschränkten Harness (die XstReader- und libpst-Spalten ändern sich nicht
+und werden übernommen):
+
+```bash
+# 1. Dateien erzeugen:
+cp docs/security-review-2026-12-repro/SecProbeReader.cs.txt tests/OutlookPst.Tests/SecProbeReader.cs
+CORRUPT_OUT=<dir> dotnet run --project tests/OutlookPst.Tests -c Release -- -method "*GenerateCorruptFiles*" -showliveoutput
+rm tests/OutlookPst.Tests/SecProbeReader.cs   # Probe bleibt .cs.txt, nicht im Build
+```
+
+```bash
+# 2. OutlookPst-Harness bauen (ProjectReference auf src/OutlookPst) und je Datei gedeckelt laufen lassen:
+for f in <dir>/0*.pst <dir>/0*.ost; do bash docs/security-review-2026-12-repro/diff-run.sh outlookpst "$f"; done
+```
+
+## Nachstellen (voller Differential-Test, alle drei Leser)
 
 ```bash
 # 1. Dateien erzeugen (Generator liegt im Repro-Ordner als .cs.txt):
