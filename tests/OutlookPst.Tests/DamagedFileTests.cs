@@ -402,6 +402,73 @@ public sealed class DamagedFileTests : IDisposable
     }
 
     [Fact]
+    public void A_name_to_ID_map_whose_entries_all_name_one_long_name_keeps_it_once()
+    {
+        // 32768 entries name one name of 16 KB. Read for each entry, that was 512 MB of strings from a map of 280 KB.
+        var strings = NameStream(16 * 1024);
+        var path = WriteNameToIdMap("one-name.pst", Enumerable.Range(0, 0x8000).Select(i => (0u, (ushort)i)), strings);
+
+        using var pst = PstFile.Open(path);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var map = pst.NamedProperties;
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Equal(0x8000, map.Count);
+        Assert.Single(map.Entries.Select(e => e.Value).Distinct());
+        Assert.True(map.TryGetName(0xFFFF, out var last) && last.Name!.Length == 8 * 1024 - 2);
+        Assert.True(allocated < 32 << 20, $"Reading the map took {allocated} bytes.");
+    }
+
+    [Fact]
+    public void A_name_to_ID_map_whose_names_overlap_is_reported_once()
+    {
+        // Every fourth byte of the string stream starts a name of 32 KB, so 8000 entries could name 8000 names of
+        // 32 KB in a stream of 64 KB. Names have places of their own; these overlap.
+        var strings = new byte[64 * 1024];
+        for (int i = 0; i < strings.Length; i += 4) BinaryPrimitives.WriteUInt32LittleEndian(strings.AsSpan(i), 0x8000);
+        var path = WriteNameToIdMap("overlapping-names.pst", Enumerable.Range(0, 8000).Select(i => ((uint)i * 4, (ushort)i)), strings);
+
+        using var pst = PstFile.Open(path);
+        var ex = Assert.Throws<PstFormatException>(() => pst.NamedProperties);
+        Assert.Contains("overlap", ex.Message);
+        // The map is not read again each time it is asked for.
+        Assert.Same(ex, Assert.Throws<PstFormatException>(() => pst.NamedProperties));
+    }
+
+    // A string stream of the name-to-ID map holding one name of the given length in bytes.
+    private static byte[] NameStream(int length)
+    {
+        var bytes = new byte[4 + length];
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes, (uint)length - 4);
+        bytes.AsSpan(4, length - 4).Fill((byte)'A');
+        return bytes;
+    }
+
+    // A file with nothing but a name-to-ID map, whose entries give string names at the offsets given, under PS_MAPI.
+    private string WriteNameToIdMap(string name, IEnumerable<(uint Offset, ushort Index)> names, byte[] strings)
+    {
+        var entries = new List<byte>();
+        foreach (var (offset, index) in names)
+        {
+            var entry = new byte[8];
+            BinaryPrimitives.WriteUInt32LittleEndian(entry, offset);
+            BinaryPrimitives.WriteUInt16LittleEndian(entry.AsSpan(4), (1 << 1) | 1);
+            BinaryPrimitives.WriteUInt16LittleEndian(entry.AsSpan(6), index);
+            entries.AddRange(entry);
+        }
+        var content = new PropertyContextBuilder()
+            .Add(Property.Binary(PropertyTags.NameidStreamGuid, []))
+            .Add(Property.Binary(PropertyTags.NameidStreamEntry, entries.ToArray()))
+            .Add(Property.Binary(PropertyTags.NameidStreamString, strings))
+            .Build();
+        return WriteNodes(name, ndb =>
+        {
+            var data = DataTreeBuilder.BuildFromBlocks(ndb, content.MainBlocks);
+            var subnodes = content.Subnodes.Select(sn => new SlEntry(sn.Nid, DataTreeBuilder.Build(ndb, sn.Data!), new Bid(0))).ToList();
+            ndb.AddNode(Nid.NameToIdMap, data, subnodes.Count > 0 ? SubnodeBlockBuilder.Build(ndb, subnodes) : new Bid(0), new Nid(0));
+        });
+    }
+
+    [Fact]
     public void A_table_whose_rows_are_too_short_for_their_ID_is_reported()
     {
         var path = _dir.File("mixed.pst");
