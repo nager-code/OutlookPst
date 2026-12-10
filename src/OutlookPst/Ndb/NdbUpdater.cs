@@ -21,7 +21,10 @@ namespace OutlookPst.Ndb;
 /// (<see cref="SpaceMap"/>): space a wrong map calls free is not taken, and the header is left saying the maps are not
 /// valid, so that they are made anew.</para>
 /// <para>Reference counts follow MS-PST 2.6.1.1.7: a block referred to once counts 2, and is given up when its count
-/// drops below 2; the blocks it lists lose a reference then.</para>
+/// drops below 2; the blocks it lists lose a reference then. The counts are taken from the file, which a damaged file
+/// keeps too low: a block that loses a reference would be given up while another node still names it. With
+/// <c>verifyReferenceCounts</c>, the references to every block are counted before anything is written, and a block the
+/// file counts too few for is taken, and written, with the count it should have.</para>
 /// </remarks>
 internal sealed class NdbUpdater : NdbOutput
 {
@@ -83,6 +86,8 @@ internal sealed class NdbUpdater : NdbOutput
     private readonly byte[] _headerImage;
     private readonly long _initialLength;
     private readonly SpaceMap _space;
+    // The blocks the file counts too few references for, with the counts they should have; null when not counted.
+    private readonly Dictionary<ulong, (BlockEntry Entry, int Count)>? _tooLow;
     private readonly Dictionary<ulong, NewBlock> _newBlocks = new Dictionary<ulong, NewBlock>();
     private readonly Dictionary<ulong, int> _references = new Dictionary<ulong, int>();
     // The nodes this change writes, deletes or gives another parent. A node that stays as it is, which in a large
@@ -101,7 +106,7 @@ internal sealed class NdbUpdater : NdbOutput
     // begun, the new header on the disk. The first three are set before their step begins.
     private bool _marked, _taken, _switching, _switched;
 
-    internal NdbUpdater(NdbReader reader, UpdateTarget target)
+    internal NdbUpdater(NdbReader reader, UpdateTarget target, bool verifyReferenceCounts = false)
     {
         _reader = reader ?? throw new ArgumentNullException(nameof(reader));
         _target = target ?? throw new ArgumentNullException(nameof(target));
@@ -124,7 +129,59 @@ internal sealed class NdbUpdater : NdbOutput
         if (_initialLength < (long)_header.IbFileEof)
             throw new PstFormatException($"The file is damaged: it is {_initialLength:N0} bytes long, its header says {_header.IbFileEof:N0}.");
         _space = new SpaceMap(reader);
+        if (verifyReferenceCounts) _tooLow = CountReferences(reader);
     }
+
+    /// <summary>The blocks the file counts fewer references for than refer to them; empty unless they were counted.</summary>
+    internal int BlocksCountedTooLow => _tooLow?.Count ?? 0;
+
+    // Counts the references to every block, from the nodes and from the blocks that list blocks, and notes each
+    // block the file counts fewer for, with the count it should have. A list that cannot be read counts nothing, so
+    // the count of a block is only ever raised: a count too high keeps a block that nothing uses, which wastes space;
+    // one too low gives up a block that is in use, which loses data.
+    private static Dictionary<ulong, (BlockEntry Entry, int Count)> CountReferences(NdbReader reader)
+    {
+        var references = new Dictionary<ulong, int>();
+        void Refer(ulong bid)
+        {
+            if (bid == 0) return;
+            ulong key = bid & ~Bid.ReservedMask;
+            references[key] = references.TryGetValue(key, out int n) ? n + 1 : 1;
+        }
+
+        foreach (var node in reader.EnumerateNodes())
+        {
+            Refer(node.DataBid.Value);
+            Refer(node.SubnodeBid.Value);
+        }
+        foreach (var block in reader.EnumerateBlocks())
+        {
+            if (!block.Bid.IsInternal) continue;
+            byte[] data;
+            try
+            {
+                data = reader.ReadBlock(block);
+            }
+            catch (PstFormatException)
+            {
+                continue;
+            }
+            foreach (ulong child in ListedIn(data)) Refer(child);
+        }
+
+        var tooLow = new Dictionary<ulong, (BlockEntry, int)>();
+        foreach (var block in reader.EnumerateBlocks())
+        {
+            if (!references.TryGetValue(Key(block.Bid), out int n)) continue;
+            int count = Math.Min(n + 1, ushort.MaxValue); // a block referred to n times counts n + 1
+            if (block.RefCount < count) tooLow[Key(block.Bid)] = (block, count);
+        }
+        return tooLow;
+    }
+
+    // The count of a block of the file to start from: the file's, or the one counted when it is higher.
+    private int CountOf(BlockEntry entry) =>
+        _tooLow != null && _tooLow.TryGetValue(Key(entry.Bid), out var counted) ? counted.Count : entry.RefCount;
 
     // The header counts the block IDs given out (bidNextB), but a counter that lags behind the blocks of the file,
     // in a file that is damaged or was written by a program that does not keep it, would give a new block the ID of
@@ -569,7 +626,7 @@ internal sealed class NdbUpdater : NdbOutput
                     if (!_reader.TryFindBlock(new Bid(key), out entry)) continue; // not in the file: nothing to count
                     known[key] = entry;
                 }
-                count = entry.RefCount + counts[key];
+                count = CountOf(entry) + counts[key];
             }
             if (count >= OneReference) continue;
             given.Add(key);
@@ -598,10 +655,17 @@ internal sealed class NdbUpdater : NdbOutput
                 _space.Release(entry.Offset, NdbFormat.TotalBlockSize(entry.StoredSize));
                 continue;
             }
-            int count = entry.RefCount + counts[key];
+            int count = CountOf(entry) + counts[key];
             if (count != entry.RefCount)
                 changes[key] = BTreeUpdater.BlockEntry(entry.Bid, entry.Offset, entry.StoredSize, Math.Min(count, ushort.MaxValue));
         }
+
+        // The counts that were too low are put right also where this change does not touch the block, so that a
+        // later change, or Outlook, does not give it up while it is in use.
+        if (_tooLow != null)
+            foreach (var (key, (entry, count)) in _tooLow)
+                if (!known.ContainsKey(key))
+                    changes[key] = BTreeUpdater.BlockEntry(entry.Bid, entry.Offset, entry.StoredSize, count);
     }
 
     // The blocks an internal block lists: data blocks under an XBLOCK or XXBLOCK, the data and subnodes of an SLBLOCK,
@@ -618,6 +682,12 @@ internal sealed class NdbUpdater : NdbOutput
         {
             return Array.Empty<ulong>();
         }
+        return ListedIn(data);
+    }
+
+    // The block IDs a list of blocks names, without their reserved bits.
+    private static List<ulong> ListedIn(byte[] data)
+    {
         var listed = new List<ulong>();
         if (data.Length < 8) return listed;
         int count = BinaryPrimitives.ReadUInt16LittleEndian(data.AsSpan(2));

@@ -308,6 +308,52 @@ public sealed class DamagedFileTests : IDisposable
     }
 
     [Fact]
+    public void A_block_the_file_counts_too_few_references_for_is_kept_when_they_are_counted()
+    {
+        // Two nodes share each of the first two blocks, which the file counts as referred to once, as a damaged file
+        // or another program can have them; the third counts more references than it has. The first node goes.
+        Bid shared = default, untouched = default, tooHigh = default;
+        string Write(string name) => WriteNodes(name, ndb =>
+        {
+            shared = ndb.AddBlock([1, 2, 3, 4, 5, 6, 7, 8]);
+            untouched = ndb.AddBlock([9, 10, 11, 12]);
+            tooHigh = ndb.AddBlock([13, 14], isInternal: false, refCount: 9);
+            ndb.AddNode(new Nid(NidType.NormalMessage, 1), shared, new Bid(0), Nid.RootFolder);
+            ndb.AddNode(new Nid(NidType.NormalMessage, 2), shared, new Bid(0), Nid.RootFolder);
+            ndb.AddNode(new Nid(NidType.NormalMessage, 3), untouched, new Bid(0), Nid.RootFolder);
+            ndb.AddNode(new Nid(NidType.NormalMessage, 4), untouched, new Bid(0), Nid.RootFolder);
+            ndb.AddNode(new Nid(NidType.NormalMessage, 5), tooHigh, new Bid(0), Nid.RootFolder);
+        });
+        void DeleteFirst(string path, bool verify, int tooLow)
+        {
+            using var file = PstExportSession.InPlaceFile.Open(path, handle => new UpdateTarget(handle, ownsHandle: false), verify);
+            Assert.Equal(tooLow, file.Updater.BlocksCountedTooLow);
+            file.Updater.DeleteNode(new Nid(NidType.NormalMessage, 1));
+            file.Updater.Commit();
+        }
+
+        // Taken at its word, the count lets the shared block go while the second node still names it.
+        var trusted = Write("trusted.pst");
+        DeleteFirst(trusted, verify: false, tooLow: 0);
+        using (var pst = PstFile.Open(trusted))
+            Assert.False(pst.Nodes.TryFindBlock(shared, out _));
+
+        // Counted, it stays, and both counts that were too low are put right; the one too high stays.
+        var counted = Write("counted.pst");
+        DeleteFirst(counted, verify: true, tooLow: 2);
+        using (var pst = PstFile.Open(counted))
+        {
+            Assert.Equal(new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 }, pst.Nodes.ReadData(shared).ToArray());
+            Assert.True(pst.Nodes.TryFindBlock(shared, out var a));
+            Assert.Equal(2, a.RefCount);
+            Assert.True(pst.Nodes.TryFindBlock(untouched, out var b));
+            Assert.Equal(3, b.RefCount);
+            Assert.True(pst.Nodes.TryFindBlock(tooHigh, out var c));
+            Assert.Equal(9, c.RefCount);
+        }
+    }
+
+    [Fact]
     public void A_change_in_place_gives_up_no_space_beyond_the_end_the_file_had()
     {
         // Space past the old end is space the change took for what it writes: given up, it would be marked free.
