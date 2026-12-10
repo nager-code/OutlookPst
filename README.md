@@ -180,7 +180,9 @@ session.Complete();                    // the change goes into the file here
 Nothing the file uses is written over: what changes goes to space that is free, and `Complete` switches the file
 over to it by writing its header last, waiting for the disk after each step. If the process or the machine stops
 before that, the file is what it was; a session disposed without `Complete` leaves it so as well. The allocation maps
-that Outlook leaves marked as not valid are rebuilt. The file is open for writing for the whole session, so Outlook
+that Outlook leaves marked as not valid are rebuilt. Maps marked as valid are checked against the B-trees first:
+space a wrong map calls free is not taken, and the file is left with its maps marked as not valid, for Outlook or
+the next change to make anew. The file is open for writing for the whole session, so Outlook
 must not have it open; other readers can read it, and see it as it was until they open it again. On Windows a second
 session that wants to change the file is refused while the first has it open. On Linux and macOS nothing refuses it:
 make sure there that only one process changes a file at a time.

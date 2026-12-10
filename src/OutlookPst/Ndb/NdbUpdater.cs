@@ -17,6 +17,9 @@ namespace OutlookPst.Ndb;
 /// used; the header with the new B-trees; the maps with the space given up marked as free; the header with the maps
 /// marked valid again. A crash at any point leaves the old or the new file, at most with space marked as used that
 /// nothing uses, which the next change takes back when it rebuilds the maps.</para>
+/// <para>Maps the header calls valid are held against what the B-trees use before anything is written
+/// (<see cref="SpaceMap"/>): space a wrong map calls free is not taken, and the header is left saying the maps are not
+/// valid, so that they are made anew.</para>
 /// <para>Reference counts follow MS-PST 2.6.1.1.7: a block referred to once counts 2, and is given up when its count
 /// drops below 2; the blocks it lists lose a reference then.</para>
 /// </remarks>
@@ -507,10 +510,11 @@ internal sealed class NdbUpdater : NdbOutput
         WriteHeader(nbt, bbt, valid: false, old: false);
         _target.Flush();
         _switched = true;
-        // 4. The space the file no longer uses is marked free, and the maps are valid again.
+        // 4. The space the file no longer uses is marked free, and the maps are valid again; unless some of them called
+        // space free that the file uses, when those this change did not touch may be as wrong and are made anew.
         _space.WriteReleased(_target);
         _target.Flush();
-        var header = WriteHeader(nbt, bbt, valid: true, old: false);
+        var header = WriteHeader(nbt, bbt, valid: !_space.FoundWrongMaps, old: false);
         _target.Flush();
         return header;
     }

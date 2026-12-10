@@ -1407,6 +1407,57 @@ public sealed class UpdateTests : IDisposable
         Assert.Equal(bytes, File.ReadAllBytes(work));
     }
 
+    [Fact]
+    public void Allocation_maps_that_call_used_space_free_do_not_make_a_change_write_over_the_file()
+    {
+        // A map the header calls valid is checked by its CRC only, and a program that writes wrong maps gives them the
+        // right one. This one calls everything but its own pages free: a change that took it at its word would write
+        // its new blocks over the blocks the file has.
+        var path = Mixed();
+        var work = _dir.File("wrong-maps.pst");
+        var bytes = File.ReadAllBytes(path);
+        const int amap = (int)PstConstants.FirstAMapOffset;
+        Assert.Equal(0x02, bytes[248]);
+        Assert.Equal((byte)PageType.AMap, bytes[amap + 496]);
+        bytes.AsSpan(amap + 2, 494).Clear(); // the first 16 units are the AMap and the PMap page
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(amap + 500), Crc.Compute(bytes.AsSpan(amap, 496)));
+        File.WriteAllBytes(work, bytes);
+
+        using (var session = PstExportSession.Update(work))
+        {
+            for (int i = 0; i < 30; i++)
+            {
+                var mail = StoreWriterTests.Mail($"Added past the wrong map {i:D2}", read: false);
+                mail.Body = new string((char)('a' + i % 26), 3000);
+                session.AddMessage("Inbox", mail);
+            }
+            session.Complete();
+        }
+
+        using var original = PstFile.Open(path);
+        using (var updated = PstFile.Open(work))
+        {
+            // Every message the file had reads as before. The maps of the regions the change did not touch may be as
+            // wrong as the one it found, so the header leaves them to be made anew.
+            Assert.Empty(NodeComparison.Differences(original, updated, nid => nid.Type != NidType.NormalMessage || !original.Nodes.TryFindNode(nid, out _)));
+            Assert.Empty(StoreConsistency.Problems(updated));
+            Assert.Equal(30, updated.Store.IpmSubtree!.GetFolders().Single(f => f.Name == "Inbox").EnumerateMessages().Count(m => m.Subject!.StartsWith("Added past the wrong map", StringComparison.Ordinal)));
+            Assert.Equal(0, updated.Header.AMapValid);
+        }
+
+        // The next change makes the maps anew from the B-trees, and they are right again.
+        using (var session = PstExportSession.Update(work))
+        {
+            session.AddMessage("Inbox", StoreWriterTests.Mail("After the maps were made anew", read: true));
+            session.Complete();
+        }
+        using (var updated = PstFile.Open(work))
+        {
+            Assert.Empty(NewProblems(original, updated));
+            Assert.Empty(StoreConsistency.Problems(updated));
+        }
+    }
+
     private static void FixHeaderChecksums(byte[] file)
     {
         System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(file.AsSpan(4), Crc.Compute(file.AsSpan(8, 471)));

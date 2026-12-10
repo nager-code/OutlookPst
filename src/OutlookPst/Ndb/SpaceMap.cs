@@ -13,9 +13,13 @@ namespace OutlookPst.Ndb;
 /// marked free only after that (<see cref="WriteReleased"/>).
 /// </summary>
 /// <remarks>
-/// The maps are read when a region is first needed. When the header says they are not valid (<c>fAMapValid</c> 0,
-/// as after a crash, or as the Enron files have it), they are rebuilt from the node and block B-trees first, as
-/// MS-PST 2.6.1.3.7 describes.
+/// <para>The maps are read when a region is first needed. When the header says they are not valid (<c>fAMapValid</c>
+/// 0, as after a crash, or as the Enron files have it), they are rebuilt from the node and block B-trees first, as
+/// MS-PST 2.6.1.3.7 describes.</para>
+/// <para>A map the header calls valid is checked only by its CRC, which a program that writes wrong maps gives them
+/// all the same. Space such a map calls free may hold a block the file uses, and a change would write over it. So the
+/// maps are held against what the B-trees use, and that counts as used whatever a map says
+/// (<see cref="FoundWrongMaps"/>).</para>
 /// </remarks>
 internal sealed class SpaceMap
 {
@@ -44,7 +48,9 @@ internal sealed class SpaceMap
     private readonly Dictionary<int, Region> _regions = new Dictionary<int, Region>();
     private readonly int _initialRegions;
     private int _regionCount;
-    private readonly long _initialFree;
+    private long _initialFree;
+    // What the B-trees use, region by region, when the file's own maps are read: they are checked against it.
+    private readonly byte[][]? _usedByTrees;
     private readonly int[] _blockCursor = new int[MaxBlockUnits + 1];
     private int _pageCursor;
     private readonly List<(long Offset, int Size)> _released = new List<(long, int)>();
@@ -71,11 +77,21 @@ internal sealed class SpaceMap
         else
         {
             _initialFree = (long)Math.Min(header.CbAMapFree, long.MaxValue);
+            // Made now, before anything is written: a file whose B-trees cannot be walked is refused here, as it is
+            // when its maps are rebuilt.
+            _usedByTrees = MapsOfTrees();
         }
     }
 
     /// <summary>True when the maps were not valid and were made anew from the B-trees.</summary>
     public bool Rebuilt { get; }
+
+    /// <summary>
+    /// True when a map of the file called space free that the B-trees use. That space was taken as used, and the maps
+    /// written for this change are right; the maps of the regions it did not touch may be as wrong, so the change
+    /// leaves the header saying the maps are not valid, and Outlook or the next change makes them anew.
+    /// </summary>
+    public bool FoundWrongMaps { get; private set; }
 
     /// <summary>The end of the file: the end of the last region.</summary>
     public long FileEnd => RegionStart(_regionCount);
@@ -319,13 +335,39 @@ internal sealed class SpaceMap
         int pages = 0;
         foreach (var _ in MapPages(index)) pages++;
         SetBits(map, 0, pages * PageUnits, true);
-        region = new Region(map, isNew: false);
+        // So is what the B-trees use. A map corrected here is written with the space this change takes.
+        bool wrong = false;
+        if (_usedByTrees != null)
+        {
+            int freeInFile = FreeUnits(map);
+            var used = _usedByTrees[index];
+            for (int i = 0; i < map.Length; i++)
+            {
+                if ((used[i] & ~map[i]) == 0) continue;
+                map[i] |= used[i];
+                wrong = true;
+            }
+            if (wrong)
+            {
+                FoundWrongMaps = true;
+                _initialFree -= (long)(freeInFile - FreeUnits(map)) * Unit;
+            }
+        }
+        region = new Region(map, isNew: false) { Changed = wrong };
         _regions[index] = region;
         return region;
     }
 
-    // Makes every map anew from what the B-trees use: their pages, the blocks of the block B-tree, and the map pages.
+    // Makes every map anew from what the B-trees use.
     private void Rebuild()
+    {
+        var maps = MapsOfTrees();
+        for (int r = 0; r < _initialRegions; r++)
+            _regions[r] = new Region(maps[r], isNew: false) { Changed = true };
+    }
+
+    // The maps as the B-trees have them: their pages, the blocks of the block B-tree, and the map pages.
+    private byte[][] MapsOfTrees()
     {
         var maps = new byte[_initialRegions][];
         for (int r = 0; r < _initialRegions; r++) maps[r] = EmptyMap(r);
@@ -346,9 +388,7 @@ internal sealed class SpaceMap
         foreach (var page in _reader.EnumeratePages(header.BrefNbt, PageType.Nbt)) Use((long)page.Ib, PstConstants.PageSize, "a page");
         foreach (var page in _reader.EnumeratePages(header.BrefBbt, PageType.Bbt)) Use((long)page.Ib, PstConstants.PageSize, "a page");
         foreach (var block in _reader.EnumerateBlocks()) Use(block.Offset, NdbFormat.TotalBlockSize(block.StoredSize), "a block");
-
-        for (int r = 0; r < _initialRegions; r++)
-            _regions[r] = new Region(maps[r], isNew: false) { Changed = true };
+        return maps;
     }
 
     // ---------------------------------------------------------------------------------------------------------------
