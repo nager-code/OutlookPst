@@ -119,11 +119,18 @@ public sealed class PstOutputStream : IDisposable
     }
 
     /// <inheritdoc/>
+    /// <remarks>A stream that cannot be flushed, as on a full disk, is closed all the same.</remarks>
     public void Dispose()
     {
         if (_disposed) return;
         _disposed = true;
-        _stream.Flush();
-        if (!_leaveOpen) _stream.Dispose();
+        try
+        {
+            _stream.Flush();
+        }
+        finally
+        {
+            if (!_leaveOpen) _stream.Dispose();
+        }
     }
 }
