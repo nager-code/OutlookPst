@@ -569,6 +569,31 @@ public sealed class DamagedFileTests : IDisposable
         return heap[start..end];
     }
 
+    [Theory]
+    [InlineData(0x41469240FFFFFFFFUL)] // 2958465.9999999995 days: rounds to the end of the year 9999
+    [InlineData(0x4146924100000000UL)] // 2958466 days: after the year 9999
+    [InlineData(0x7FF8000000000000UL)] // not a number
+    public void An_application_time_past_the_year_9999_is_reported(ulong bits)
+    {
+        var bytes = BitConverter.GetBytes(bits);
+        var path = _dir.File("apptime.pst");
+        Pst.Write(path, top =>
+        {
+            var message = new MessageItem { Subject = "When" };
+            message.Properties.Add(new Property(0x6700, PropertyType.AppTime, bytes));
+            message.Properties.Add(new Property(0x6701, PropertyType.MultipleAppTime, [.. BitConverter.GetBytes(45000.5), .. bytes]));
+            top.AddFolder("Times").AddMessage(message);
+        });
+
+        using var pst = PstFile.Open(path);
+        var properties = pst.Store.IpmSubtree!.GetFolders().Single(f => f.Name == "Times").EnumerateMessages().Single().Open().Properties;
+        Assert.True(properties.TryGetValue(0x6700, out var single));
+        Assert.True(properties.TryGetValue(0x6701, out var multiple));
+        Assert.Throws<PstFormatException>(() => single.GetDateTime());
+        Assert.Throws<PstFormatException>(() => multiple.GetDateTimeArray());
+        Assert.Throws<PstFormatException>(() => single.ToObject());
+    }
+
     [Fact]
     public async Task A_compressed_block_zlib_cannot_read_is_reported()
     {
