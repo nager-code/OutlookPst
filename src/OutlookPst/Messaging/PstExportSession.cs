@@ -253,14 +253,20 @@ public sealed class PstExportSession : IDisposable
     /// </summary>
     /// <remarks>
     /// The copy is made here, before this returns; it reads every block of the source once. The source is only
-    /// read, and must stay open until <see cref="Complete"/> returns. <paramref name="path"/> must be another file.
+    /// read, and must stay open until <see cref="Complete"/> returns. <paramref name="path"/> must be another file;
+    /// it is opened for this session alone, and an existing file there is replaced only once it is.
     /// When the items added make the file grow past the size at which an export rolls into a new part, that part
     /// is a new store, as with <see cref="Create(string,string,int,IProgress{ExportProgress},int,bool)"/>; the
     /// roles of the source go with it.
     /// </remarks>
     /// <exception cref="NotSupportedException">The source is an OST file, or an ANSI PST of Outlook 97 to 2002.</exception>
     /// <exception cref="ArgumentException">
+    /// <paramref name="path"/> names the source, also through symbolic links; or
     /// <see cref="PstChangeOptions.LeaveOut"/> names something the source does not have, or a folder that cannot be left out.
+    /// </exception>
+    /// <exception cref="IOException">
+    /// The file at <paramref name="path"/> is open: in another program, or as the source under another name (a hard
+    /// link, a short name, a folder reached twice). Nothing is written to it.
     /// </exception>
     /// <exception cref="PstFormatException">The source is damaged. The file at <paramref name="path"/> is removed again.</exception>
     public static PstExportSession CreateCopy(PstFile source, string path, PstCopyOptions? options = null,
@@ -268,23 +274,97 @@ public sealed class PstExportSession : IDisposable
     {
         if (source == null) throw new ArgumentNullException(nameof(source));
         if (path == null) throw new ArgumentNullException(nameof(path));
-        // Writing the copy over the file it is read from would destroy both.
-        if (source.FilePath is { } sourcePath && string.Equals(sourcePath, Path.GetFullPath(path),
-                OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase))
+        // Writing the copy over the file it is read from would destroy both. A file can have more than one name: a
+        // path through a link, a second link to it, a short name, a folder mounted twice. Names that differ only in
+        // links are refused here; for the others, OpenCopyPart cannot take the file while the source has it open.
+        if (source.FilePath is { } sourcePath && SamePath(sourcePath, path))
             throw new ArgumentException("The copy has to be written to another file than the one it is made from.", nameof(path));
+        bool opened = false;
         try
         {
             return new PstExportSession(
-                i => new PstOutputStream(new FileStream(PartPath(path, i), FileMode.Create, FileAccess.ReadWrite)),
+                i =>
+                {
+                    var part = OpenCopyPart(PartPath(path, i));
+                    if (i <= 1) opened = true;
+                    return part;
+                },
                 i => PartPath(path, i), ownsOutputs: true, maxBytes: 0, options?.StoreDisplayName ?? string.Empty,
                 queueCapacity, progress, progressInterval,
                 begin: (store, output) => store.BeginCopy(output!, source, options));
         }
         catch
         {
-            if (File.Exists(path)) File.Delete(path);
+            // Only a file this copy opened is removed: one it could not open may be the source under another name.
+            if (opened) DeleteUnfinished(path);
             throw;
         }
+    }
+
+    // A part of a copy is opened without being cut, and only by this session. The source is open for reading while
+    // the copy is written, so if the part is the source under another name, the source holds it against this and
+    // the open fails before anything is written (on Linux and macOS through the advisory lock .NET takes for
+    // FileShare). The part is cut to nothing only once it is this session's.
+    private static PstOutputStream OpenCopyPart(string path)
+    {
+        var file = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        try
+        {
+            file.SetLength(0);
+            return new PstOutputStream(file);
+        }
+        catch
+        {
+            file.Dispose();
+            throw;
+        }
+    }
+
+    // True when two paths name the same file: as they are, or with the symbolic links on the way followed.
+    private static bool SamePath(string a, string b)
+    {
+        var comparison = OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+        return string.Equals(Path.GetFullPath(a), Path.GetFullPath(b), comparison)
+            || string.Equals(WithLinksFollowed(a), WithLinksFollowed(b), comparison);
+    }
+
+    // The full path with every symbolic link on it followed, for the part of the path that exists.
+    private static string WithLinksFollowed(string path)
+    {
+        string full = Path.GetFullPath(path);
+        // The target of a link can have links on its way again; a loop of links is cut after a few rounds.
+        for (int round = 0; round < 8; round++)
+        {
+            string root = Path.GetPathRoot(full) ?? string.Empty;
+            string resolved = root;
+            bool followed = false;
+            foreach (string name in full.Substring(root.Length).Split(
+                         [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries))
+            {
+                string next = Path.Combine(resolved, name);
+                FileSystemInfo? target = null;
+                try
+                {
+                    target = File.ResolveLinkTarget(next, returnFinalTarget: true);
+                }
+                catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+                {
+                    // Not there, not readable, or a loop: taken as it is written.
+                }
+                if (target != null)
+                {
+                    resolved = Path.GetFullPath(target.FullName);
+                    followed = true;
+                }
+                else
+                {
+                    resolved = next;
+                }
+            }
+            if (!followed) return resolved;
+            full = resolved;
+        }
+        return full;
     }
 
     /// <summary>

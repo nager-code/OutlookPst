@@ -187,7 +187,10 @@ make sure there that only one process changes a file at a time.
 
 A copy does the same changes into a new file, with `PstCopyOptions`, which also takes a `Progress` reporter and a
 `DamagedMessage` callback: a copy reads every message, so it can leave out one it cannot read, and it compacts the
-file, which a change in place does not (space given up is reused by later changes).
+file, which a change in place does not (space given up is reused by later changes). The copy goes to another file
+than the source: a path that leads to the source, also through a link, is refused, and the file of the copy is opened
+for the session alone before anything in it is replaced, so that the source cannot be cut while it is read under a
+second name (a hard link, a short name, a folder reached twice).
 
 ```csharp
 using (var source = PstFile.Open("mailbox.pst"))
