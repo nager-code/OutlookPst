@@ -18,6 +18,9 @@ public sealed class PstAttachment
     /// <summary>attRenderedInBody (PidTagAttachFlags): the body shows the attachment.</summary>
     private const int RenderedInBody = 0x04;
 
+    /// <summary>How deep messages attached in one another are read.</summary>
+    private const int MaxAttachedDepth = 100;
+
     private readonly PstMessage _message;
     private PropertyContext? _properties;
 
@@ -108,12 +111,23 @@ public sealed class PstAttachment
     }
 
     /// <summary>Reads the attached message.</summary>
+    /// <remarks>
+    /// Messages attached in one another are read up to 100 deep, deeper than any mail is and than
+    /// <see cref="StoreWriter.MaxAttachedMessageDepth"/>. A damaged file can attach a message in itself, which a walk
+    /// down the attached messages would follow without end.
+    /// </remarks>
     /// <exception cref="InvalidOperationException">The attachment is not a message (<see cref="IsMessage"/>).</exception>
-    /// <exception cref="PstFormatException">The attached message is damaged.</exception>
+    /// <exception cref="PstFormatException">
+    /// The attached message is damaged, or it would be attached more than 100 deep, as when a message is attached in
+    /// itself.
+    /// </exception>
     public PstMessage OpenMessage()
     {
         if (!IsMessage) throw new InvalidOperationException("The attachment is not a message.");
-        return new PstMessage(_message.Store, Find(PropertyTags.AttachDataObject)!.GetObjectNode());
+        if (_message.AttachedDepth >= MaxAttachedDepth)
+            throw new PstFormatException(
+                $"The file is damaged: messages are attached in one another more than {MaxAttachedDepth} deep, as when a message is attached in itself.");
+        return new PstMessage(_message.Store, Find(PropertyTags.AttachDataObject)!.GetObjectNode(), _message.AttachedDepth + 1);
     }
 
     /// <inheritdoc/>

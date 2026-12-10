@@ -357,6 +357,26 @@ public sealed class MessagingTests : IDisposable
     }
 
     [Fact]
+    public void Attached_messages_are_read_to_a_depth_that_a_message_attached_in_itself_reaches()
+    {
+        // A damaged file can attach a message in itself: each one opened is the one it was opened from.
+        var path = _dir.File("attached.pst");
+        using (var session = Pst.Create(path))
+        {
+            session.AddMessage("Inbox", StoreWriterTests.Nested(2), "IPF.Note");
+            Assert.Empty(session.Complete().Failures);
+        }
+
+        using var pst = PstFile.Open(path);
+        var outer = Assert.Single(Folder(pst.Store, "Inbox").EnumerateMessages()).Open();
+        var deep = new PstMessage(pst.Store, outer.Node, attachedDepth: 99);
+        var deepest = Assert.Single(deep.GetAttachments()).OpenMessage();
+        Assert.Equal("Level 1", deepest.Subject);
+        var ex = Assert.Throws<PstFormatException>(() => Assert.Single(deepest.GetAttachments()).OpenMessage());
+        Assert.Contains("more than 100 deep", ex.Message);
+    }
+
+    [Fact]
     public void Inline_pictures_and_contact_photos_are_marked()
     {
         var path = _dir.File("inline.pst");

@@ -157,6 +157,59 @@ public sealed class DamagedFileTests : IDisposable
     }
 
     [Fact]
+    public void Folders_that_a_damaged_file_puts_in_a_ring_are_walked_to_an_end()
+    {
+        var path = _dir.File("ring.pst");
+        using (var session = Pst.Create(path))
+        {
+            session.AddMessage(FolderPath.FromNames("A", "B", "C"), StoreWriterTests.Mail("Mail", read: true));
+            Assert.Empty(session.Complete().Failures);
+        }
+        Nid a, b, c;
+        using (var pst = PstFile.Open(path))
+        {
+            var folder = pst.Store.IpmSubtree!.GetFolders().Single(f => f.Name == "A");
+            a = folder.Nid;
+            b = Assert.Single(folder.GetFolders()).Nid;
+            c = Assert.Single(Assert.Single(folder.GetFolders()).GetFolders()).Nid;
+        }
+
+        // C lists what A lists, B, which C is in; and the file puts A below C.
+        using (var file = PstExportSession.InPlaceFile.Open(path, handle => new UpdateTarget(handle, ownsHandle: false)))
+        {
+            var nodes = file.File.Nodes;
+            Assert.True(nodes.TryFindNode(new Nid(NidType.HierarchyTable, a.Index), out var tableOfA));
+            file.Updater.AddReference(tableOfA.DataBid);
+            file.Updater.AddReference(tableOfA.SubnodeBid);
+            file.Updater.AddNode(new Nid(NidType.HierarchyTable, c.Index), tableOfA.DataBid, tableOfA.SubnodeBid, c);
+            Assert.True(nodes.TryFindNode(a, out var folderA));
+            file.Updater.KeepNode(folderA, c);
+            file.Updater.Commit();
+        }
+
+        using (var pst = PstFile.Open(path))
+        {
+            // A walk down the tree ends: B is below A, C below B, and B is not below C again.
+            int Count(PstFolder folder) => 1 + folder.GetFolders().Sum(Count);
+            var top = pst.Store.IpmSubtree!;
+            var folderA = top.GetFolders().Single(f => f.Name == "A");
+            Assert.Equal(3, Count(folderA));
+            Assert.Empty(Assert.Single(Assert.Single(folderA.GetFolders()).GetFolders()).GetFolders());
+            Assert.True(Count(top) > 3);
+
+            // From C as the file has it, B is below C, and C is not below B.
+            var folderC = pst.Store.GetFolder(c);
+            Assert.Equal(b, Assert.Single(folderC.GetFolders()).Nid);
+            Assert.Equal(2, Count(folderC));
+
+            // A walk up the tree is told that it would not end.
+            foreach (var nid in new[] { a, b, c })
+                Assert.Contains("ring", Assert.Throws<PstFormatException>(() => pst.Store.GetFolder(nid).Parent).Message);
+            Assert.Equal(top.Nid, top.GetFolders().Single(f => f.Name == "A").Parent!.Nid);
+        }
+    }
+
+    [Fact]
     public void Nodes_that_all_name_the_same_data_are_not_copied_past_four_times_the_file()
     {
         // 3000 nodes name one data tree of 100 blocks, 800 KB: a file of 1 MB whose copy would write 2.4 GB. A copy

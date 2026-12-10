@@ -20,6 +20,7 @@ public sealed class PstFolder
 
     private PropertyContext? _properties;
     private PstFolder? _parent;
+    private bool _endsAbove; // the folders above this one, as the file gives them, lead to an end
     private IReadOnlyList<PstFolder>? _folders;
 
     internal PstFolder(PstStore store, Nid nid, PstFolder? parent)
@@ -68,7 +69,10 @@ public sealed class PstFolder
     public SpecialFolder? SpecialFolder => Store.SpecialFolderOf(Nid);
 
     /// <summary>The folder this folder is in; null for the root folder.</summary>
-    /// <exception cref="PstFormatException">The folder is damaged or missing.</exception>
+    /// <exception cref="PstFormatException">
+    /// The folder is damaged or missing, or the folders above it are above one another in a ring, which a walk up the
+    /// tree would follow without end.
+    /// </exception>
     public PstFolder? Parent
     {
         get
@@ -76,13 +80,16 @@ public sealed class PstFolder
             if (_parent != null || Nid == Nid.RootFolder) return _parent;
             var parentNid = Node.ParentNid;
             if (parentNid == Nid || !Store.TryGetFolder(parentNid, out var parent)) return null;
+            if (!_endsAbove) CheckFoldersAbove();
+            parent._endsAbove = true;
             return _parent = parent;
         }
     }
 
     /// <summary>
     /// The subfolders of the folder, from its hierarchy table, in the order of the table. Read once, when first asked
-    /// for.
+    /// for. A folder the table lists twice is given once; one that is this folder, or a folder it was reached through,
+    /// is left out, as a damaged table can list it.
     /// </summary>
     /// <exception cref="PstFormatException">The hierarchy table is damaged.</exception>
     /// <exception cref="PstValueTooLargeException">The table is larger than <see cref="PstReadOptions.MaxValueLength"/>.</exception>
@@ -113,16 +120,32 @@ public sealed class PstFolder
 
     private PropertyContext ReadProperties() => PropertyContext.Read(Node);
 
+    // Walks up the folders as the file gives their parents, as Parent does, to where they end.
+    private void CheckFoldersAbove()
+    {
+        var seen = new HashSet<uint> { Nid.Value };
+        var nid = Nid;
+        while (nid != Nid.RootFolder && nid.Type is NidType.NormalFolder or NidType.SearchFolder
+            && Store.File.Nodes.TryFindNode(nid, out var entry) && entry.ParentNid != nid)
+        {
+            nid = entry.ParentNid;
+            if (!seen.Add(nid.Value))
+                throw new PstFormatException($"The file is damaged: the folders above folder {Nid} are above one another in a ring.");
+        }
+    }
+
     private IReadOnlyList<PstFolder> ReadFolders()
     {
         // A folder without a hierarchy table has no subfolders: some writers leave the table out then.
         var tableNid = new Nid(NidType.HierarchyTable, Nid.Index);
         if (!Store.File.Nodes.TryGetNode(tableNid, out var node)) return new List<PstFolder>();
         var table = TableContext.Read(node);
-        // Not sized from the number of rows, which a damaged table can claim; and a folder the table lists twice is
-        // one folder.
+        // Not sized from the number of rows, which a damaged table can claim. A folder the table lists twice is one
+        // folder; and the folder itself, or a folder it is in, is none of its subfolders: a walk down the tree would
+        // go round without end.
         var folders = new List<PstFolder>();
         var listed = new HashSet<uint>();
+        for (var above = this; above != null; above = above._parent) listed.Add(above.Nid.Value);
         foreach (var row in table.Rows)
         {
             if (listed.Add(row.RowId))
