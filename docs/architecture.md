@@ -218,7 +218,13 @@ moved folder its row of the old hierarchy table.
   blocks.
 * **Reference counts follow MS-PST 2.6.1.1.7.** A block referred to once counts 2. A node, a subnode list entry, an
   XBLOCK or XXBLOCK entry and an SIBLOCK entry are references; a block whose count drops below 2 is given up, and the
-  blocks it lists lose a reference. The Enron files keep to this without exception.
+  blocks it lists lose a reference. The Enron files keep to this without exception. The counts are taken from the
+  file; a damaged file, or another program, can count fewer references than a block has, and a block given up that
+  way leaves a node that still names it without its data. With `PstUpdateOptions.VerifyReferenceCounts` the
+  references to every block are counted before the change (`NdbUpdater.CountReferences`, one pass over the NBT and
+  one over the internal blocks), and a count that is too low is taken as counted and written with the change, also
+  for blocks the change does not touch. A count that is too high is left: it keeps a block that nothing names, which
+  costs space and loses nothing.
 * **A contents table is changed where it is.** When messages are added to a folder, leave it, move into it or
   change what their rows show, the contents table of the folder is not written anew (`TableChange`); nor is the
   table of a search folder that lists them. A new row goes after the last one: the last block of the row matrix is

@@ -400,7 +400,7 @@ public sealed class PstExportSession : IDisposable
         int queueCapacity = 1024, IProgress<ExportProgress>? progress = null, int progressInterval = 256)
     {
         if (path == null) throw new ArgumentNullException(nameof(path));
-        var inPlace = InPlaceFile.Open(Path.GetFullPath(path), openTarget);
+        var inPlace = InPlaceFile.Open(Path.GetFullPath(path), openTarget, options?.VerifyReferenceCounts ?? false);
         try
         {
             return new PstExportSession(
@@ -435,7 +435,7 @@ public sealed class PstExportSession : IDisposable
         public PstFile File { get; }
         public NdbUpdater Updater { get; }
 
-        public static InPlaceFile Open(string path, Func<SafeFileHandle, UpdateTarget> openTarget)
+        public static InPlaceFile Open(string path, Func<SafeFileHandle, UpdateTarget> openTarget, bool verifyReferenceCounts = false)
         {
             var handle = System.IO.File.OpenHandle(path, FileMode.Open, FileAccess.ReadWrite, FileShare.Read);
             PstFile? file = null;
@@ -444,7 +444,7 @@ public sealed class PstExportSession : IDisposable
             {
                 file = PstFile.Open(handle, path);
                 target = openTarget(handle);
-                return new InPlaceFile(path, handle, file, target, new NdbUpdater(file.Nodes, target));
+                return new InPlaceFile(path, handle, file, target, new NdbUpdater(file.Nodes, target, verifyReferenceCounts));
             }
             catch
             {

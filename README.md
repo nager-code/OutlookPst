@@ -190,6 +190,13 @@ must not have it open; other readers can read it, and see it as it was until the
 session that wants to change the file is refused while the first has it open. On Linux and macOS nothing refuses it:
 make sure there that only one process changes a file at a time.
 
+A change in place trusts the reference counts of the file's blocks, which decide when a block is no longer used. A
+damaged file, or one another program wrote, can count too few, and a change can then give up a block that another
+message still uses. For files of unknown origin, or ones `PstReport` finds wrong counts in, set
+`PstUpdateOptions.VerifyReferenceCounts`: the references are counted before the change, which takes less than a
+second and about 20 MB for the 357 MB Enron mailbox, and counts that are too low are put right in the file with
+the change.
+
 A copy does the same changes into a new file, with `PstCopyOptions`, which also takes a `Progress` reporter and a
 `DamagedMessage` callback: a copy reads every message, so it can leave out one it cannot read, and it compacts the
 file, which a change in place does not (space given up is reused by later changes). The copy goes to another file

@@ -33,6 +33,31 @@ public sealed class UpdateTests : IDisposable
     }
 
     [Fact]
+    public void Counting_the_references_of_a_sound_file_changes_nothing_an_update_writes()
+    {
+        // A sound file counts every reference as it should: counted first, an update writes what it writes without.
+        var path = Mixed();
+        byte[] before = File.ReadAllBytes(path);
+        var options = new PstUpdateOptions { VerifyReferenceCounts = true };
+        using (var session = PstExportSession.Update(path, options))
+            session.Complete();
+        Assert.Equal(before, File.ReadAllBytes(path));
+
+        Nid invoice = MessageNid(path, "Invoice März");
+        byte[] Delete(string name, bool verify)
+        {
+            var work = _dir.File(name);
+            File.Copy(path, work);
+            var change = new PstUpdateOptions { VerifyReferenceCounts = verify };
+            change.LeaveOut.Add(invoice);
+            using (var session = PstExportSession.Update(work, change))
+                Assert.Empty(session.Complete().Failures);
+            return File.ReadAllBytes(work);
+        }
+        Assert.Equal(Delete("trusted.pst", verify: false), Delete("counted.pst", verify: true));
+    }
+
+    [Fact]
     public void A_message_left_out_is_deleted_and_only_its_folder_changes()
     {
         var path = Mixed();

@@ -16,6 +16,35 @@ public sealed class StoreWriterTests : IDisposable
     public void Dispose() => _dir.Dispose();
 
     [Fact]
+    public void A_store_written_twice_with_the_same_IDs_is_the_same_to_the_byte()
+    {
+        // The test files of nager-code/pst-test-corpus are written anew to prove they are what their generator makes:
+        // given its IDs, the writer has nothing of its own that changes from one run to the next.
+        byte[] Write(int firstId)
+        {
+            int next = firstId;
+            var store = new StoreWriter { NewGuid = () => new Guid(next++, 0, 0, new byte[8]) };
+            var inbox = store.IpmSubtree.AddFolder("Inbox");
+            inbox.SpecialFolder = SpecialFolder.Inbox;
+            var mail = Mail("With an attached mail", read: false);
+            mail.Attachments.Add(new AttachmentItem { FileName = "a.txt", Content = "a"u8.ToArray() });
+            mail.Attachments.Add(new AttachmentItem { FileName = "Inner", EmbeddedMessage = Mail("Inner", read: true) });
+            inbox.AddMessage(mail);
+            // An appointment, like a contact, is created now unless it is told otherwise.
+            var review = new AppointmentItem { Subject = "Review", StartUtc = SampleStores.March, EndUtc = SampleStores.March.AddHours(1) }.ToMessageItem();
+            review.SubmitTimeUtc = review.CreationTimeUtc = review.LastModificationTimeUtc = SampleStores.March;
+            store.IpmSubtree.AddFolder("Calendar").AddMessage(review);
+            var file = new MemoryStream();
+            using (var output = new PstOutputStream(file))
+                store.Write(output);
+            return file.ToArray();
+        }
+
+        Assert.Equal(Write(1), Write(1));
+        Assert.NotEqual(Write(1), Write(2));
+    }
+
+    [Fact]
     public void Rows_that_cannot_be_moved_to_a_temporary_file_stay_in_memory_and_reach_the_file()
     {
         var path = _dir.File("no-spool.pst");

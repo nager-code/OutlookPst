@@ -138,6 +138,23 @@ public sealed class PstCopyOptions : PstChangeOptions
 /// </summary>
 public sealed class PstUpdateOptions : PstChangeOptions
 {
+    /// <summary>
+    /// Counts the references to every block of the file before anything is written, and holds the counts the file
+    /// keeps against them. Off by default.
+    /// </summary>
+    /// <remarks>
+    /// <para>A change gives up a block whose count of references drops to none. A damaged file, or one written by
+    /// another program, can count too few references for a block that two nodes share; when one of them changes, the
+    /// block is given up while the other still names it, and what that node holds is lost. With this switch, a block
+    /// the file counts too few references for is taken with the count it should have, and the change writes that
+    /// count to the file, also for the blocks it does not touch otherwise. A count that is too high is left as it is:
+    /// it only keeps a block that nothing uses.</para>
+    /// <para>Counting reads every block that lists blocks and keeps a count for every block: for the 357 MB mailbox
+    /// of the Enron set, less than a second and about 20 MB. A file Outlook or OutlookPst wrote counts right, and a
+    /// change with the switch writes the same to it as one without; the switch is for files of unknown origin, or
+    /// ones that <see cref="Inspection.PstReport"/> finds reference counts wrong in.</para>
+    /// </remarks>
+    public bool VerifyReferenceCounts { get; set; }
 }
 
 /// <summary>How far a copy is: the nodes of the file copied so far, and in all.</summary>

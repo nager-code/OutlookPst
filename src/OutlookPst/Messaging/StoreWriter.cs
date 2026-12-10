@@ -71,6 +71,12 @@ public sealed partial class StoreWriter : IDisposable
     internal string? SpoolDirectory { get; set; }
 
     /// <summary>
+    /// Where the IDs of the store and the search keys of messages come from. A generator of test files that must be
+    /// the same on every run gives IDs of its own.
+    /// </summary>
+    internal Func<Guid> NewGuid { get; set; } = Guid.NewGuid;
+
+    /// <summary>
     /// How many rows of the folder listings are kept in memory before they are moved to a temporary
     /// file. Each message adds a row holding its subject, sender and recipient names; the rows are
     /// only needed when the file is completed.
@@ -143,7 +149,7 @@ public sealed partial class StoreWriter : IDisposable
         _begun = true;
         _ndb = _writer = new NdbWriter(output);
         _named = new NamedPropertyRegistry();
-        _storeUid = Guid.NewGuid().ToByteArray();
+        _storeUid = NewGuid().ToByteArray();
         _nextFolderIdx = 0x401;
         _nextMessageIdx = 0x10000;
         _nextRecipientRowId = 1;
@@ -552,7 +558,7 @@ public sealed partial class StoreWriter : IDisposable
             Property.Time(PropertyTags.ClientSubmitTime, m.SubmitTimeUtc),
             Property.Time(PropertyTags.CreationTime, m.CreationTimeUtc),
             Property.Time(PropertyTags.LastModificationTime, m.LastModificationTimeUtc),
-            Property.Binary(PropertyTags.SearchKey, Guid.NewGuid().ToByteArray()),
+            Property.Binary(PropertyTags.SearchKey, NewGuid().ToByteArray()),
         };
         if (!string.IsNullOrEmpty(m.BodyHtml))
         {
