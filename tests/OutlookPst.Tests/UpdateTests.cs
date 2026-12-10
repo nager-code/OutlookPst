@@ -1246,6 +1246,8 @@ public sealed class UpdateTests : IDisposable
                 else
                 {
                     Assert.True(grown == 120 - leftOut && leftOut <= 1, $"Operation {fail} failed ({thrown}): the file holds {grown} of the new mails, {leftOut} left out.");
+                    // The change is made, so the session says so: a caller told it failed would make it again.
+                    Assert.True(thrown == "nothing", $"Operation {fail}: the change is in the file, yet Complete threw {thrown}.");
                     Assert.Contains(top.GetFolders(), f => f.Name == "Archiv");
                     Assert.DoesNotContain(top.GetFolders().SelectMany(f => f.EnumerateMessages()), m => m.Subject == "Invoice März");
                 }

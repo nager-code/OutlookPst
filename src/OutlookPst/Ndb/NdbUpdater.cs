@@ -400,6 +400,8 @@ internal sealed class NdbUpdater : NdbOutput
     /// <summary>
     /// Writes the change into the file: the B-trees, the allocation maps and the header, in an order that keeps the
     /// file whole if it stops at any point. Returns the new header; a change that changes nothing writes nothing.
+    /// Once the header with the new B-trees is on the disk, the change counts as made: a failure after that leaves the
+    /// maps marked as not valid (<see cref="PstHeader.AMapValid"/> 0 in the header returned) and is not thrown.
     /// </summary>
     public PstHeader Commit()
     {
@@ -512,11 +514,25 @@ internal sealed class NdbUpdater : NdbOutput
         _switched = true;
         // 4. The space the file no longer uses is marked free, and the maps are valid again; unless some of them called
         // space free that the file uses, when those this change did not touch may be as wrong and are made anew.
-        _space.WriteReleased(_target);
-        _target.Flush();
-        var header = WriteHeader(nbt, bbt, valid: !_space.FoundWrongMaps, old: false);
-        _target.Flush();
-        return header;
+        // The change is in the file now. What fails from here on leaves only the maps behind, and the header on the
+        // disk already says they are not valid: Outlook and the next change make them anew. The change has not failed,
+        // and a caller told it had would make it again.
+        try
+        {
+            _space.WriteReleased(_target);
+            _target.Flush();
+            var header = WriteHeader(nbt, bbt, valid: !_space.FoundWrongMaps, old: false);
+            _target.Flush();
+            return header;
+        }
+        catch (Exception)
+        {
+            // The last header may have been written in part, or not have reached the disk: the one that calls the
+            // maps not valid goes in again. Only when that fails too is the file in doubt, and the caller hears of it.
+            var header = WriteHeader(nbt, bbt, valid: false, old: false);
+            _target.Flush();
+            return header;
+        }
     }
 
     private static List<(ulong Key, byte[]? Entry)> ToList(SortedDictionary<ulong, byte[]?> changes)
