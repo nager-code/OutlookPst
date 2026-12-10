@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 
 namespace OutlookPst.Messaging;
 
@@ -40,7 +41,11 @@ public static class FolderPath
             : path.Split(new[] { '/', '\\' }, StringSplitOptions.RemoveEmptyEntries);
     }
 
-    // The key a folder is remembered under: its names, joined so that no name can run into the next.
+    /// <summary>Whether a path built with <see cref="FromNames"/> can name a folder of this name.</summary>
+    internal static bool CanName(string name) => name.Length > 0 && name.IndexOf(ExactSeparator) < 0;
+
+    // The key a folder is remembered under: its names, each after its length, so that no name can run into the
+    // next. A name of a file can hold the separator of paths: "A" and "B\u001FC" are not "A", "B" and "C".
     internal static string Key(string parentKey, string name) =>
-        parentKey.Length == 0 ? name : parentKey + ExactSeparator + name;
+        parentKey + name.Length.ToString(CultureInfo.InvariantCulture) + ":" + name;
 }

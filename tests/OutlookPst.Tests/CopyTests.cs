@@ -156,6 +156,32 @@ public sealed class CopyTests : IDisposable
     }
 
     [Fact]
+    public void Folder_names_with_the_separator_of_paths_in_them_are_copied_and_kept_apart()
+    {
+        // A name of a file can hold the character that separates the names of a path built from names.
+        var source = _dir.File("odd-names.pst");
+        using (var session = Pst.Create(source))
+        {
+            session.SetSpecialFolder("Odd\u001FInbox", SpecialFolder.Inbox);
+            session.AddMessage("A/B\u001FC", StoreWriterTests.Mail("In B-C", read: true));
+            Assert.Empty(session.Complete().Failures);
+        }
+
+        var copy = _dir.File("odd-names-copy.pst");
+        using (var pst = PstFile.Open(source))
+        using (var session = PstExportSession.CreateCopy(pst, copy))
+        {
+            session.AddMessage(FolderPath.FromNames("A", "B", "C"), StoreWriterTests.Mail("In C", read: true));
+            Assert.Empty(session.Complete().Failures);
+        }
+
+        using var result = PstFile.Open(copy);
+        Assert.Equal("Odd\u001FInbox", result.Store.GetSpecialFolder(SpecialFolder.Inbox)!.Name);
+        Assert.Equal(["In B-C"], Folder(result, "A", "B\u001FC").EnumerateMessages().Select(m => m.Subject));
+        Assert.Equal(["In C"], Folder(result, "A", "B", "C").EnumerateMessages().Select(m => m.Subject));
+    }
+
+    [Fact]
     public void Items_added_to_a_copy_land_in_its_folders_by_name()
     {
         var path = Mixed();
