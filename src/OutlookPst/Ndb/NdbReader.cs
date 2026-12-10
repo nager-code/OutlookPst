@@ -165,16 +165,25 @@ public sealed class NdbReader
             return new NodeData(this, new[] { top }, top.Size);
 
         var (level, total, ids) = ReadDataList(top);
-        var leaves = new List<BlockEntry>(level == 1 ? ids.Length : ids.Length * 64);
+        // A block has one place in the data of a node. A list that names one block again and again would make
+        // 4 GB of data out of a file of a few kilobytes, and a list of lists that names one list again and again
+        // would have that list read, and its blocks looked up, as often; no file Outlook wrote does either. So a
+        // block or list named again is refused where it is named, before anything is looked up for it: what a
+        // tree costs to read is then bounded by the blocks the file has.
+        var seen = new HashSet<ulong>();
+        var leaves = new List<BlockEntry>(level == 1 ? ids.Length : 0);
         if (level == 1)
         {
-            AddDataBlocks(ids, leaves, top);
+            AddDataBlocks(ids, leaves, top, top, seen);
         }
         else
         {
+            var lists = new HashSet<ulong>();
             long named = 0;
             foreach (ulong id in ids)
             {
+                if (!lists.Add(id & ~Bid.ReservedMask))
+                    throw new PstFormatException($"The file is damaged: the list of lists {top.Bid} names list {new Bid(id)} more than once", top.Offset);
                 var child = FindBlock(new Bid(id));
                 var (childLevel, childTotal, childIds) = child.Bid.IsInternal
                     ? ReadDataList(child)
@@ -184,22 +193,14 @@ public sealed class NdbReader
                 named += childTotal;
                 if (named > total)
                     throw new PstFormatException($"The file is damaged: the lists under {top.Bid} name more data than it", top.Offset);
-                AddDataBlocks(childIds, leaves, child);
+                AddDataBlocks(childIds, leaves, child, top, seen);
             }
             if (named != total)
                 throw new PstFormatException($"The file is damaged: the lists under {top.Bid} name less data than it", top.Offset);
         }
 
-        // A block has one place in the data of a node. A list that names one block again and again would make
-        // 4 GB of data out of a file of a few kilobytes; no file Outlook wrote does it.
         long sum = 0;
-        var seen = new HashSet<ulong>(leaves.Count);
-        foreach (var leaf in leaves)
-        {
-            if (!seen.Add(leaf.Bid.Value & ~Bid.ReservedMask))
-                throw new PstFormatException($"The file is damaged: the data under {top.Bid} names block {leaf.Bid} more than once", top.Offset);
-            sum += leaf.Size;
-        }
+        foreach (var leaf in leaves) sum += leaf.Size;
         if (sum != total)
             throw new PstFormatException($"The file is damaged: the data blocks under {top.Bid} hold {sum} bytes, not {total}", top.Offset);
         return new NodeData(this, leaves.ToArray(), total);
@@ -569,10 +570,12 @@ public sealed class NdbReader
         return (level, total, ids);
     }
 
-    private void AddDataBlocks(ulong[] ids, List<BlockEntry> into, BlockEntry list)
+    private void AddDataBlocks(ulong[] ids, List<BlockEntry> into, BlockEntry list, BlockEntry top, HashSet<ulong> seen)
     {
         foreach (ulong id in ids)
         {
+            if (!seen.Add(id & ~Bid.ReservedMask))
+                throw new PstFormatException($"The file is damaged: the data under {top.Bid} names block {new Bid(id)} more than once", top.Offset);
             var leaf = FindBlock(new Bid(id));
             if (leaf.Bid.IsInternal)
                 throw new PstFormatException($"The file is damaged: the list of data blocks {list.Bid} names another list", list.Offset);

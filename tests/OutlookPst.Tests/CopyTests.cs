@@ -128,6 +128,60 @@ public sealed class CopyTests : IDisposable
     }
 
     [Fact]
+    public void A_message_attached_as_deep_as_the_writer_goes_is_copied()
+    {
+        // Each message attached in a message is two lists of subnodes below it: one of its attachment, one its own.
+        var path = _dir.File("nested.pst");
+        using (var session = Pst.Create(path))
+        {
+            var innermost = StoreWriterTests.Nested(StoreWriter.MaxAttachedMessageDepth);
+            var deepest = innermost;
+            while (deepest.Attachments.Count > 0) deepest = deepest.Attachments[0].EmbeddedMessage!;
+            deepest.Attachments.Add(new AttachmentItem { FileName = "large.bin", Content = new byte[20_000] });
+            session.AddMessage("Inbox", innermost, "IPF.Note");
+            Assert.Empty(session.Complete().Failures);
+        }
+
+        var copy = _dir.File("nested-copy.pst");
+        using (var source = PstFile.Open(path))
+        using (var session = PstExportSession.CreateCopy(source, copy))
+            Assert.Empty(session.Complete().Failures);
+
+        using var result = PstFile.Open(copy);
+        var message = Assert.Single(Folder(result, "Inbox").EnumerateMessages()).Open();
+        for (int depth = 0; depth < StoreWriter.MaxAttachedMessageDepth; depth++)
+            message = Assert.Single(message.GetAttachments()).OpenMessage();
+        Assert.Equal($"Level {StoreWriter.MaxAttachedMessageDepth}", message.Subject);
+        Assert.Equal(20_000, Assert.Single(message.GetAttachments()).GetContent().Length);
+    }
+
+    [Fact]
+    public void Folder_names_with_the_separator_of_paths_in_them_are_copied_and_kept_apart()
+    {
+        // A name of a file can hold the character that separates the names of a path built from names.
+        var source = _dir.File("odd-names.pst");
+        using (var session = Pst.Create(source))
+        {
+            session.SetSpecialFolder("Odd\u001FInbox", SpecialFolder.Inbox);
+            session.AddMessage("A/B\u001FC", StoreWriterTests.Mail("In B-C", read: true));
+            Assert.Empty(session.Complete().Failures);
+        }
+
+        var copy = _dir.File("odd-names-copy.pst");
+        using (var pst = PstFile.Open(source))
+        using (var session = PstExportSession.CreateCopy(pst, copy))
+        {
+            session.AddMessage(FolderPath.FromNames("A", "B", "C"), StoreWriterTests.Mail("In C", read: true));
+            Assert.Empty(session.Complete().Failures);
+        }
+
+        using var result = PstFile.Open(copy);
+        Assert.Equal("Odd\u001FInbox", result.Store.GetSpecialFolder(SpecialFolder.Inbox)!.Name);
+        Assert.Equal(["In B-C"], Folder(result, "A", "B\u001FC").EnumerateMessages().Select(m => m.Subject));
+        Assert.Equal(["In C"], Folder(result, "A", "B", "C").EnumerateMessages().Select(m => m.Subject));
+    }
+
+    [Fact]
     public void Items_added_to_a_copy_land_in_its_folders_by_name()
     {
         var path = Mixed();

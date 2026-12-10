@@ -123,6 +123,10 @@ public sealed class TableContext
     }
 
     /// <summary>Reads the table context of a node.</summary>
+    /// <exception cref="PstFormatException">The table is damaged.</exception>
+    /// <exception cref="PstValueTooLargeException">
+    /// Its heap, or its rows, are larger than <see cref="PstReadOptions.MaxValueLength"/>.
+    /// </exception>
     public static TableContext Read(Node node)
     {
         var heap = HeapOnNode.Read(node);
@@ -203,6 +207,12 @@ public sealed class TableContext
             if (!node.TryGetSubnode(new Nid(hnidRows), out var rowsNode))
                 throw new PstFormatException($"The file is damaged: the rows of the table of {node} lie in subnode {hnidRows:X}, which it does not have.");
             rowData = rowsNode.ReadData();
+            // The rows are read block by block as they are asked for, and kept: a table is read into memory as a
+            // whole, so it is held to the same limit as a value. Its number of rows comes from the sizes of its
+            // blocks, which a damaged file can claim without having them.
+            long limit = node.Reader.Options.MaxValueLength;
+            if (rowData.Length > limit)
+                throw new PstValueTooLargeException(rowData.Length, limit);
             int maxRowsPerBlock = node.Reader.Layout.MaxBlockDataSize / rowSize;
             if (maxRowsPerBlock == 0)
                 throw new PstFormatException($"The file is damaged: a row of the table of {node} is larger than a block.");

@@ -29,6 +29,11 @@ public static class RecurrenceBuilder
     // The last day a series can name: NeverEndDate, the last day of the year 4500 (MS-OXOCAL 2.2.1.44.1).
     private static readonly DateTime LastDate = new DateTime(4500, 12, 31, 0, 0, 0, DateTimeKind.Unspecified);
 
+    // What the fields of the blob can count: exceptions, and the characters of a subject or location, whose 8-bit
+    // copy gives its length with the terminating zero in 16 bits.
+    private const int MaxExceptions = ushort.MaxValue;
+    private const int MaxExceptionText = ushort.MaxValue - 1;
+
     private const ushort OverrideSubject = 0x0001;
     private const ushort OverrideLocation = 0x0010;
 
@@ -120,7 +125,8 @@ public static class RecurrenceBuilder
         }
 
         // A moved occurrence is listed both as deleted (on its original day) and as modified (on its new day).
-        var exceptions = r.Exceptions.OrderBy(e => e.OriginalStartUtc).ToList();
+        // The blob counts its exceptions in 16 bits: of more, the first are kept.
+        var exceptions = r.Exceptions.OrderBy(e => e.OriginalStartUtc).Take(MaxExceptions).ToList();
         var deletedDates = r.DeletedOccurrencesUtc.Select(d => zone.ToLocal(d).Date)
             .Concat(exceptions.Select(e => zone.ToLocal(e.OriginalStartUtc).Date))
             .Distinct().OrderBy(d => d).ToList();
@@ -224,6 +230,7 @@ public static class RecurrenceBuilder
 
     private static void WriteNarrow(BinaryWriter w, string text)
     {
+        text = Fitted(text);
         byte[] bytes = Encoding.ASCII.GetBytes(text); // anything outside ASCII becomes '?'; the Unicode copy is exact
         w.Write((ushort)(bytes.Length + 1));
         w.Write((ushort)bytes.Length);
@@ -232,8 +239,17 @@ public static class RecurrenceBuilder
 
     private static void WriteWide(BinaryWriter w, string text)
     {
+        text = Fitted(text);
         w.Write((ushort)text.Length);
         w.Write(Encoding.Unicode.GetBytes(text));
+    }
+
+    // A subject or location longer than its length field counts is cut, not where a surrogate pair is split.
+    private static string Fitted(string text)
+    {
+        if (text.Length <= MaxExceptionText) return text;
+        int length = char.IsHighSurrogate(text[MaxExceptionText - 1]) ? MaxExceptionText - 1 : MaxExceptionText;
+        return text.Substring(0, length);
     }
 
     private static uint Minutes1601(DateTime local) =>

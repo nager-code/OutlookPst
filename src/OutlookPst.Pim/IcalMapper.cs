@@ -119,6 +119,20 @@ public static class IcalMapper
         return content;
     }
 
+    // The lines of a component that are read, by name: of these the first is read, ...
+    private static readonly HashSet<string> FirstLines = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "METHOD", "UID", "RECURRENCE-ID", "DTSTART", "DTEND", "DURATION", "DUE", "COMPLETED", "SUMMARY", "LOCATION",
+        "DESCRIPTION", "RRULE", "ORGANIZER", "TRIGGER", "CLASS", "PRIORITY", "STATUS", "PERCENT-COMPLETE", "TRANSP",
+        "X-MICROSOFT-CDO-BUSYSTATUS",
+    };
+
+    // ... and of these every one.
+    private static readonly HashSet<string> EveryLine = new HashSet<string>(StringComparer.Ordinal) { "ATTENDEE", "EXDATE", "CATEGORIES" };
+
+    // Reads the components that are mapped, with the lines of them that are read: the first calendar, its events,
+    // its first task, and their first alarms. Everything else is passed over as it is read, so that a file of
+    // millions of lines that are not read takes no more memory than its text.
     private static Component ReadComponents(IEnumerable<ContentLine> lines)
     {
         var root = new Component();
@@ -126,22 +140,56 @@ public static class IcalMapper
         stack.Push(root);
         foreach (var line in lines)
         {
+            var current = stack.Peek();
             if (line.Name == "BEGIN")
             {
-                var child = new Component { Name = line.Value.Trim().ToUpperInvariant() };
-                stack.Peek().Children.Add(child);
+                string name = line.Value.Trim().ToUpperInvariant();
+                if (current == Skipped || !IsMapped(current, name))
+                {
+                    stack.Push(Skipped);
+                    continue;
+                }
+                var child = new Component { Name = name };
+                current.Children.Add(child);
                 stack.Push(child);
             }
             else if (line.Name == "END")
             {
                 if (stack.Count > 1) stack.Pop();
             }
-            else
+            else if (current != Skipped && IsRead(current, line))
             {
-                stack.Peek().Lines.Add(line);
+                current.Lines.Add(line);
             }
         }
         return root;
+    }
+
+    // A component in place of those that are passed over; it is never added to.
+    private static readonly Component Skipped = new Component();
+
+    private static bool IsMapped(Component parent, string name)
+    {
+        bool top = parent.Name.Length == 0 || parent.Name == "VCALENDAR";
+        return name switch
+        {
+            "VCALENDAR" => parent.Name.Length == 0 && !parent.Children.Any(c => c.Name == "VCALENDAR"),
+            // The events are all read: the changed occurrences of the first follow it, with its UID.
+            "VEVENT" => top,
+            "VTODO" => top && !parent.Children.Any(c => c.Name == "VTODO"),
+            "VALARM" => (parent.Name == "VEVENT" || parent.Name == "VTODO") && !parent.Children.Any(c => c.Name == "VALARM"),
+            _ => false,
+        };
+    }
+
+    private static bool IsRead(Component component, ContentLine line)
+    {
+        if (EveryLine.Contains(line.Name)) return true;
+        // Of the alternative descriptions, the first in HTML.
+        if (line.Name == "X-ALT-DESC")
+            return string.Equals(line.Param("FMTTYPE"), "text/html", StringComparison.OrdinalIgnoreCase)
+                && component.First("X-ALT-DESC") == null;
+        return FirstLines.Contains(line.Name) && component.First(line.Name) == null;
     }
 
     // Null for an event without a start that can be read.
@@ -239,7 +287,7 @@ public static class IcalMapper
         if (due != null && TryParseTime(due, out var dueUtc, out _)) t.DueUtc = dueUtc;
         if (start != null && TryParseTime(start, out var startUtc, out _)) t.StartUtc = startUtc;
         if (completed != null && TryParseTime(completed, out var completedUtc, out _)) t.CompletedUtc = completedUtc;
-        if (int.TryParse(e.Value("PERCENT-COMPLETE"), out int pct)) t.PercentComplete = pct / 100.0;
+        if (TryParseInt(e.Value("PERCENT-COMPLETE"), out int pct)) t.PercentComplete = pct / 100.0;
 
         switch (e.Value("STATUS")?.Trim().ToUpperInvariant())
         {
@@ -291,10 +339,10 @@ public static class IcalMapper
                     };
                     break;
                 case "INTERVAL":
-                    if (int.TryParse(val, out int interval) && interval > 0) r.Interval = interval;
+                    if (TryParseInt(val, out int interval) && interval > 0) r.Interval = interval;
                     break;
                 case "COUNT":
-                    if (int.TryParse(val, out int count)) { r.End = RecurrenceEnd.AfterCount; r.Count = count; }
+                    if (TryParseInt(val, out int count)) { r.End = RecurrenceEnd.AfterCount; r.Count = count; }
                     break;
                 case "UNTIL":
                     r.End = RecurrenceEnd.ByDate;
@@ -304,7 +352,7 @@ public static class IcalMapper
                     r.Days = ParseByDay(val, ref position);
                     break;
                 case "BYSETPOS":
-                    int.TryParse(val, out position);
+                    TryParseInt(val, out position);
                     break;
                 case "WKST":
                     r.FirstDayOfWeek = ParseDay(val) ?? r.FirstDayOfWeek;
@@ -447,17 +495,17 @@ public static class IcalMapper
     {
         if (string.IsNullOrWhiteSpace(value)) return null;
         string v = value!.Trim().ToUpperInvariant();
-        bool negative = v.StartsWith("-");
+        bool negative = v.StartsWith('-');
         v = v.TrimStart('+', '-');
-        if (!v.StartsWith("P")) return null;
+        if (!v.StartsWith('P')) return null;
 
         double seconds = 0;
         var number = new StringBuilder();
         foreach (char c in v.Substring(1))
         {
-            if (char.IsDigit(c)) { number.Append(c); continue; }
+            if (char.IsAsciiDigit(c)) { number.Append(c); continue; }
             if (c == 'T') continue;
-            if (number.Length == 0 || !int.TryParse(number.ToString(), out int n)) return null;
+            if (number.Length == 0 || !TryParseInt(number.ToString(), out int n)) return null;
             number.Clear();
             switch (c)
             {
@@ -505,10 +553,14 @@ public static class IcalMapper
         }
     }
 
+    // A number as iCalendar writes it: digits with a sign, whatever the culture of the thread that reads it.
+    private static bool TryParseInt(string? value, out int result) =>
+        int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out result);
+
     // PRIORITY runs from 1 (highest) to 9 (lowest); 0 means none was given.
     private static int ToImportance(string? value)
     {
-        if (!int.TryParse(value, out int priority) || priority == 0) return PropertyTags.ImportanceNormal;
+        if (!TryParseInt(value, out int priority) || priority == 0) return PropertyTags.ImportanceNormal;
         return priority < 5 ? PropertyTags.ImportanceHigh : priority > 5 ? PropertyTags.ImportanceLow : PropertyTags.ImportanceNormal;
     }
 

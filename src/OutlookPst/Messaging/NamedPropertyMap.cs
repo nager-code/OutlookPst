@@ -67,6 +67,7 @@ public readonly struct PropertyName : IEquatable<PropertyName>
 public sealed class NamedPropertyMap
 {
     private const ushort FirstId = 0x8000;
+    private const int MaxIds = 0x8000;
     private const ushort GuidStreamId = 0x0002;
     private const ushort EntryStreamId = 0x0003;
     private const ushort StringStreamId = 0x0004;
@@ -100,8 +101,15 @@ public sealed class NamedPropertyMap
         if (guids.Length % 16 != 0 || entries.Length % 8 != 0)
             throw new PstFormatException("The file is damaged: the streams of its name-to-ID map do not hold whole entries.");
 
-        var names = new Dictionary<ushort, PropertyName>(entries.Length / 8);
-        var ids = new Dictionary<PropertyName, ushort>(entries.Length / 8);
+        // There are at most 0x8000 IDs, whatever number of entries the stream holds.
+        int capacity = Math.Min(entries.Length / 8, MaxIds);
+        var names = new Dictionary<ushort, PropertyName>(capacity);
+        var ids = new Dictionary<PropertyName, ushort>(capacity);
+        // A name is read once from its place in the string stream, however many entries name it, and the names read
+        // may take no more than the stream holds: names that overlap would let 32768 entries make as many strings as
+        // long as the stream, gigabytes out of a stream of a megabyte.
+        var read = new Dictionary<uint, string>();
+        long unread = strings.Length;
         for (int offset = 0; offset < entries.Length; offset += 8)
         {
             // NAMEID (MS-PST 2.4.7.1): dwPropertyID, then N in bit 0 and wGuid above it, then wPropIdx.
@@ -113,12 +121,23 @@ public sealed class NamedPropertyMap
                 throw new PstFormatException($"The file is damaged: its name-to-ID map gives the index {index}.");
 
             var set = PropertySet(guidAndKind >> 1, guids);
-            var name = (guidAndKind & 1) == 0
-                ? PropertyName.FromLid(set, propertyId)
-                : PropertyName.FromName(set, ReadName(strings, propertyId));
+            PropertyName name;
+            if ((guidAndKind & 1) == 0)
+            {
+                name = PropertyName.FromLid(set, propertyId);
+            }
+            else
+            {
+                if (!read.TryGetValue(propertyId, out string? text))
+                {
+                    text = ReadName(strings, propertyId, ref unread);
+                    read.Add(propertyId, text);
+                }
+                name = PropertyName.FromName(set, text);
+            }
             ushort id = (ushort)(FirstId + index);
-            names.TryAdd(id, name);
-            ids.TryAdd(name, id);
+            // An ID stands for the first name the map gives it: a name given an ID that is taken does not lead to it.
+            if (names.TryAdd(id, name)) ids.TryAdd(name, id);
         }
         return new NamedPropertyMap(names, ids);
     }
@@ -157,14 +176,18 @@ public sealed class NamedPropertyMap
         }
     }
 
-    // A name in the string stream (MS-PST 2.4.7.4): its length in bytes, then the name in UTF-16LE.
-    private static string ReadName(byte[] strings, uint offset)
+    // A name in the string stream (MS-PST 2.4.7.4): its length in bytes, then the name in UTF-16LE. Each name has a
+    // place of its own in the stream; what is read is counted against what the stream holds (see Read).
+    private static string ReadName(byte[] strings, uint offset, ref long unread)
     {
         if (offset > (uint)strings.Length - 4 || strings.Length < 4)
             throw new PstFormatException("The file is damaged: its name-to-ID map refers to a name outside its string stream.");
         uint length = BinaryPrimitives.ReadUInt32LittleEndian(strings.AsSpan((int)offset));
         if (length > (uint)strings.Length - offset - 4)
             throw new PstFormatException("The file is damaged: a name of its name-to-ID map runs past its string stream.");
+        unread -= 4 + (long)length;
+        if (unread < 0)
+            throw new PstFormatException("The file is damaged: the names of its name-to-ID map overlap.");
         return Encoding.Unicode.GetString(strings, (int)offset + 4, (int)length);
     }
 }

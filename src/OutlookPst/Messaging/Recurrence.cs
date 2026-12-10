@@ -81,7 +81,10 @@ public sealed class Recurrence
     public DayOfWeek FirstDayOfWeek { get; set; } = DayOfWeek.Sunday;
     /// <summary>The starts (UTC), according to the pattern, of the occurrences that were deleted.</summary>
     public System.Collections.Generic.List<DateTime> DeletedOccurrencesUtc { get; } = new System.Collections.Generic.List<DateTime>();
-    /// <summary>The occurrences that were moved or renamed.</summary>
+    /// <summary>
+    /// The occurrences that were moved or renamed. The format holds 65535 of them, with subjects and locations of up
+    /// to 65534 characters: of more, the first by their original start are written, and longer texts are cut.
+    /// </summary>
     public System.Collections.Generic.List<RecurrenceException> Exceptions { get; } = new System.Collections.Generic.List<RecurrenceException>();
 
     /// <summary>Frequency.</summary>

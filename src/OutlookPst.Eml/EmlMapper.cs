@@ -45,6 +45,7 @@ public static class EmlMapper
     /// <param name="receivedUtc">Override for delivery time; defaults to the message Date header.</param>
     /// <param name="sentUtc">Override for submit time; defaults to the message Date header.</param>
     /// <param name="flags">Override for message flags (defaults to read).</param>
+    /// <exception cref="FormatException">The bytes are no message MimeKit can read, as when they hold no headers.</exception>
     public static MessageItem ToMessageItem(byte[] eml, DateTime? receivedUtc = null, DateTime? sentUtc = null, int? flags = null)
     {
         if (eml == null) throw new ArgumentNullException(nameof(eml));
@@ -250,6 +251,7 @@ public static class EmlMapper
     /// <param name="flags">Override for message flags; null marks the message as read.</param>
     /// <param name="streamAttachmentsOver">The decoded size in bytes above which an attachment is
     /// streamed from the file; smaller ones are stored by value. See <see cref="DefaultStreamThreshold"/>.</param>
+    /// <exception cref="FormatException">The file is no message MimeKit can read, as when it holds no headers.</exception>
     public static MessageItem ToMessageItemFromFile(string path, DateTime? receivedUtc, DateTime? sentUtc, int? flags, long streamAttachmentsOver)
     {
         if (path == null) throw new ArgumentNullException(nameof(path));

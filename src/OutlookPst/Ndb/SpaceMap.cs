@@ -181,6 +181,9 @@ internal sealed class SpaceMap
     /// <summary>Gives up space the file as it was uses; it is marked free once the new header is written.</summary>
     public void Release(long offset, int size)
     {
+        // Space beyond the end the file had is space this change took: giving it up would free what it just wrote.
+        if (offset > InitialFileEnd - size)
+            throw new PstFormatException($"The file is damaged: {size} bytes at 0x{offset:X} it gives up lie beyond its end.");
         Locate(offset, size);
         _released.Add((offset, size));
     }

@@ -183,6 +183,9 @@ public sealed class NdbWriter : NdbOutput
             BrefBbt = new Bref(bbtRoot.Bid, (ulong)bbtRoot.Ib),
             Rgnid = BuildRgnid(),
         };
+        // What the header names reaches the disk before the header does: a file cut short by a power loss must not
+        // have a header that names B-trees it does not hold.
+        _output.FlushToDisk();
         _output.PatchAt(0, HeaderWriter.Serialize(header));
         _output.Flush();
         return header;

@@ -24,15 +24,19 @@ internal static class PstPartCompressor
         try
         {
             using (var zipStream = new FileStream(tempZipPath, FileMode.Create, FileAccess.ReadWrite))
-            using (var archive = new ZipArchive(zipStream, ZipArchiveMode.Create))
             {
-                var entry = archive.CreateEntry(Path.GetFileName(pstPath), CompressionLevel.Optimal);
-                using (var entryStream = entry.Open())
-                using (var source = new FileStream(pstPath, FileMode.Open, FileAccess.Read, FileShare.Read))
-                    await source.CopyToAsync(entryStream).ConfigureAwait(false);
+                using (var archive = new ZipArchive(zipStream, ZipArchiveMode.Create, leaveOpen: true))
+                {
+                    var entry = archive.CreateEntry(Path.GetFileName(pstPath), CompressionLevel.Optimal);
+                    using (var entryStream = entry.Open())
+                    using (var source = new FileStream(pstPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                        await source.CopyToAsync(entryStream).ConfigureAwait(false);
+                }
+                // On the disk before it takes its name and the part goes: after a power loss, the name must not
+                // stand for an archive that was never written, with the part already deleted.
+                zipStream.Flush(flushToDisk: true);
             }
-            if (File.Exists(zipPath)) File.Delete(zipPath);
-            File.Move(tempZipPath, zipPath);
+            File.Move(tempZipPath, zipPath, overwrite: true);
             File.Delete(pstPath);
         }
         catch

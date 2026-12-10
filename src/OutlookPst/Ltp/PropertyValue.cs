@@ -1,5 +1,6 @@
 using System;
 using System.Buffers.Binary;
+using System.Globalization;
 using System.IO;
 using System.Text;
 using OutlookPst.Foundation;
@@ -300,9 +301,18 @@ public sealed class PropertyValue
     private static DateTime ToAppTime(ReadOnlySpan<byte> span)
     {
         double days = BinaryPrimitives.ReadDoubleLittleEndian(span);
-        // DateTime.FromOADate takes days from about -657435 (year 100) to 2958465 (year 9999).
-        if (!(days > -657435.0 && days < 2958466.0))
-            throw new PstFormatException($"The file is damaged: {days} is not a time.");
-        return DateTime.FromOADate(days);
+        // DateTime.FromOADate takes days from about -657435 (year 100) to 2958465 (year 9999). It rounds to the
+        // millisecond first, so a few values just below the end round to the end of the year 9999 and are refused too.
+        if (days > -657435.0 && days < 2958466.0)
+        {
+            try
+            {
+                return DateTime.FromOADate(days);
+            }
+            catch (ArgumentException)
+            {
+            }
+        }
+        throw new PstFormatException($"The file is damaged: {days.ToString("R", CultureInfo.InvariantCulture)} is not a time.");
     }
 }

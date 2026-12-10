@@ -36,10 +36,11 @@ public sealed class PstMessage
     private IReadOnlyList<PstAttachment>? _attachments;
     private byte[]? _rtf;
 
-    internal PstMessage(PstStore store, Node node)
+    internal PstMessage(PstStore store, Node node, int attachedDepth = 0)
     {
         Store = store;
         Node = node;
+        AttachedDepth = attachedDepth;
         Properties = PropertyContext.Read(node);
         Encoding = (ValueReader.Int32(Find(MessageCodepageId)) is { } codePage ? CodePages.Find(codePage) : null) ?? store.AnsiEncoding;
     }
@@ -52,6 +53,9 @@ public sealed class PstMessage
 
     /// <summary>Whether the message is attached to another message rather than in a folder.</summary>
     public bool IsAttached => Node.IsSubnode;
+
+    /// <summary>How many messages this one is attached in: 0 for a message in a folder.</summary>
+    internal int AttachedDepth { get; }
 
     /// <summary>The properties of the message, for those the members of this class do not give.</summary>
     public PropertyContext Properties { get; }

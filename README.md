@@ -104,7 +104,9 @@ properties the API does not name.
 
 A damaged file is reported as `PstFormatException`, a value larger than `PstReadOptions.MaxValueLength` (256 MB by
 default) as `PstValueTooLargeException`; both are `IOException`s. Checksums are verified unless
-`PstReadOptions.VerifyChecksums` is turned off, which lets more of a damaged file be read.
+`PstReadOptions.VerifyChecksums` is turned off, which lets more of a damaged file be read. A walk down `GetFolders`
+or `OpenMessage`, or up `Parent`, ends on a damaged file too: a folder listed below itself is left out, and a ring of
+parents or messages attached in one another more than 100 deep are reported as damage.
 
 ## Reporting on a PST or OST
 

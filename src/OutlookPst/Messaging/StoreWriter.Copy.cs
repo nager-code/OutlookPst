@@ -610,7 +610,9 @@ public sealed partial class StoreWriter
                 names.Add(current.Name);
                 current = byNid.TryGetValue(current.ParentNid.Value, out var parent) ? parent : null;
             }
-            if (current != _topState || names.Count == 0) continue;
+            // A folder whose name a path cannot give, empty or with the separator of paths in it, keeps its role in
+            // the copy, but not in the parts after it.
+            if (current != _topState || names.Count == 0 || !names.TrueForAll(FolderPath.CanName)) continue;
             names.Reverse();
             yield return (FolderPath.FromNames(names.ToArray()), kind);
         }
