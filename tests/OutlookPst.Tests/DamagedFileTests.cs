@@ -101,6 +101,90 @@ public sealed class DamagedFileTests : IDisposable
     }
 
     [Fact]
+    public void Subnode_lists_that_name_one_list_again_and_again_are_not_copied_without_end()
+    {
+        // Four lists of 340 entries, each entry naming the list below: 340 to the third paths lead to the last list,
+        // from a file of a few kilobytes. Copied as named, that would be 39 million lists of 8 KB.
+        var path = WriteNodes("shared-lists.pst", ndb =>
+        {
+            var data = ndb.AddBlock([1, 2, 3]);
+            var below = new Bid(0);
+            for (int level = 0; level < 4; level++)
+            {
+                var entries = Enumerable.Range(0, SubnodeBlockBuilder.MaxSlEntries)
+                    .Select(i => new SlEntry(new Nid(NidType.Attachment, (uint)(i + 1)), data, below)).ToList();
+                below = ndb.AddBlock(SubnodeBlockBuilder.BuildSlBlock(entries), isInternal: true);
+            }
+            ndb.AddNode(new Nid(NidType.NormalMessage, 1), data, below, Nid.RootFolder);
+        });
+
+        using var source = PstFile.Open(path);
+        var node = source.Nodes.EnumerateNodes().Single();
+        using var target = new PstOutputStream(new MemoryStream());
+        var copier = new NodeCopier(source.Nodes, new NdbWriter(target));
+        var ex = Assert.Throws<PstFormatException>(() => copier.CopyNode(node));
+        Assert.Contains("more than once below one node", ex.Message);
+        // A list named once below each of two nodes is copied for each of them.
+        var single = WriteNodes("one-list-two-nodes.pst", ndb =>
+        {
+            var data = ndb.AddBlock([1, 2, 3]);
+            var list = ndb.AddBlock(SubnodeBlockBuilder.BuildSlBlock([new SlEntry(new Nid(NidType.Attachment, 1), data, new Bid(0))]), isInternal: true);
+            ndb.AddNode(new Nid(NidType.NormalMessage, 1), data, list, Nid.RootFolder);
+            ndb.AddNode(new Nid(NidType.NormalMessage, 2), data, list, Nid.RootFolder);
+        });
+        using var shared = PstFile.Open(single);
+        var again = new NodeCopier(shared.Nodes, new NdbWriter(new PstOutputStream(new MemoryStream())));
+        foreach (var each in shared.Nodes.EnumerateNodes()) again.CopyNode(each);
+        Assert.Equal(12, again.BytesCopied);
+    }
+
+    [Fact]
+    public void Nodes_that_all_name_the_same_data_are_not_copied_past_four_times_the_file()
+    {
+        // 3000 nodes name one data tree of 100 blocks, 800 KB: a file of 1 MB whose copy would write 2.4 GB. A copy
+        // stops at four times the size of the file and 64 MB more.
+        var path = WriteNodes("shared-data.pst", ndb =>
+        {
+            var block = new byte[8000];
+            var blocks = Enumerable.Range(0, 100).Select(_ => ndb.AddBlock(block)).ToList();
+            var tree = DataTreeBuilder.BuildFromWrittenBlocks(ndb, blocks, blocks.Select(_ => block.Length).ToList());
+            for (uint i = 1; i <= 3000; i++) ndb.AddNode(new Nid(NidType.NormalMessage, i), tree, new Bid(0), Nid.RootFolder);
+        });
+
+        using var source = PstFile.Open(path);
+        long length = new FileInfo(path).Length;
+        Assert.True(length < 2 << 20, $"The file has {length} bytes.");
+        var copied = _dir.File("copy.pst");
+        using var output = new PstOutputStream(new FileStream(copied, FileMode.Create, FileAccess.ReadWrite));
+        var copier = new NodeCopier(source.Nodes, new NdbWriter(output));
+        int nodes = 0;
+        var ex = Assert.Throws<PstFormatException>(() =>
+        {
+            foreach (var node in source.Nodes.EnumerateNodes())
+            {
+                copier.CopyNode(node);
+                nodes++;
+            }
+        });
+        Assert.Contains("four times the size of the file", ex.Message);
+        Assert.True(copier.BytesCopied <= length * 4 + (64 << 20), $"{copier.BytesCopied} bytes were copied.");
+        Assert.InRange(nodes, 10, 3000 - 1);
+    }
+
+    // A file of nothing but blocks and nodes: the node database, without a store above it.
+    private string WriteNodes(string name, Action<NdbWriter> fill)
+    {
+        var path = _dir.File(name);
+        using (var output = new PstOutputStream(new FileStream(path, FileMode.Create, FileAccess.ReadWrite)))
+        {
+            var writer = new NdbWriter(output);
+            fill(writer);
+            writer.Finalize();
+        }
+        return path;
+    }
+
+    [Fact]
     public void A_damaged_header_is_found_by_its_checksum()
     {
         var path = _dir.File("mixed.pst");
