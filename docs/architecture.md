@@ -15,6 +15,13 @@ it, and each type names the section of the specification it implements, so the c
  Foundation  identifiers (NID, BID, BREF, HID), constants, CRC, little-endian I/O
 ```
 
+Public are the reading side of the lower layers (`PstFile`, `NdbReader`, `PropertyContext`, `TableContext` and the
+identifiers), the messaging layer as callers use it (store, folders, messages, the item models and
+`PstExportSession`), and the inspection. The writing side of every layer (`NdbWriter`, the builders, `StoreWriter`)
+and the raw structures of the format (`PstHeader`, `Block`, the heap and its B-tree) are internal, so they can change
+without breaking callers. `src/*/PublicAPI.*.txt` list the public API, and the build checks that the list and the
+code agree.
+
 ## The writer
 
 The writer streams a new file from front to back:
@@ -310,7 +317,12 @@ cannot starve it.
 
 The libraries set `IsAotCompatible`, which turns on the trimming, AOT and single-file analyzers; CI treats every
 warning as an error. `tests/OutlookPst.AotSmoke` is published with Native AOT in CI, with every trimming and AOT
-warning of every assembly as an error, and has to run without error on Linux and Windows.
+warning of every assembly as an error, and has to run without error on Linux, Windows and macOS.
+
+The libraries also build with the recommended code analysis rules (`AnalysisMode` `Recommended`), so a new finding
+fails CI as well. `src/Directory.Build.props` lists the few rules that are off and why: they are about style or about
+names of the public API that follow MS-PST and MAPI. A finding kept on purpose is suppressed where it is, with its
+reason.
 
 [MS-PST]: https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-pst/
 [MS-OXOSFLD]: https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxosfld/

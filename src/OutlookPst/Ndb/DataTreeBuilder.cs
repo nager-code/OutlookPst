@@ -10,7 +10,7 @@ namespace OutlookPst.Ndb;
 /// are written directly; larger ones are split across data blocks referenced by an XBLOCK, and very
 /// large ones use an XXBLOCK over multiple XBLOCKs. Returns the BID the node/subnode references.
 /// </summary>
-public static class DataTreeBuilder
+internal static class DataTreeBuilder
 {
     private const int LeafData = PstConstants.MaxBlockDataSize; // 8176
     private const int MaxBidsPerXBlock = (PstConstants.MaxBlockDataSize - 8) / 8; // 1021

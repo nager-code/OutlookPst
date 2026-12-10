@@ -138,11 +138,11 @@ public sealed class PstFolder
     {
         // A folder without a hierarchy table has no subfolders: some writers leave the table out then.
         var tableNid = new Nid(NidType.HierarchyTable, Nid.Index);
-        if (!Store.File.Nodes.TryGetNode(tableNid, out var node)) return new List<PstFolder>();
+        if (!Store.File.Nodes.TryGetNode(tableNid, out var node)) return new List<PstFolder>().AsReadOnly();
         var table = TableContext.Read(node);
         // Not sized from the number of rows, which a damaged table can claim. A folder the table lists twice is one
         // folder; and the folder itself, or a folder it is in, is none of its subfolders: a walk down the tree would
-        // go round without end.
+        // go round without end. A tree that is only deep is read to its bottom.
         var folders = new List<PstFolder>();
         var listed = new HashSet<uint>();
         for (var above = this; above != null; above = above._parent) listed.Add(above.Nid.Value);
@@ -151,7 +151,8 @@ public sealed class PstFolder
             if (listed.Add(row.RowId))
                 folders.Add(new PstFolder(Store, new Nid(row.RowId), this));
         }
-        return folders;
+        // Read-only, so a caller that casts the result back to List cannot change the cached subfolders.
+        return folders.AsReadOnly();
     }
 
     private IEnumerable<PstMessageSummary> EnumerateTable(NidType type)

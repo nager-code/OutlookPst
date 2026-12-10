@@ -10,13 +10,13 @@ namespace OutlookPst.Ltp;
 /// the node is one page of the heap, with a page map at its end that gives where each item starts and ends. The
 /// pages are read and their maps checked when the heap is read; items are slices of the pages.
 /// </summary>
-public sealed class HeapOnNode
+internal sealed class HeapOnNode
 {
     /// <summary>The signature of a heap (<c>bSig</c> in HNHDR).</summary>
     public const byte Signature = 0xEC;
 
-    private const int FirstHeaderSize = 12; // HNHDR: ibHnpm, bSig, bClientSig, hidUserRoot, rgbFillLevel
-    private const int PageHeaderSize = 2;   // HNPAGEHDR and HNBITMAPHDR both start with ibHnpm
+    private const int FirstHeaderSize = HeapPages.FirstHeaderSize;
+    private const int PageHeaderSize = HeapPages.PageHeaderSize; // HNBITMAPHDR, too, starts with ibHnpm
 
     private readonly FormatLayout _layout;
     private readonly byte[][] _pages;

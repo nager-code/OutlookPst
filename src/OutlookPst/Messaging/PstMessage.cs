@@ -22,8 +22,6 @@ namespace OutlookPst.Messaging;
 /// </remarks>
 public sealed class PstMessage
 {
-    private static readonly Nid RecipientTable = new Nid(0x692);
-    private static readonly Nid AttachmentTable = new Nid(0x671);
 
     private const ushort SubjectPrefixId = 0x003D;
     private const ushort NormalizedSubjectId = 0x0E1D;
@@ -284,20 +282,24 @@ public sealed class PstMessage
     private IReadOnlyList<PstRecipient> ReadRecipients()
     {
         var result = new List<PstRecipient>();
-        if (!Node.TryGetSubnode(RecipientTable, out var node)) return result;
-        foreach (var row in TableContext.Read(node).Rows)
-            result.Add(PstRecipient.Read(row, Encoding));
-        return result;
+        if (Node.TryGetSubnode(Nid.RecipientTable, out var node))
+            foreach (var row in TableContext.Read(node).Rows)
+                result.Add(PstRecipient.Read(row, Encoding));
+        // Read-only, so a caller that casts the result back to List cannot clear the cached recipients.
+        return result.AsReadOnly();
     }
 
     private IReadOnlyList<PstAttachment> ReadAttachments()
     {
         var result = new List<PstAttachment>();
-        if (!Node.TryGetSubnode(AttachmentTable, out var node)) return result;
-        foreach (var row in TableContext.Read(node).Rows)
-            result.Add(new PstAttachment(this, new Nid(row.RowId)));
-        result.Sort(static (a, b) => a.Nid.Index.CompareTo(b.Nid.Index));
-        return result;
+        if (Node.TryGetSubnode(Nid.AttachmentTable, out var node))
+        {
+            foreach (var row in TableContext.Read(node).Rows)
+                result.Add(new PstAttachment(this, new Nid(row.RowId)));
+            result.Sort(static (a, b) => a.Nid.Index.CompareTo(b.Nid.Index));
+        }
+        // Read-only, so a caller that casts the result back to List cannot hide the cached attachments.
+        return result.AsReadOnly();
     }
 
     private byte[]? CompressedRtfBody()

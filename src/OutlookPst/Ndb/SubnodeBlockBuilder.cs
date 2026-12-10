@@ -6,7 +6,7 @@ using OutlookPst.Foundation;
 namespace OutlookPst.Ndb;
 
 /// <summary>An entry in a leaf subnode block (SLENTRY). MS-PST 2.2.2.8.3.3.1.1.</summary>
-public readonly struct SlEntry
+internal readonly struct SlEntry
 {
     /// <summary>The subnode's local NID (the BTree key within the node's subnode tree).</summary>
     public Nid Nid { get; }
@@ -25,7 +25,7 @@ public readonly struct SlEntry
 }
 
 /// <summary>An entry in an intermediate subnode block (SIENTRY). MS-PST 2.2.2.8.3.3.2.1.</summary>
-public readonly struct SiEntry
+internal readonly struct SiEntry
 {
     /// <summary>The key: the smallest NID in the SLBLOCK this entry points to.</summary>
     public Nid Nid { get; }
@@ -46,7 +46,7 @@ public readonly struct SiEntry
 /// All of them are internal blocks (staged with the internal flag set). Entries are sorted by NID.
 /// The format knows no level above the SIBLOCK.
 /// </summary>
-public static class SubnodeBlockBuilder
+internal static class SubnodeBlockBuilder
 {
     private const int HeaderSize = 8;   // btype + cLevel + cEnt + dwPadding
     private const int EntrySize = 24;   // nid + bidData + bidSub

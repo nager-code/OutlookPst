@@ -113,10 +113,9 @@ public sealed class Property
     {
         if (values == null) throw new ArgumentNullException(nameof(values));
 
-        var encoded = values;
         int size = 4 + 4 * values.Count;
         for (int i = 0; i < values.Count; i++)
-            size += encoded[i].Length;
+            size += values[i].Length;
 
         var data = new byte[size];
         BitConverter.GetBytes(values.Count).CopyTo(data, 0);
@@ -124,8 +123,8 @@ public sealed class Property
         for (int i = 0; i < values.Count; i++)
         {
             BitConverter.GetBytes(offset).CopyTo(data, 4 + 4 * i);
-            encoded[i].CopyTo(data, offset);
-            offset += encoded[i].Length;
+            values[i].CopyTo(data, offset);
+            offset += values[i].Length;
         }
         return data;
     }

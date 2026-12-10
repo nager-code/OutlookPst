@@ -16,6 +16,11 @@
     <Using Include="Xunit" />
   </ItemGroup>
   <ItemGroup>
+    <!-- ReadmeTests compares the examples of the README with the compiled copy of them. -->
+    <EmbeddedResource Include="..\..\README.md" LogicalName="README.md" />
+    <EmbeddedResource Include="ReadmeSamples.cs" LogicalName="ReadmeSamples.cs" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\..\src\OutlookPst\OutlookPst.csproj" />
     <ProjectReference Include="..\..\src\OutlookPst.Eml\OutlookPst.Eml.csproj" />
     <ProjectReference Include="..\..\src\OutlookPst.Pim\OutlookPst.Pim.csproj" />

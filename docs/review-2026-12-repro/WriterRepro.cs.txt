@@ -1,0 +1,381 @@
+using System.Diagnostics;
+using OutlookPst.Foundation;
+using OutlookPst.Messaging;
+using OutlookPst.Tests.Support;
+
+namespace OutlookPst.Tests;
+
+/// <summary>Reproductions for the review findings (writer side). Each test asserts the behaviour the review CLAIMS.</summary>
+public sealed class VerifyWriterTests : IDisposable
+{
+    private readonly TempDirectory _dir = new();
+    private readonly ITestOutputHelper _out;
+    public VerifyWriterTests(ITestOutputHelper output) => _out = output;
+    public void Dispose() => _dir.Dispose();
+
+    private static readonly DateTime Epoch = new(1601, 1, 1);
+    private static (uint endType, uint count, DateTime start, DateTime end) DailyFields(byte[] blob) =>
+        (BitConverter.ToUInt32(blob, 22), BitConverter.ToUInt32(blob, 26),
+         Epoch.AddMinutes(BitConverter.ToUInt32(blob, 42)), Epoch.AddMinutes(BitConverter.ToUInt32(blob, 46)));
+
+    // ---- 1.1 ----
+    [Fact]
+    public void R11_daily_series_until_2035_gets_cut_at_5000()
+    {
+        var start = new DateTime(2015, 1, 1, 9, 0, 0, DateTimeKind.Utc);
+        var r = new Recurrence { Frequency = RecurrenceFrequency.Daily, End = RecurrenceEnd.ByDate, UntilUtc = new DateTime(2035, 1, 1, 0, 0, 0, DateTimeKind.Utc) };
+        var f = DailyFields(RecurrenceBuilder.Build(r, start, start.AddHours(1)));
+        _out.WriteLine($"ByDate: endType={f.endType:X} count={f.count} start={f.start:yyyy-MM-dd} end={f.end:yyyy-MM-dd}");
+        Assert.Equal(5000u, f.count);
+        Assert.Equal(new DateTime(2028, 9, 8), f.end);
+
+        var r2 = new Recurrence { Frequency = RecurrenceFrequency.Daily, End = RecurrenceEnd.AfterCount, Count = 8000 };
+        var f2 = DailyFields(RecurrenceBuilder.Build(r2, start, start.AddHours(1)));
+        _out.WriteLine($"AfterCount: count={f2.count} end={f2.end:yyyy-MM-dd}");
+        Assert.Equal(8000u, f2.count);
+        Assert.Equal(new DateTime(2028, 9, 8), f2.end);
+
+        Assert.Equal(5000, RecurrenceBuilder.GetOccurrenceStartsUtc(r, start, PstTimeZone.Utc, 100000).Count);
+
+        // weekly on working days, until 2040
+        var r3 = new Recurrence { Frequency = RecurrenceFrequency.Weekly, Days = RecurrenceDays.Monday | RecurrenceDays.Tuesday | RecurrenceDays.Wednesday | RecurrenceDays.Thursday | RecurrenceDays.Friday,
+            End = RecurrenceEnd.ByDate, UntilUtc = new DateTime(2040, 1, 1, 0, 0, 0, DateTimeKind.Utc) };
+        var b3 = RecurrenceBuilder.Build(r3, start, start.AddHours(1));
+        _out.WriteLine($"Weekly Mo-Fr until 2040: count={BitConverter.ToUInt32(b3, 30)} end={Epoch.AddMinutes(BitConverter.ToUInt32(b3, 50)):yyyy-MM-dd}");
+    }
+
+    // ---- 1.5 ----
+    [Fact]
+    public void R15_resume_takes_a_stale_zip_for_a_finished_part()
+    {
+        var path = _dir.File("exp.pst");
+        File.WriteAllText(path + ".zip", "left over by an earlier export, not even a zip");
+        PstExportResult result;
+        using (var session = PstExportSession.Resume(path))
+        {
+            session.AddMessage("Inbox", StoreWriterTests.Mail("after resume", read: true));
+            result = session.Complete();
+        }
+        _out.WriteLine(string.Join(", ", result.Parts.Select(p => Path.GetFileName(p.Name))));
+        Assert.False(File.Exists(path));                       // part 1 was never written
+        Assert.Equal("exp-002.pst", Path.GetFileName(Assert.Single(result.Parts).Name));
+    }
+
+    [Fact]
+    public void R15_resume_takes_parts_of_an_earlier_export_for_its_own_and_only_checks_magic()
+    {
+        var path = _dir.File("exp.pst");
+        // An earlier, completed, compressed export with three parts.
+        using (var old = PstExportSession.CreateResumable(path, compress: true))
+        {
+            for (int i = 0; i < 3; i++) { old.AddMessage("Inbox", StoreWriterTests.Mail($"OLD {i}", read: true)); if (i < 2) old.Checkpoint(); }
+            _out.WriteLine("old run: " + string.Join(", ", old.Complete().Parts.Select(p => Path.GetFileName(p.Name))));
+        }
+        Assert.True(File.Exists(_dir.File("exp-003.pst.zip")));
+        // A new export to the same place that checkpoints part 1 and "crashes" in part 2.
+        var crashed = PstExportSession.CreateResumable(path, compress: true);
+        crashed.AddMessage("Inbox", StoreWriterTests.Mail("NEW 0", read: true));
+        crashed.Checkpoint()!.WhenReady.Wait();
+        crashed.AddMessage("Inbox", StoreWriterTests.Mail("NEW 1", read: true));
+        Thread.Sleep(300);
+        // no Complete, no Dispose: the process died here.
+        _out.WriteLine("on disk at the crash: " + string.Join(", ", Directory.GetFiles(_dir.Path).Select(Path.GetFileName).Order()));
+        using (var resumed = PstExportSession.Resume(path, compress: true))
+        {
+            resumed.AddMessage("Inbox", StoreWriterTests.Mail("NEW 1", read: true)); // replayed
+            var parts = resumed.Complete().Parts.Select(p => Path.GetFileName(p.Name)).ToList();
+            _out.WriteLine("resumed run wrote: " + string.Join(", ", parts));
+            Assert.Equal(["exp-004.pst.zip"], parts);   // parts 2 and 3 of the OLD export were taken for finished parts of this one
+        }
+        _out.WriteLine("on disk at the end: " + string.Join(", ", Directory.GetFiles(_dir.Path).Select(Path.GetFileName).Order()));
+        GC.KeepAlive(crashed);
+
+        // "!BDN" + rubbish counts as a finished part:
+        var fake = _dir.File("fake.pst");
+        File.WriteAllBytes(fake, [0x21, 0x42, 0x44, 0x4E, 1, 2, 3]);
+        using (var s = PstExportSession.Resume(fake))
+        {
+            s.AddMessage("Inbox", StoreWriterTests.Mail("x", read: true));
+            Assert.Equal("fake-002.pst", Path.GetFileName(Assert.Single(s.Complete().Parts).Name));
+        }
+    }
+
+    // ---- 1.6 ----
+    [Fact]
+    public void R16_first_typed_item_sets_the_class_of_deleted_items_and_of_a_mail_folder()
+    {
+        var path = _dir.File("class.pst");
+        using (var session = Pst.Create(path))
+        {
+            session.AddContact("Deleted Items", new ContactItem { DisplayName = "Deleted Contact", Email = "a@example.com" });
+            session.AddMessage("Deleted Items", StoreWriterTests.Mail("deleted mail", read: true));
+            session.AddMessage("Inbox", StoreWriterTests.Mail("mail", read: true));     // no class given
+            session.AddAppointment("Inbox", new AppointmentItem { Subject = "Appt", StartUtc = SampleStores.March, EndUtc = SampleStores.March.AddHours(1) });
+            session.SetSpecialFolder("Posteingang", SpecialFolder.Inbox);               // role first -> IPF.Note
+            session.AddAppointment("Posteingang", new AppointmentItem { Subject = "Appt", StartUtc = SampleStores.March, EndUtc = SampleStores.March.AddHours(1) });
+            Assert.Empty(session.Complete().Failures);
+        }
+        using var pst = PstFile.Open(path);
+        var top = pst.Store.IpmSubtree!;
+        foreach (var f in top.GetFolders()) _out.WriteLine($"{f.Name}: class={f.ContainerClass ?? "(none)"} role={f.SpecialFolder}");
+        Assert.Equal("IPF.Contact", pst.Store.GetSpecialFolder(SpecialFolder.DeletedItems)!.ContainerClass);
+        Assert.Equal("IPF.Appointment", top.GetFolders().Single(f => f.Name == "Inbox").ContainerClass);
+        Assert.Equal("IPF.Note", top.GetFolders().Single(f => f.Name == "Posteingang").ContainerClass);
+    }
+
+    [Fact]
+    public void R16_update_session_gives_an_existing_classless_folder_a_class()
+    {
+        var path = _dir.File("upd.pst");
+        Pst.Write(path, top => top.AddFolder("Stuff").AddMessage(StoreWriterTests.Mail("mail", read: true)));
+        using (var pst = PstFile.Open(path))
+        {
+            Assert.Null(pst.Store.IpmSubtree!.GetFolders().Single(f => f.Name == "Stuff").ContainerClass);
+            Assert.Null(pst.Store.GetSpecialFolder(SpecialFolder.DeletedItems)!.ContainerClass);
+        }
+        using (var session = PstExportSession.Update(path))
+        {
+            session.AddNote("Stuff", new NoteItem { Body = "note" });
+            session.AddTask("Deleted Items", new TaskItem { Subject = "task" });
+            Assert.Empty(session.Complete().Failures);
+        }
+        using (var pst = PstFile.Open(path))
+        {
+            Assert.Equal("IPF.StickyNote", pst.Store.IpmSubtree!.GetFolders().Single(f => f.Name == "Stuff").ContainerClass);
+            Assert.Equal("IPF.Task", pst.Store.GetSpecialFolder(SpecialFolder.DeletedItems)!.ContainerClass);
+        }
+    }
+
+    // ---- 1.8 ----
+    [Fact]
+    public void R18_update_by_english_name_makes_a_second_folder_next_to_the_localized_inbox()
+    {
+        var path = _dir.File("de.pst");
+        Pst.Write(path, top =>
+        {
+            var inbox = top.AddFolder("Posteingang");
+            inbox.SpecialFolder = SpecialFolder.Inbox;
+            inbox.AddMessage(StoreWriterTests.Mail("alt", read: true));
+        });
+        using (var session = PstExportSession.Update(path))
+        {
+            session.AddMessage("Inbox", StoreWriterTests.Mail("neu", read: true));
+            Assert.Empty(session.Complete().Failures);
+        }
+        using var pst = PstFile.Open(path);
+        var names = pst.Store.IpmSubtree!.GetFolders().Select(f => $"{f.Name}({f.ContentCount},{f.SpecialFolder})").ToList();
+        _out.WriteLine(string.Join(", ", names));
+        Assert.Equal(1, pst.Store.GetSpecialFolder(SpecialFolder.Inbox)!.ContentCount);
+        Assert.Equal(1, pst.Store.IpmSubtree!.GetFolders().Single(f => f.Name == "Inbox").ContentCount);
+
+        // workaround that exists today: path from the names of the role folder
+        var folder = pst.Store.GetSpecialFolder(SpecialFolder.Inbox)!;
+        var chain = new List<string>();
+        for (var f = folder; f != null && f.Nid != pst.Store.IpmSubtree!.Nid; f = f.Parent) chain.Insert(0, f.Name);
+        Assert.Equal(["Posteingang"], chain);
+    }
+
+    // ---- 2.5 ----
+    [Fact]
+    public void R25_spool_file_is_a_visible_directory_entry_while_open_and_unlinking_early_works()
+    {
+        var spoolDir = _dir.File("spool");
+        Directory.CreateDirectory(spoolDir);
+        using (var spool = new RowSpool(spoolDir))
+        {
+            spool.Append([new ContentsRow { RowId = 1, MessageClass = "IPM.Note", Subject = "Secret subject", Sender = "s", DisplayTo = "t", DisplayCc = "", ConversationTopic = "x" }]);
+            var files = Directory.GetFiles(spoolDir);
+            _out.WriteLine(string.Join(", ", files.Select(Path.GetFileName)) + " mode=" + (OperatingSystem.IsWindows() ? "" : File.GetUnixFileMode(files[0]).ToString()));
+            Assert.Single(files);     // on Linux a kill -9 now leaves this
+        }
+        Assert.Empty(Directory.GetFiles(spoolDir));
+
+        // the proposed fix: unlink right after creating; reading and writing go on, Dispose does not throw
+        if (!OperatingSystem.IsWindows())
+        {
+            var p = Path.Combine(spoolDir, "x.tmp");
+            using (var fs = new FileStream(p, new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.ReadWrite, Share = FileShare.None, Options = FileOptions.DeleteOnClose }))
+            {
+                File.Delete(p);
+                Assert.Empty(Directory.GetFiles(spoolDir));
+                fs.Write(new byte[100_000]); fs.Flush(); fs.Position = 0;
+                Assert.Equal(100_000, fs.Read(new byte[100_000]));
+            }
+        }
+    }
+
+    // ---- queueCapacity ----
+    [Fact]
+    public void S3_queue_capacity_zero_is_refused_after_the_output_was_opened()
+    {
+        var path = _dir.File("q.pst");
+        Assert.Throws<ArgumentOutOfRangeException>(() => Pst.Create(path, queueCapacity: 0));
+        _out.WriteLine($"file exists: {File.Exists(path)}, length {(File.Exists(path) ? new FileInfo(path).Length : -1)}");
+        Assert.True(File.Exists(path));
+        if (OperatingSystem.IsLinux())
+        {
+            bool open = Directory.GetFiles("/proc/self/fd").Any(fd => { try { return new FileInfo(fd).LinkTarget == path; } catch { return false; } });
+            _out.WriteLine($"handle still open: {open}");
+            Assert.True(open);
+        }
+
+        // CreateCopy: the whole copy is written first
+        var src = _dir.File("src.pst");
+        SampleStores.WriteLarge(src);
+        var copy = _dir.File("copy.pst");
+        using var source = PstFile.Open(src);
+        long seen = -1;
+        var watcher = new Thread(() => { });
+        Assert.Throws<ArgumentOutOfRangeException>(() => PstExportSession.CreateCopy(source, copy, queueCapacity: 0));
+        _out.WriteLine($"copy exists after failure: {File.Exists(copy)}");
+        if (OperatingSystem.IsLinux())
+        {
+            var open = Directory.GetFiles("/proc/self/fd").Select(fd => { try { return new FileInfo(fd).LinkTarget; } catch { return null; } }).Where(t => t != null && t.Contains("copy.pst")).ToList();
+            _out.WriteLine("open handles: " + string.Join(", ", open));
+            foreach (var t in open) { var fdPath = Directory.GetFiles("/proc/self/fd").First(fd => { try { return new FileInfo(fd).LinkTarget == t; } catch { return false; } }); seen = new FileInfo(fdPath).Length; using var s = File.OpenRead(fdPath); _out.WriteLine($"leaked copy handle size {s.Length}, source size {new FileInfo(src).Length}"); }
+        }
+        GC.KeepAlive(seen); GC.KeepAlive(watcher);
+    }
+
+    // ---- Pst.Write ----
+    [Fact]
+    public void S3_pst_write_leaves_a_partial_file_and_makes_a_second_deleted_items()
+    {
+        var bad = _dir.File("bad.pst");
+        var ex = Record.Exception(() => Pst.Write(bad, top =>
+        {
+            var f = top.AddFolder("Inbox");
+            f.AddMessage(StoreWriterTests.Mail("good", read: true));
+            f.AddMessage(new MessageItem { Subject = "old", DeliveryTimeUtc = new DateTime(1500, 1, 1, 0, 0, 0, DateTimeKind.Utc) });
+        }));
+        _out.WriteLine($"{ex?.GetType().Name}: {ex?.Message}");
+        _out.WriteLine($"exists={File.Exists(bad)} length={(File.Exists(bad) ? new FileInfo(bad).Length : -1)}");
+        Assert.NotNull(ex);
+        Assert.True(File.Exists(bad));
+        Assert.ThrowsAny<Exception>(() => { using var p = PstFile.Open(bad); });
+
+        var two = _dir.File("two.pst");
+        Pst.Write(two, top => top.AddFolder("Deleted Items").AddMessage(StoreWriterTests.Mail("x", read: true)));
+        using var pst = PstFile.Open(two);
+        var names = pst.Store.IpmSubtree!.GetFolders().Select(f => $"{f.Name}({f.ContentCount},{f.SpecialFolder})").ToList();
+        _out.WriteLine(string.Join(", ", names));
+        Assert.Equal(2, pst.Store.IpmSubtree!.GetFolders().Count(f => f.Name == "Deleted Items"));
+    }
+
+    // ---- input validation ----
+    [Fact]
+    public async Task S3_invalid_input()
+    {
+        var path = _dir.File("in.pst");
+        using var session = Pst.Create(path);
+        var callerThread = Record.Exception(() => session.AddContact("Contacts", null!));
+        _out.WriteLine($"AddContact(null): {callerThread?.GetType().Name} (thrown on the calling thread)");
+        Assert.IsType<NullReferenceException>(callerThread);
+        session.AddMessage("", StoreWriterTests.Mail("in root", read: true));
+        session.AddMessage(null!, StoreWriterTests.Mail("in root 2", read: true));
+        session.AddMessage("Inbox", new MessageItem { Subject = "year 1500", DeliveryTimeUtc = new DateTime(1500, 1, 1, 0, 0, 0, DateTimeKind.Utc) });
+        var appt = Record.Exception(() => session.AddAppointment("Cal", new AppointmentItem { Subject = "default dates" }));
+        _out.WriteLine($"AddAppointment(default dates): {appt?.GetType().Name} on the calling thread");
+        var result = await session.CompleteAsync();
+        foreach (var f in result.Failures) _out.WriteLine($"failure: {f.Subject}: {f.Error.GetType().Name}: {f.Error.Message}");
+        using var pst = PstFile.Open(path);
+        _out.WriteLine($"top holds {pst.Store.IpmSubtree!.ContentCount} messages");
+        Assert.Equal(2, pst.Store.IpmSubtree!.ContentCount);
+    }
+
+    // ---- throwing progress ----
+    private sealed class Throwing : IProgress<ExportProgress> { public void Report(ExportProgress value) { if (!value.IsCompleted) throw new FormatException("handler bug"); } }
+    private sealed class ThrowingFinal : IProgress<ExportProgress> { public void Report(ExportProgress value) { if (value.IsCompleted) throw new FormatException("handler bug"); } }
+
+    [Fact]
+    public void S3_throwing_progress_handler()
+    {
+        var path = _dir.File("prog.pst");
+        using (var session = Pst.Create(path, progress: new Throwing(), progressInterval: 1))
+        {
+            session.AddMessage("Inbox", StoreWriterTests.Mail("one", read: true));
+            var ex = Record.Exception(() => session.Complete());
+            _out.WriteLine($"{ex?.GetType().Name} / inner {ex?.InnerException?.GetType().Name}; file exists: {File.Exists(path)}");
+            Assert.IsType<InvalidOperationException>(ex);
+            Assert.False(File.Exists(path));
+        }
+        var path2 = _dir.File("prog2.pst");
+        using (var session = Pst.Create(path2, progress: new ThrowingFinal(), progressInterval: 1))
+        {
+            session.AddMessage("Inbox", StoreWriterTests.Mail("one", read: true));
+            var ex = Record.Exception(() => session.Complete());
+            _out.WriteLine($"final: {ex?.GetType().Name}; file exists: {File.Exists(path2)}");
+        }
+    }
+
+    // ---- 1.2: what finalization costs per message ----
+    [Theory]
+    [InlineData(200_000, 1, true)]
+    [InlineData(200_000, 200, true)]
+    [InlineData(200_000, 1, false)]
+    public void R12_bytes_written_by_finalization(int messages, int folders, bool typical)
+    {
+        var path = _dir.File($"fin-{folders}-{typical}.pst");
+        using var file = new FileStream(path, FileMode.Create, FileAccess.ReadWrite);
+        using var output = new PstOutputStream(file);
+        using var store = new StoreWriter();
+        store.Begin(output);
+        var states = Enumerable.Range(0, folders).Select(i => store.GetOrCreateFolder($"F{i}", "IPF.Note")).ToArray();
+        long before0 = output.Position;
+        for (int i = 0; i < messages; i++)
+        {
+            var m = StoreWriterTests.Mail($"Re: Quarterly figures and the plan for next year {i:D6}", read: true);
+            m.Body = new string('x', 2000);
+            m.DisplayTo = "Bob Example; Carol Example";
+            m.Recipients.Add(new RecipientItem { DisplayName = "Bob Example", EmailAddress = "bob@example.com" });
+            if (!typical) { m = StoreWriterTests.Mail($"M{i}", read: true); }   // the smallest mail there is: 2 to 7 characters of subject, no recipients
+            store.AddMessage(states[i % folders], m);
+        }
+        long before = output.Position;
+        store.Complete();
+        long after = output.Position;
+        _out.WriteLine($"{messages} messages (typical={typical}) in {folders} folders: items {(before - before0) / (double)messages:F0} B/msg, finalization {(after - before) / (double)messages:F1} B/msg ({after - before:N0} bytes), file {after:N0}");
+    }
+
+    [Fact]
+    public void R12_finalization_bytes_for_large_attachments()
+    {
+        var path = _dir.File("att.pst");
+        using var file = new FileStream(path, FileMode.Create, FileAccess.ReadWrite);
+        using var output = new PstOutputStream(file);
+        using var store = new StoreWriter();
+        store.Begin(output);
+        var inbox = store.GetOrCreateFolder("Inbox", "IPF.Note");
+        var payload = new byte[100_000_000];
+        new Random(1).NextBytes(payload);
+        for (int i = 0; i < 10; i++)
+        {
+            var m = StoreWriterTests.Mail($"big {i}", read: true);
+            m.Attachments.Add(new AttachmentItem { FileName = "a.bin", Content = payload });
+            store.AddMessage(inbox, m);
+        }
+        long before = output.Position;
+        store.Complete();
+        long after = output.Position;
+        _out.WriteLine($"items {before:N0} bytes, finalization {after - before:N0} bytes = {(after - before) * 100.0 / before:F3} % ; projected at 47,608,758,272: {(after - before) * 47_608_758_272.0 / before / 1048576:F1} MiB (margin of a custom split size: 128 MiB)");
+    }
+
+    [Fact]
+    public void R16_classes_of_folders_in_real_files()
+    {
+        foreach (var file in Directory.GetFiles(Environment.GetEnvironmentVariable("OUTLOOKPST_TESTDATA")!, "*.pst", SearchOption.AllDirectories))
+        {
+            try
+            {
+                using var pst = PstFile.Open(file);
+                var top = pst.Store.IpmSubtree;
+                if (top == null) continue;
+                var all = new List<PstFolder>(); var stack = new Stack<PstFolder>(); stack.Push(top);
+                while (stack.Count > 0) { var f = stack.Pop(); foreach (var c in f.GetFolders()) { all.Add(c); stack.Push(c); } }
+                _out.WriteLine($"{Path.GetFileName(file)}: {all.Count} folders, {all.Count(f => string.IsNullOrEmpty(f.ContainerClass))} without class; without: " +
+                    string.Join(", ", all.Where(f => string.IsNullOrEmpty(f.ContainerClass)).Take(8).Select(f => $"{f.Name}[{f.SpecialFolder}]")));
+            }
+            catch (Exception ex) { _out.WriteLine($"{Path.GetFileName(file)}: {ex.GetType().Name}"); }
+        }
+    }
+}

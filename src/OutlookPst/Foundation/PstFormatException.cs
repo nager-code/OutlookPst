@@ -53,3 +53,12 @@ public sealed class PstValueTooLargeException : IOException
     /// <summary>The limit that applied.</summary>
     public long Limit { get; }
 }
+
+/// <summary>
+/// A file being written has reached the size a single PST file may have. A <see cref="NotSupportedException"/>, as
+/// it was before this type; an export session that writes to a path rolls into a new part before it happens.
+/// </summary>
+internal sealed class PstFileFullException : NotSupportedException
+{
+    public PstFileFullException(string message) : base(message) { }
+}

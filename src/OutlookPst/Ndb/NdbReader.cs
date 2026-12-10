@@ -26,7 +26,7 @@ public sealed class NdbReader
 {
     // The deepest a node or block B-tree may be. Real files have three or four levels; the limit keeps a damaged
     // root from sending a look-up down a long chain of pages.
-    private const int MaxTreeDepth = 32;
+    internal const int MaxTreeDepth = 32;
     private const int PageCacheCapacity = 512;
     private const byte DataListType = 0x01;
     private const byte SubnodeListType = 0x02;
@@ -45,7 +45,7 @@ public sealed class NdbReader
     }
 
     /// <summary>The header of the file.</summary>
-    public PstHeader Header { get; }
+    internal PstHeader Header { get; }
 
     /// <summary>The variant of the format.</summary>
     public PstFormat Format => Header.Format;
@@ -164,6 +164,35 @@ public sealed class NdbReader
         if (!top.Bid.IsInternal)
             return new NodeData(this, new[] { top }, top.Size);
 
+        var lists = ReadDataLists(top);
+        long total = 0;
+        int count = 0;
+        foreach (var list in lists)
+        {
+            total += list.Total;
+            count += list.Blocks.Length;
+        }
+        var leaves = new BlockEntry[count];
+        count = 0;
+        foreach (var list in lists)
+        {
+            list.Blocks.CopyTo(leaves, count);
+            count += list.Blocks.Length;
+        }
+        return new NodeData(this, leaves, total);
+    }
+
+    /// <summary>An XBLOCK: the data blocks it names, by their IDs as it names them and as the block B-tree has them, and the bytes it says they hold.</summary>
+    internal sealed record DataList(BlockEntry List, long Total, ulong[] Ids, BlockEntry[] Blocks);
+
+    /// <summary>
+    /// Reads the XBLOCKs under an XBLOCK or XXBLOCK (MS-PST 2.2.2.8.3.2), for <see cref="ReadData"/> and for the change
+    /// of data in place (<see cref="DataTreeChange"/>), and finds the data blocks they name in the block B-tree. It
+    /// checks that an XXBLOCK names XBLOCKs only and an XBLOCK data blocks only, that each list holds the bytes it
+    /// says and the XXBLOCK the bytes of its lists, and that no block has two places in the data.
+    /// </summary>
+    internal List<DataList> ReadDataLists(BlockEntry top)
+    {
         var (level, total, ids) = ReadDataList(top);
         // A block has one place in the data of a node. A list that names one block again and again would make
         // 4 GB of data out of a file of a few kilobytes, and a list of lists that names one list again and again
@@ -171,18 +200,18 @@ public sealed class NdbReader
         // block or list named again is refused where it is named, before anything is looked up for it: what a
         // tree costs to read is then bounded by the blocks the file has.
         var seen = new HashSet<ulong>();
-        var leaves = new List<BlockEntry>(level == 1 ? ids.Length : 0);
+        var lists = new List<DataList>(level == 1 ? 1 : ids.Length);
         if (level == 1)
         {
-            AddDataBlocks(ids, leaves, top, top, seen);
+            lists.Add(new DataList(top, total, ids, FindDataBlocks(ids, top, top, seen)));
         }
         else
         {
-            var lists = new HashSet<ulong>();
+            var listIds = new HashSet<ulong>();
             long named = 0;
             foreach (ulong id in ids)
             {
-                if (!lists.Add(id & ~Bid.ReservedMask))
+                if (!listIds.Add(id & ~Bid.ReservedMask))
                     throw new PstFormatException($"The file is damaged: the list of lists {top.Bid} names list {new Bid(id)} more than once", top.Offset);
                 var child = FindBlock(new Bid(id));
                 var (childLevel, childTotal, childIds) = child.Bid.IsInternal
@@ -193,23 +222,26 @@ public sealed class NdbReader
                 named += childTotal;
                 if (named > total)
                     throw new PstFormatException($"The file is damaged: the lists under {top.Bid} name more data than it", top.Offset);
-                AddDataBlocks(childIds, leaves, child, top, seen);
+                lists.Add(new DataList(child, childTotal, childIds, FindDataBlocks(childIds, child, top, seen)));
             }
             if (named != total)
                 throw new PstFormatException($"The file is damaged: the lists under {top.Bid} name less data than it", top.Offset);
         }
 
-        long sum = 0;
-        foreach (var leaf in leaves) sum += leaf.Size;
-        if (sum != total)
-            throw new PstFormatException($"The file is damaged: the data blocks under {top.Bid} hold {sum} bytes, not {total}", top.Offset);
-        return new NodeData(this, leaves.ToArray(), total);
+        foreach (var list in lists)
+        {
+            long sum = 0;
+            foreach (var leaf in list.Blocks) sum += leaf.Size;
+            if (sum != list.Total)
+                throw new PstFormatException($"The file is damaged: the data blocks under {list.List.Bid} hold {sum} bytes, not {list.Total}", list.List.Offset);
+        }
+        return lists;
     }
 
     /// <summary>
     /// Reads the subnodes a node's subnode block lists (MS-PST 2.2.2.8.3.3): an SLBLOCK, or an SIBLOCK over SLBLOCKs.
     /// </summary>
-    public IReadOnlyDictionary<Nid, SlEntry> ReadSubnodes(Bid bid) => ReadSubnodeMap(bid);
+    internal IReadOnlyDictionary<Nid, SlEntry> ReadSubnodes(Bid bid) => ReadSubnodeMap(bid);
 
     internal Dictionary<Nid, SlEntry> ReadSubnodeMap(Bid bid)
     {
@@ -502,21 +534,7 @@ public sealed class NdbReader
     // add 8 bytes that include the inflated size.
     private void CheckBlockTrailer(BlockEntry entry, ReadOnlySpan<byte> trailer, ReadOnlySpan<byte> stored)
     {
-        int cb = BinaryPrimitives.ReadUInt16LittleEndian(trailer);
-        ushort signature = BinaryPrimitives.ReadUInt16LittleEndian(trailer.Slice(2));
-        uint crc;
-        ulong bid;
-        if (Layout.Format == PstFormat.Ansi)
-        {
-            bid = BinaryPrimitives.ReadUInt32LittleEndian(trailer.Slice(4));
-            crc = BinaryPrimitives.ReadUInt32LittleEndian(trailer.Slice(8));
-        }
-        else
-        {
-            crc = BinaryPrimitives.ReadUInt32LittleEndian(trailer.Slice(4));
-            bid = BinaryPrimitives.ReadUInt64LittleEndian(trailer.Slice(8));
-        }
-
+        var (cb, signature, crc, bid) = ReadBlockTrailer(trailer);
         if (cb != entry.StoredSize)
             throw new PstFormatException($"The file is damaged: block {entry.Bid} holds {cb} bytes, its entry says {entry.StoredSize}", entry.Offset);
         if ((bid & ~Bid.ReservedMask) != (entry.Bid.Value & ~Bid.ReservedMask))
@@ -527,6 +545,34 @@ public sealed class NdbReader
             throw new PstFormatException($"The file is damaged: the signature of block {entry.Bid} does not match", entry.Offset);
         if (Crc.Compute(stored) != crc)
             throw new PstFormatException($"The file is damaged: the checksum of block {entry.Bid} does not match", entry.Offset);
+    }
+
+    private (int Cb, ushort Signature, uint Crc, ulong Bid) ReadBlockTrailer(ReadOnlySpan<byte> trailer)
+    {
+        int cb = BinaryPrimitives.ReadUInt16LittleEndian(trailer);
+        ushort signature = BinaryPrimitives.ReadUInt16LittleEndian(trailer.Slice(2));
+        return Layout.Format == PstFormat.Ansi
+            ? (cb, signature, BinaryPrimitives.ReadUInt32LittleEndian(trailer.Slice(8)), BinaryPrimitives.ReadUInt32LittleEndian(trailer.Slice(4)))
+            : (cb, signature, BinaryPrimitives.ReadUInt32LittleEndian(trailer.Slice(4)), BinaryPrimitives.ReadUInt64LittleEndian(trailer.Slice(8)));
+    }
+
+    /// <summary>
+    /// True when the block <paramref name="entry"/> names lies where the entry says: the trailer at that place names
+    /// the block with its size and, when checksums are checked, has the signature of that place. Only then may the
+    /// space be given up when the block goes: in a damaged file an entry may name the place of another block, which
+    /// is still used. The data of the block is not checked; a block whose data is damaged still takes its place.
+    /// </summary>
+    internal bool IsBlockAt(BlockEntry entry)
+    {
+        if (entry.StoredSize > Layout.MaxBlockDataSize) return false;
+        long span = Layout.BlockSpan(entry.StoredSize);
+        if (entry.Offset < 0 || entry.Offset > _source.Length - span) return false;
+        Span<byte> trailer = stackalloc byte[Layout.BlockTrailerSize];
+        _source.ReadExactly(entry.Offset + span - trailer.Length, trailer);
+        var (cb, signature, _, bid) = ReadBlockTrailer(trailer);
+        return cb == entry.StoredSize
+            && (bid & ~Bid.ReservedMask) == (entry.Bid.Value & ~Bid.ReservedMask)
+            && (!Options.VerifyChecksums || signature == Signature.Compute((ulong)entry.Offset, bid));
     }
 
     // Blocks of files with 4 KB pages may be compressed with zlib (RFC 1950 around RFC 1951).
@@ -570,17 +616,18 @@ public sealed class NdbReader
         return (level, total, ids);
     }
 
-    private void AddDataBlocks(ulong[] ids, List<BlockEntry> into, BlockEntry list, BlockEntry top, HashSet<ulong> seen)
+    private BlockEntry[] FindDataBlocks(ulong[] ids, BlockEntry list, BlockEntry top, HashSet<ulong> seen)
     {
-        foreach (ulong id in ids)
+        var blocks = new BlockEntry[ids.Length];
+        for (int i = 0; i < ids.Length; i++)
         {
-            if (!seen.Add(id & ~Bid.ReservedMask))
-                throw new PstFormatException($"The file is damaged: the data under {top.Bid} names block {new Bid(id)} more than once", top.Offset);
-            var leaf = FindBlock(new Bid(id));
-            if (leaf.Bid.IsInternal)
+            if (!seen.Add(ids[i] & ~Bid.ReservedMask))
+                throw new PstFormatException($"The file is damaged: the data under {top.Bid} names block {new Bid(ids[i])} more than once", top.Offset);
+            blocks[i] = FindBlock(new Bid(ids[i]));
+            if (blocks[i].Bid.IsInternal)
                 throw new PstFormatException($"The file is damaged: the list of data blocks {list.Bid} names another list", list.Offset);
-            into.Add(leaf);
         }
+        return blocks;
     }
 
     // SLBLOCK and SIBLOCK (MS-PST 2.2.2.8.3.3): btype 2, cLevel, cEnt, padding (Unicode), entries.

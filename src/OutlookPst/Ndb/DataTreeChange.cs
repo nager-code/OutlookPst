@@ -28,7 +28,7 @@ internal sealed class DataTreeChange
     private readonly Bid _root;
     private readonly List<Group> _groups = new List<Group>();
     private readonly Dictionary<int, byte[]> _data = new Dictionary<int, byte[]>(); // the new content of a block
-    private readonly Dictionary<int, int> _sizes = new Dictionary<int, int>();      // the size of a block of the file
+    private readonly Dictionary<int, int> _sizes = new Dictionary<int, int>();      // the size of each block of the file
     private int _count;
     private bool _shorter;
 
@@ -49,47 +49,20 @@ internal sealed class DataTreeChange
             only.Blocks.Add(root.Value);
             _groups.Add(only);
             _sizes[0] = top.Size;
+            _count = 1;
         }
         else
         {
-            var seen = new HashSet<ulong>();
-            var (level, total, ids) = reader.ReadDataList(top);
-            if (level == 1)
+            // The lists, checked as reading the data checks them; the data blocks are found, not read.
+            foreach (var list in reader.ReadDataLists(top))
             {
-                _groups.Add(GroupOf(top.Bid, total, ids, top, seen));
-            }
-            else
-            {
-                var lists = new HashSet<ulong>();
-                long named = 0;
-                foreach (ulong id in ids)
-                {
-                    if (!lists.Add(id & ~Bid.ReservedMask))
-                        throw new PstFormatException($"The file is damaged: the list of lists {top.Bid} names list {new Bid(id)} more than once", top.Offset);
-                    var child = reader.FindBlock(new Bid(id));
-                    if (!child.Bid.IsInternal)
-                        throw new PstFormatException($"The file is damaged: the list of lists {top.Bid} names a data block", top.Offset);
-                    var (childLevel, childTotal, childIds) = reader.ReadDataList(child);
-                    if (childLevel != 1)
-                        throw new PstFormatException($"The file is damaged: the list of lists {top.Bid} names a list of lists", top.Offset);
-                    _groups.Add(GroupOf(child.Bid, childTotal, childIds, top, seen));
-                    named += childTotal;
-                }
-                if (named != total)
-                    throw new PstFormatException($"The file is damaged: the lists under {top.Bid} do not name the data it says", top.Offset);
+                var group = new Group { List = list.List.Bid, Total = list.Total };
+                group.Blocks.AddRange(list.Ids);
+                for (int i = 0; i < list.Blocks.Length; i++) _sizes[_count + i] = list.Blocks[i].Size;
+                _groups.Add(group);
+                _count += list.Blocks.Length;
             }
         }
-        foreach (var group in _groups) _count += group.Blocks.Count;
-    }
-
-    private static Group GroupOf(Bid list, long total, ulong[] ids, BlockEntry top, HashSet<ulong> seen)
-    {
-        var group = new Group { List = list, Total = total };
-        foreach (ulong id in ids)
-            if (!seen.Add(id & ~Bid.ReservedMask))
-                throw new PstFormatException($"The file is damaged: the data under {top.Bid} names block {new Bid(id)} more than once", top.Offset);
-        group.Blocks.AddRange(ids);
-        return group;
     }
 
     /// <summary>The number of blocks, those added included.</summary>
@@ -102,11 +75,8 @@ internal sealed class DataTreeChange
     public int SizeOf(int index)
     {
         if (_data.TryGetValue(index, out var data)) return data.Length;
-        if (_sizes.TryGetValue(index, out int size)) return size;
-        var (group, at) = Locate(index);
-        size = _reader.FindBlock(new Bid(group.Blocks[at])).Size;
-        _sizes[index] = size;
-        return size;
+        if ((uint)index >= (uint)_count) throw new ArgumentOutOfRangeException(nameof(index));
+        return _sizes[index]; // every block of the file has its size from the start, every other one has data
     }
 
     /// <summary>Reads a block as it is now. The array of a block that was given new content is the one given.</summary>
@@ -114,11 +84,7 @@ internal sealed class DataTreeChange
     {
         if (_data.TryGetValue(index, out var data)) return data;
         var (group, at) = Locate(index);
-        var entry = _reader.FindBlock(new Bid(group.Blocks[at]));
-        if (entry.Bid.IsInternal)
-            throw new PstFormatException($"The file is damaged: a list of data blocks names the list {entry.Bid} as data", entry.Offset);
-        _sizes[index] = entry.Size;
-        return _reader.ReadBlock(entry);
+        return _reader.ReadBlock(_reader.FindBlock(new Bid(group.Blocks[at])));
     }
 
     /// <summary>Gives a block new content.</summary>

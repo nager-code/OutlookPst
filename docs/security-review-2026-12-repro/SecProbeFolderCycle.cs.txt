@@ -1,0 +1,59 @@
+using System.Buffers.Binary;
+using OutlookPst.Foundation;
+using OutlookPst.Ndb;
+using OutlookPst.Tests.Support;
+
+namespace OutlookPst.Tests;
+
+public sealed class SecProbeFolderCycle
+{
+    [Fact]
+    public void A_folder_whose_hierarchy_table_is_its_parents_lists_itself_without_end()
+    {
+        using var dir = new TempDirectory();
+        string path = dir.File("cycle.pst");
+        Pst.Write(path, top => top.AddFolder("A").AddFolder("Sub"));
+
+        var bytes = File.ReadAllBytes(path);
+        uint a, parentTable, aTable;
+        using (var pst = PstFile.Open(new MemoryStream(bytes)))
+        {
+            var top = pst.Store.IpmSubtree!;
+            a = top.GetFolders().Single(f => f.Name == "A").Nid.Value;
+            parentTable = new Nid(NidType.HierarchyTable, top.Nid.Index).Value;
+            aTable = new Nid(NidType.HierarchyTable, new Nid(a).Index).Value;
+        }
+
+        // Find the data BID of the parent's hierarchy table, then give A's hierarchy table the same data.
+        ulong parentData = 0;
+        var entries = new List<(int Page, int Offset)>();
+        for (int page = 0x4400; page + 512 <= bytes.Length; page += 512)
+        {
+            if (bytes[page + 496] != (byte)PageType.Nbt || bytes[page + 497] != (byte)PageType.Nbt || bytes[page + 491] != 0) continue;
+            for (int i = 0; i < bytes[page + 488]; i++)
+            {
+                uint nid = BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(page + i * 32));
+                if (nid == parentTable) parentData = BinaryPrimitives.ReadUInt64LittleEndian(bytes.AsSpan(page + i * 32 + 8));
+                if (nid == aTable) entries.Add((page, page + i * 32));
+            }
+        }
+        Assert.NotEqual(0UL, parentData);
+        var (p, o) = Assert.Single(entries);
+        BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(o + 8), parentData);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(p + 500), Crc.Compute(bytes.AsSpan(p, 496)));
+        File.WriteAllBytes(path, bytes);
+
+        using var file = PstFile.Open(path);
+        var folder = file.Store.IpmSubtree!.GetFolders().Single(f => f.Name == "A");
+        int depth = 0;
+        while (depth < 100_000)
+        {
+            var child = folder.GetFolders().FirstOrDefault(f => f.Name == "A");
+            if (child == null) break;
+            folder = child;
+            depth++;
+        }
+        TestContext.Current.SendDiagnosticMessage($"SECPROBE folder depth reached {depth}; report: {file.CreateReport().Verdict}");
+        Assert.Equal(100_000, depth);
+    }
+}

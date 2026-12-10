@@ -6,7 +6,7 @@ using OutlookPst.Foundation;
 namespace OutlookPst.Ltp;
 
 /// <summary>A record of a <see cref="BTreeOnHeap"/>: its key and its data.</summary>
-public readonly struct BthRecord
+internal readonly struct BthRecord
 {
     internal BthRecord(ReadOnlyMemory<byte> key, ReadOnlyMemory<byte> data)
     {
@@ -26,7 +26,7 @@ public readonly struct BthRecord
 /// levels above them when they need more than one item. Property contexts keep their properties in one, table
 /// contexts the index of their rows.
 /// </summary>
-public sealed class BTreeOnHeap
+internal sealed class BTreeOnHeap
 {
     /// <summary>The type of a BTH header (<c>bType</c>).</summary>
     public const byte HeaderType = 0xB5;

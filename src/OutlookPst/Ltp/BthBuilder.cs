@@ -10,7 +10,7 @@ namespace OutlookPst.Ltp;
 /// levels of (key + 4-byte child HID) records are synthesized bottom-up until one root remains.
 /// The caller writes the BTHHEADER (bType, cbKey, cbEnt, bIdxLevels, hidRoot) separately.
 /// </summary>
-public static class BthBuilder
+internal static class BthBuilder
 {
     /// <summary>
     /// Packs the already key-sorted <paramref name="leafRecords"/> (each exactly cbKey + cbEnt bytes)

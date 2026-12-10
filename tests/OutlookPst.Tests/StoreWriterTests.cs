@@ -73,20 +73,74 @@ public sealed class StoreWriterTests : IDisposable
     }
 
     [Fact]
-    public void The_temporary_file_of_the_rows_is_for_its_owner_alone()
+    public void The_temporary_file_of_the_rows_has_no_name_and_is_for_its_owner_alone()
     {
         if (OperatingSystem.IsWindows()) return; // there the directory for temporary files is the user's own
 
         var spool = _dir.File("spool");
         Directory.CreateDirectory(spool);
-        using var file = new FileStream(_dir.File("mode.pst"), FileMode.Create, FileAccess.ReadWrite);
-        using var output = new PstOutputStream(file);
-        using var store = new StoreWriter { MaxRowsInMemory = 1, SpoolDirectory = spool };
-        store.Begin(output);
-        store.AddMessage(store.GetOrCreateFolder("Inbox", "IPF.Note"), Mail("Quarterly results: confidential", read: true));
+        var path = _dir.File("mode.pst");
+        using (var file = new FileStream(path, FileMode.Create, FileAccess.ReadWrite))
+        using (var output = new PstOutputStream(file))
+        using (var store = new StoreWriter { MaxRowsInMemory = 1, SpoolDirectory = spool })
+        {
+            store.Begin(output);
+            var inbox = store.GetOrCreateFolder("Inbox", "IPF.Note");
+            for (int i = 0; i < 5; i++) store.AddMessage(inbox, Mail($"Quarterly results {i}: confidential", read: true));
 
-        var rows = Assert.Single(Directory.GetFiles(spool));
-        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(rows));
+            // The rows are in the file, and the file is in no directory: a process that is killed or ends without
+            // closing it leaves nothing behind.
+            Assert.Empty(Directory.GetFiles(spool));
+            if (OperatingSystem.IsLinux())
+            {
+                var open = Directory.GetFiles("/proc/self/fd")
+                    .Select(fd => (Fd: fd, Target: new FileInfo(fd).LinkTarget))
+                    .Where(f => f.Target != null && f.Target.StartsWith(spool + "/outlookpst-rows-", StringComparison.Ordinal))
+                    .ToList();
+                var rows = Assert.Single(open);
+                Assert.EndsWith("(deleted)", rows.Target, StringComparison.Ordinal);
+                Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(rows.Fd));
+            }
+            store.Complete();
+        }
+
+        using var pst = PstFile.Open(path);
+        var folder = pst.Store.RootFolder.GetFolders().Single(f => f.Name == "Top of Personal Folders").GetFolders().Single(f => f.Name == "Inbox");
+        Assert.Equal(Enumerable.Range(0, 5).Select(i => $"Quarterly results {i}: confidential"), folder.EnumerateMessages().Select(m => m.Subject));
+    }
+
+    [Fact]
+    public void An_export_makes_the_temporary_file_of_the_rows_in_the_directory_it_is_given()
+    {
+        var spool = _dir.File("spool");
+        Directory.CreateDirectory(spool);
+        var path = _dir.File("session-spool.pst");
+        using (var session = PstExportSession.Create(path))
+        {
+            session.SpoolDirectory = spool;
+            session.MaxRowsInMemory = 1;
+            for (int i = 0; i < 5; i++) session.AddMessage("Inbox", Mail($"Mail {i}", read: true));
+
+            if (OperatingSystem.IsLinux())
+            {
+                // The file has no name; the system still knows where it was made.
+                Assert.True(SpinWait.SpinUntil(() => Directory.GetFiles("/proc/self/fd")
+                    .Select(fd => new FileInfo(fd).LinkTarget)
+                    .Any(target => target != null && target.StartsWith(spool + "/outlookpst-rows-", StringComparison.Ordinal)),
+                    TimeSpan.FromSeconds(30)));
+            }
+            else if (OperatingSystem.IsWindows())
+            {
+                // There the file has its name until it is closed.
+                Assert.True(SpinWait.SpinUntil(() => Directory.GetFiles(spool).Length == 1, TimeSpan.FromSeconds(30)));
+            }
+            session.Complete();
+        }
+
+        Assert.Empty(Directory.GetFiles(spool));
+        using var pst = PstFile.Open(path);
+        var inbox = pst.Store.IpmSubtree!.GetFolders().Single(f => f.Name == "Inbox");
+        Assert.Equal(Enumerable.Range(0, 5).Select(i => $"Mail {i}"), inbox.EnumerateMessages().Select(m => m.Subject));
     }
 
     // ----- a folder with very many messages -----
@@ -123,13 +177,18 @@ public sealed class StoreWriterTests : IDisposable
         }
 
         // Before the table is finished the writer has let go of the blocks that are full: of the heap all but the
-        // first one, which names the root, and of the rows all but the block the last row is in.
-        int heapBlocksBefore = parts.Heap.Count, rowBlocksBefore = parts.RowBlocks.Count, largeCellsBefore = parts.LargeCells.Count;
+        // first one, which names the root, and the one that keeps the fill levels of the 128 pages it is still
+        // filling, and of the rows all but the block the last row is in.
+        var heapBefore = parts.Heap.Keys.ToHashSet();
+        int rowBlocksBefore = parts.RowBlocks.Count, largeCellsBefore = parts.LargeCells.Count;
         Nid? rowMatrix = writer.Finish();
         var expected = atOnce.Build();
 
-        Assert.True(heapBlocksBefore > 200, $"{heapBlocksBefore} blocks of the heap were handed on before the end.");
-        Assert.True(heapBlocksBefore >= expected.MainBlocks.Count - 25, $"{heapBlocksBefore} of {expected.MainBlocks.Count} blocks of the heap were handed on before the end.");
+        int lastBefore = heapBefore.Max();
+        Assert.True(heapBefore.Count > 200, $"{heapBefore.Count} blocks of the heap were handed on before the end.");
+        Assert.Equal([0, 8 + (lastBefore - 8) / 128 * 128], Enumerable.Range(0, lastBefore + 1).Where(i => !heapBefore.Contains(i)));
+        // After it come the page being filled and the index of the rows, which is written at the end.
+        Assert.True(expected.MainBlocks.Count - lastBefore <= 25, $"{lastBefore + 1} of {expected.MainBlocks.Count} blocks of the heap were done before the end.");
         Assert.Equal(parts.RowBlocks.Count - 1, rowBlocksBefore);
         Assert.Equal(parts.LargeCells.Count, largeCellsBefore);
 
@@ -168,12 +227,13 @@ public sealed class StoreWriterTests : IDisposable
         var blocks = Enumerable.Range(0, 30000).Select(i => new BbtLeafEntry(new Bid((ulong)((i * 7919L % 30011 + 1) * 4)), (ulong)i * 64, 40, 2)).ToList();
         var nodes = Enumerable.Range(0, 30000).Select(i => new NbtLeafEntry(new Nid(NidType.NormalMessage, (uint)(i * 7919L % 30011 + 1)), new Bid((ulong)(i + 1) * 4), default, new Nid(NidType.NormalFolder, 5))).ToList();
 
-        AssertWrittenPageByPage(next => BTreeBuilder.BuildBbt(blocks, next), (next, write) => BTreeBuilder.WriteBbt(blocks.ToList(), next, write));
-        AssertWrittenPageByPage(next => BTreeBuilder.BuildNbt(nodes, next), (next, write) => BTreeBuilder.WriteNbt(nodes.ToList(), next, write));
-        AssertWrittenPageByPage(next => BTreeBuilder.BuildNbt(new List<NbtLeafEntry>(), next), (next, write) => BTreeBuilder.WriteNbt(new List<NbtLeafEntry>(), next, write));
+        AssertWrittenPageByPage(next => BTreeOracle.Bbt(blocks, next), (next, write) => BTreeBuilder.WriteBbt(blocks.ToList(), next, write));
+        AssertWrittenPageByPage(next => BTreeOracle.Nbt(nodes, next), (next, write) => BTreeBuilder.WriteNbt(nodes.ToList(), next, write));
+        AssertWrittenPageByPage(next => BTreeOracle.Nbt(new List<NbtLeafEntry>(), next), (next, write) => BTreeBuilder.WriteNbt(new List<NbtLeafEntry>(), next, write));
+        AssertWrittenPageByPage(next => BTreeOracle.Bbt(new List<BbtLeafEntry>(), next), (next, write) => BTreeBuilder.WriteBbt(new List<BbtLeafEntry>(), next, write));
     }
 
-    private static void AssertWrittenPageByPage(Func<Func<Bid>, BTree> atOnce, Func<Func<Bid>, Action<BTreePageNode>, BTreePageNode> pageByPage)
+    private static void AssertWrittenPageByPage(Func<Func<Bid>, (BTreePageNode Root, List<BTreePageNode> AllPages)> atOnce, Func<Func<Bid>, Action<BTreePageNode>, BTreePageNode> pageByPage)
     {
         ulong nextId = 1;
         var tree = atOnce(() => new Bid(nextId++));

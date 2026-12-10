@@ -1,0 +1,91 @@
+using System;
+using System.IO;
+using System.Linq;
+using OutlookPst;
+using OutlookPst.Messaging;
+
+internal static class Program
+{
+    private static int Main(string[] args)
+    {
+        if (args.Length != 2) { Console.Error.WriteLine("usage: harness <outlookpst|xstreader> <file>"); return 2; }
+        string reader = args[0], path = args[1];
+        try
+        {
+            int items = reader == "outlookpst" ? WalkOutlookPst(path) : WalkXstReader(path);
+            Console.WriteLine($"OK items={items}");
+            return 0;
+        }
+        catch (Exception e)
+        {
+            Console.WriteLine($"THROW {e.GetType().Name}: {e.Message.Split('\n')[0]}");
+            return 1;
+        }
+    }
+
+    // Walk every folder, message, body, recipient and attachment, so the reader must touch the data.
+    private static int WalkOutlookPst(string path)
+    {
+        int n = 0;
+        using var pst = PstFile.Open(path);
+        var store = pst.Store;
+        _ = store.DisplayName;
+        _ = pst.NamedProperties.Count;
+        var top = store.RootFolder; // the root, so its own hierarchy table is read too
+        void Walk(PstFolder f, int depth)
+        {
+            if (depth > 10_000) throw new InvalidOperationException("folder depth over 10000 (cycle?)");
+            foreach (var child in f.GetFolders())
+            {
+                n++;
+                _ = child.Name;
+                foreach (var row in child.EnumerateMessages())
+                {
+                    n++;
+                    var m = row.Open();
+                    _ = m.Subject;
+                    try { _ = m.GetBodyText(); } catch (System.IO.IOException) { }
+                    foreach (var r in m.GetRecipients()) _ = r.EmailAddress;
+                    foreach (var a in m.GetAttachments())
+                        if (a.IsMessage) { _ = a.OpenMessage().Subject; }
+                        else { using var s = a.OpenRead(); }
+                }
+                Walk(child, depth + 1);
+            }
+        }
+        Walk(top, 0);
+        return n;
+    }
+
+    private static int WalkXstReader(string path)
+    {
+        int n = 0;
+        var file = new XstReader.XstFile(path);
+        var root = file.RootFolder; // the root, so its own folder table is read too
+        void Walk(XstReader.XstFolder f, int depth)
+        {
+            if (depth > 10_000) throw new InvalidOperationException("folder depth over 10000 (cycle?)");
+            foreach (var child in f.Folders)
+            {
+                n++;
+                _ = child.DisplayName;
+                foreach (var m in child.GetMessages())
+                {
+                    n++;
+                    _ = m.Subject;
+                    _ = m.Body?.Text;
+                    foreach (var r in m.Recipients.Items) _ = r.Address;
+                    foreach (var a in m.Attachments)
+                    {
+                        if (a.IsEmail) continue;
+                        using var ms = new MemoryStream();
+                        a.SaveToStream(ms);
+                    }
+                }
+                Walk(child, depth + 1);
+            }
+        }
+        Walk(root, 0);
+        return n;
+    }
+}

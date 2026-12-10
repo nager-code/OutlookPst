@@ -92,6 +92,28 @@ public sealed class PropertyValue
         return Type == PropertyType.Time ? ToFileTime(span) : ToAppTime(span);
     }
 
+    /// <summary>
+    /// The value of a <see cref="PropertyType.Time"/> or <see cref="PropertyType.AppTime"/> property, or null where
+    /// it is no time: a value of another size, or a number outside the times a <see cref="DateTime"/> can hold.
+    /// </summary>
+    internal DateTime? TryGetDateTime()
+    {
+        if (Type is not (PropertyType.Time or PropertyType.AppTime)) return null;
+        ReadOnlySpan<byte> span;
+        try
+        {
+            span = IsInSubnode ? External.ToArray() : _data.Span;
+        }
+        catch (PstFormatException)
+        {
+            return null;
+        }
+        if (span.Length != 8) return null;
+        return Type == PropertyType.Time
+            ? TryFileTime(span, out var fileTime) ? fileTime : null
+            : TryAppTime(span, out var appTime) ? appTime : null;
+    }
+
     /// <summary>The value of a <see cref="PropertyType.Guid"/> property.</summary>
     public Guid GetGuid() => new Guid(Fixed(16, PropertyType.Guid));
 
@@ -274,6 +296,35 @@ public sealed class PropertyValue
         return ranges;
     }
 
+    /// <summary>
+    /// The value as <see cref="GetString(Encoding)"/> gives it, but at most <paramref name="maxLength"/> characters,
+    /// and of a longer value only as many bytes are read as they can take. For a report, which keeps a name for each
+    /// of many places, while a file can make that name as long as <see cref="PstReadOptions.MaxValueLength"/> in each
+    /// of them. <paramref name="cut"/> tells whether the value is longer; it is never cut inside a surrogate pair.
+    /// </summary>
+    internal string GetString(Encoding? encoding, int maxLength, out bool cut)
+    {
+        Expect(PropertyType.String, PropertyType.String8);
+        bool unicode = Type == PropertyType.String;
+        // Two bytes a character in UTF-16; a character of an 8-bit code page takes up to four (UTF-8, GB18030). One
+        // character more than is kept shows whether the value is longer.
+        long budget = (unicode ? 2L : 4L) * (maxLength + 1L);
+        string text;
+        if (Length <= budget)
+        {
+            text = GetString(encoding);
+        }
+        else
+        {
+            var prefix = new byte[budget];
+            int read;
+            using (var stream = OpenRead()) read = stream.ReadAtLeast(prefix, prefix.Length, throwOnEndOfStream: false);
+            text = DecodeString(prefix.AsSpan(0, read), unicode, encoding);
+        }
+        cut = text.Length > maxLength;
+        return cut ? text.Substring(0, char.IsHighSurrogate(text[maxLength - 1]) ? maxLength - 1 : maxLength) : text;
+    }
+
     private string DecodeString(ReadOnlySpan<byte> bytes, bool unicode, Encoding? encoding)
     {
         string text = unicode
@@ -290,29 +341,41 @@ public sealed class PropertyValue
 
     private static decimal ToCurrency(ReadOnlySpan<byte> span) => BinaryPrimitives.ReadInt64LittleEndian(span) / 10000m;
 
-    private static DateTime ToFileTime(ReadOnlySpan<byte> span)
+    private static DateTime ToFileTime(ReadOnlySpan<byte> span) =>
+        TryFileTime(span, out var time)
+            ? time
+            : throw new PstFormatException($"The file is damaged: 0x{BinaryPrimitives.ReadInt64LittleEndian(span):X16} is not a time.");
+
+    private static bool TryFileTime(ReadOnlySpan<byte> span, out DateTime time)
     {
         long ticks = BinaryPrimitives.ReadInt64LittleEndian(span);
-        if (ticks < 0 || ticks > DateTime.MaxValue.ToFileTimeUtc())
-            throw new PstFormatException($"The file is damaged: 0x{ticks:X16} is not a time.");
-        return DateTime.FromFileTimeUtc(ticks);
+        bool valid = ticks >= 0 && ticks <= MaxFileTime;
+        time = valid ? DateTime.FromFileTimeUtc(ticks) : default;
+        return valid;
     }
 
-    private static DateTime ToAppTime(ReadOnlySpan<byte> span)
+    private static readonly long MaxFileTime = DateTime.MaxValue.ToFileTimeUtc();
+
+    private static DateTime ToAppTime(ReadOnlySpan<byte> span) =>
+        TryAppTime(span, out var time)
+            ? time
+            : throw new PstFormatException($"The file is damaged: {BinaryPrimitives.ReadDoubleLittleEndian(span).ToString("R", CultureInfo.InvariantCulture)} is not a time.");
+
+    private static bool TryAppTime(ReadOnlySpan<byte> span, out DateTime time)
     {
         double days = BinaryPrimitives.ReadDoubleLittleEndian(span);
         // DateTime.FromOADate takes days from about -657435 (year 100) to 2958465 (year 9999). It rounds to the
         // millisecond first, so a few values just below the end round to the end of the year 9999 and are refused too.
-        if (days > -657435.0 && days < 2958466.0)
+        time = default;
+        if (!(days > -657435.0 && days < 2958466.0)) return false;
+        try
         {
-            try
-            {
-                return DateTime.FromOADate(days);
-            }
-            catch (ArgumentException)
-            {
-            }
+            time = DateTime.FromOADate(days);
+            return true;
         }
-        throw new PstFormatException($"The file is damaged: {days.ToString("R", CultureInfo.InvariantCulture)} is not a time.");
+        catch (ArgumentException)
+        {
+            return false;
+        }
     }
 }

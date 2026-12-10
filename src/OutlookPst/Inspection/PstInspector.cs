@@ -1,6 +1,8 @@
 using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
+using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
@@ -19,12 +21,21 @@ internal sealed class PstInspector
 {
     // The layout of a Unicode PST with 512-byte pages (MS-PST 2.2.2.7.2): an allocation map every 496 * 8 units of
     // 64 bytes, the first at 0x4400.
-    private const long FirstRegion = 0x4400;
+    private const long FirstRegion = PstConstants.FirstAMapOffset;
     private const int MapBytes = PstConstants.AMapDataBytes;
-    private const int Unit = 64;
-    private const int Page = 512;
-    private const long RegionSpan = (long)MapBytes * 8 * Unit;
-    private const int MaxTreeDepth = 32;
+    private const int Unit = PstConstants.BlockAlignment;
+    private const int Page = PstConstants.PageSize;
+    private const long RegionSpan = PstConstants.AMapSpan;
+    private const int MaxTreeDepth = NdbReader.MaxTreeDepth;
+
+    // The most of a folder's name and of its path that the report keeps. A name comes from the file, and with blocks
+    // that folders share it can be as long as a value may be (MaxValueLength) in each of them; a path joins up to 256
+    // names. A longer name is cut at its end, a longer path at its start, each marked with an ellipsis.
+    private const int MaxNameLength = 256;
+    private const int MaxPathLength = 1024;
+    // The most distinct message classes the report keeps apart; the rest fall under "(other)". A file can give each
+    // message its own class made of shared blocks, so without a cap the count of classes it holds has no bound.
+    private const int MaxClasses = 1000;
 
     private readonly PstFile _pst;
     private readonly NdbReader _reader;
@@ -37,6 +48,10 @@ internal sealed class PstInspector
     private readonly List<BlockEntry> _blocks = new List<BlockEntry>();
     private readonly long _fileLength;
     private int[] _references = Array.Empty<int>();
+
+    // Which lists of subnodes each list of subnodes leads to: the lists of the subnodes it lists (SLBLOCK), or the
+    // lists it is made of (SIBLOCK).
+    private readonly Dictionary<ulong, List<ulong>> _subnodeLists = new Dictionary<ulong, List<ulong>>();
     private byte[]? _used;      // one bit per 64-byte unit from FirstRegion on, in the order of the allocation maps
     private long _spaceEnd;     // where the space the maps cover ends
     private ulong _highestPageId;
@@ -84,12 +99,46 @@ internal sealed class PstInspector
     // ---------------------------------------------------------------------------------------------------------------
     // Findings
 
-    private void Add(string code, PstFindingSeverity severity, PstFindingArea area, string message, long? offset = null)
+    // The message is written the same way whatever the culture of the machine: the report is compared, stored and
+    // read by programs, and "266,360 bytes" must not become "266.360 bytes" on one machine and "266 360" on another.
+    // Taking only an interpolated string (no string) keeps a message from being put together in the current culture.
+    private void Add(string code, PstFindingSeverity severity, PstFindingArea area,
+        InvariantMessage message, long? offset = null)
     {
         int count = _counts.GetValueOrDefault(code) + 1;
         _counts[code] = count;
+        string text = message.ToStringAndClear();
         if (count <= Math.Max(1, _options.MaxFindingsPerCode))
-            _findings.Add(new PstFinding(code, severity, area, message, Meanings.Of(code), offset));
+            _findings.Add(new PstFinding(code, severity, area, text, Meanings.Of(code), offset));
+    }
+
+    // A part of a message that is put together before it goes in.
+    private static string Invariant(InvariantMessage text) => text.ToStringAndClear();
+
+    /// <summary>A message of a finding, formatted in the invariant culture.</summary>
+    [InterpolatedStringHandler]
+    internal ref struct InvariantMessage
+    {
+        private DefaultInterpolatedStringHandler _inner;
+
+        public InvariantMessage(int literalLength, int formattedCount) =>
+            _inner = new DefaultInterpolatedStringHandler(literalLength, formattedCount, CultureInfo.InvariantCulture);
+
+        public void AppendLiteral(string value) => _inner.AppendLiteral(value);
+
+        public void AppendFormatted<T>(T value) => _inner.AppendFormatted(value);
+
+        public void AppendFormatted<T>(T value, string? format) => _inner.AppendFormatted(value, format);
+
+        public void AppendFormatted<T>(T value, int alignment) => _inner.AppendFormatted(value, alignment);
+
+        public void AppendFormatted<T>(T value, int alignment, string? format) => _inner.AppendFormatted(value, alignment, format);
+
+        public void AppendFormatted(ReadOnlySpan<char> value) => _inner.AppendFormatted(value);
+
+        public void AppendFormatted(string? value) => _inner.AppendFormatted(value);
+
+        public string ToStringAndClear() => _inner.ToStringAndClear();
     }
 
     // A part of the report that fails as a whole is a finding, and the parts after it are still made.
@@ -132,21 +181,22 @@ internal sealed class PstInspector
         header.BlockTreeRoot = ToLong(h.BrefBbt.Ib);
 
         bool ansi = h.Format == PstFormat.Ansi;
-        var raw = new byte[ansi ? 512 : PstConstants.HeaderSize];
+        var raw = new byte[ansi ? HeaderLayout.AnsiSize : PstConstants.HeaderSize];
         _reader.ReadRaw(0, raw); // the reader has read as much before
-        header.PlatformCreate = raw[14];
-        header.PlatformAccess = raw[15];
-        header.ChecksumValid = Crc.Compute(raw.AsSpan(8, 471)) == BinaryPrimitives.ReadUInt32LittleEndian(raw.AsSpan(4));
+        header.PlatformCreate = raw[HeaderLayout.PlatformCreate];
+        header.PlatformAccess = raw[HeaderLayout.PlatformAccess];
+        header.ChecksumValid = HeaderLayout.ComputePartialCrc(raw) == BinaryPrimitives.ReadUInt32LittleEndian(raw.AsSpan(HeaderLayout.PartialCrc));
         if (!ansi)
-            header.FullChecksumValid = Crc.Compute(raw.AsSpan(8, 516)) == BinaryPrimitives.ReadUInt32LittleEndian(raw.AsSpan(524));
+            header.FullChecksumValid = HeaderLayout.ComputeFullCrc(raw) == BinaryPrimitives.ReadUInt32LittleEndian(raw.AsSpan(HeaderLayout.FullCrc));
         if (!header.ChecksumValid || header.FullChecksumValid == false)
             Add("header-checksum", PstFindingSeverity.Error, PstFindingArea.Header,
-                "The header does not match its checksum.", 0);
+                $"The header does not match its checksum.", 0);
 
-        byte sentinel = raw[ansi ? 460 : 512];
+        int sentinelAt = ansi ? HeaderLayout.AnsiSentinel : HeaderLayout.Sentinel;
+        byte sentinel = raw[sentinelAt];
         if (sentinel != 0x80)
             Add("header-values", PstFindingSeverity.Notice, PstFindingArea.Header,
-                $"The sentinel byte of the header is 0x{sentinel:X2}; Outlook writes 0x80.", ansi ? 460 : 512);
+                $"The sentinel byte of the header is 0x{sentinel:X2}; Outlook writes 0x80.", sentinelAt);
 
         if (h.IbFileEof > (ulong)_fileLength)
             Add("file-truncated", PstFindingSeverity.Error, PstFindingArea.Header,
@@ -157,7 +207,7 @@ internal sealed class PstInspector
 
         if (h.AMapValid == 0)
             Add("maps-not-valid", PstFindingSeverity.Notice, PstFindingArea.Header,
-                "The header marks the allocation maps as not valid.");
+                $"The header marks the allocation maps as not valid.");
     }
 
     // What lies after the end the header names: nothing of the file refers to it.
@@ -189,7 +239,7 @@ internal sealed class PstInspector
         if (_layout.Format != PstFormat.Unicode)
         {
             Add("space-not-checked", PstFindingSeverity.Information, PstFindingArea.Space,
-                "The allocation maps are compared with the space in use only in Unicode PST files with 512-byte pages; this file has another format.");
+                $"The allocation maps are compared with the space in use only in Unicode PST files with 512-byte pages; this file has another format.");
             return;
         }
 
@@ -315,8 +365,7 @@ internal sealed class PstInspector
         // Empty space that is set aside can hide nothing: writers leave some where they align what follows.
         if (withoutOwner > 0)
             Add("space-without-owner", region != null && withoutOwnerHolding == 0 ? PstFindingSeverity.Information : PstFindingSeverity.Notice, PstFindingArea.Space,
-                $"The allocation maps mark {withoutOwner:N0} bytes as in use that no page and no block takes" +
-                (region != null ? $"; {withoutOwnerHolding:N0} of them hold data." : "."));
+                $"The allocation maps mark {withoutOwner:N0} bytes as in use that no page and no block takes{(region != null ? Invariant($"; {withoutOwnerHolding:N0} of them hold data.") : ".")}");
         if (ToLong(_reader.Header.CbAMapFree) != free)
             Add("free-count", PstFindingSeverity.Notice, PstFindingArea.Space,
                 $"The header counts {_reader.Header.CbAMapFree:N0} free bytes, the allocation maps show {free:N0}.");
@@ -347,7 +396,7 @@ internal sealed class PstInspector
             }
             catch (PstFormatException ex)
             {
-                Add("block-outside-file", PstFindingSeverity.Error, PstFindingArea.Structure, Sentence(ex.Message));
+                Add("block-outside-file", PstFindingSeverity.Error, PstFindingArea.Structure, $"{Sentence(ex.Message)}");
             }
         });
         storage.BlockTreePages = blockPages;
@@ -446,8 +495,7 @@ internal sealed class PstInspector
                 (expectedLevel >= 0 && level != expectedLevel))
             {
                 Add("tree-layout", PstFindingSeverity.Error, PstFindingArea.Structure,
-                    $"The page of the {tree} B-tree at 0x{ib:X} claims {count} entries of {entrySize} bytes on level {level}" +
-                    (expectedLevel >= 0 ? $", where level {expectedLevel} belongs." : "."), ib);
+                    $"The page of the {tree} B-tree at 0x{ib:X} claims {count} entries of {entrySize} bytes on level {level}{(expectedLevel >= 0 ? Invariant($", where level {expectedLevel} belongs.") : ".")}", ib);
                 continue;
             }
 
@@ -570,6 +618,8 @@ internal sealed class PstInspector
             Refer(node.SubnodeBid.Value, node.Nid, 0);
         }
 
+        FindSubnodeLoops();
+
         for (int i = 0; i < _blocks.Count; i++)
         {
             var entry = _blocks[i];
@@ -687,8 +737,58 @@ internal sealed class PstInspector
             }
             else
             {
-                Refer(_layout.ReadId(entry.Slice(w)), null, from);
-                if (data[1] == 0) Refer(_layout.ReadId(entry.Slice(2 * w)), null, from);
+                ulong id = _layout.ReadId(entry.Slice(w));
+                Refer(id, null, from);
+                if (data[1] == 0)
+                {
+                    id = _layout.ReadId(entry.Slice(2 * w));
+                    Refer(id, null, from);
+                }
+
+                if ((id & Bid.InternalMask) != 0) LeadsTo(from, id & ~Bid.ReservedMask);
+            }
+        }
+    }
+
+    private void LeadsTo(ulong list, ulong next)
+    {
+        if (!_subnodeLists.TryGetValue(list, out var lists)) _subnodeLists[list] = lists = new List<ulong>();
+        lists.Add(next);
+    }
+
+    // A list of subnodes that leads back to itself holds a message attached, through its attachments, to itself: a
+    // reader that follows the attachments never comes to an end. Each such loop is found once, where it closes.
+    private void FindSubnodeLoops()
+    {
+        var state = new Dictionary<ulong, bool>(); // false: on the path being followed; true: done
+        var path = new Stack<(ulong List, int Next)>();
+        foreach (ulong root in _subnodeLists.Keys)
+        {
+            if (state.ContainsKey(root)) continue;
+            state[root] = false;
+            path.Push((root, 0));
+            while (path.Count > 0)
+            {
+                var (list, next) = path.Pop();
+                var lists = _subnodeLists.GetValueOrDefault(list);
+                if (lists is null || next >= lists.Count)
+                {
+                    state[list] = true;
+                    continue;
+                }
+
+                path.Push((list, next + 1));
+                ulong to = lists[next];
+                if (!state.TryGetValue(to, out bool done))
+                {
+                    state[to] = false;
+                    path.Push((to, 0));
+                }
+                else if (!done)
+                {
+                    Add("subnode-loop", PstFindingSeverity.Error, PstFindingArea.Structure,
+                        $"The list of subnodes in block 0x{list:X} leads back to block 0x{to:X}, which leads to it: a message is attached to itself.");
+                }
             }
         }
     }
@@ -750,12 +850,6 @@ internal sealed class PstInspector
     // ---------------------------------------------------------------------------------------------------------------
     // Content
 
-    // The longest folder name and path the report gives. A file can give a folder a name of megabytes, many folders
-    // the same name, and chain folders thousands deep: kept whole, the paths would add up to the square of the number
-    // of folders. A longer name is cut, and a longer path starts with "..." at the folder that makes it too long.
-    private const int MaxNameLength = 256;
-    private const int MaxPathLength = 1024;
-
     private sealed class FolderInfo
     {
         public FolderInfo(NodeEntry node) => Node = node;
@@ -766,6 +860,8 @@ internal sealed class PstInspector
         public int Unread;
         public bool Read;
         public HashSet<uint> Listed = new HashSet<uint>();
+        // The folders whose node names this one as their parent, in the order of the folders.
+        public readonly List<FolderInfo> Children = new List<FolderInfo>();
         public PstReportFolder? Report;
     }
 
@@ -799,7 +895,7 @@ internal sealed class PstInspector
             try
             {
                 var pc = PropertyContext.Read(_reader.OpenNode(node));
-                folder.Name = Shorten(ValueReader.String(Find(pc, PropertyTags.DisplayName), encoding) ?? string.Empty);
+                folder.Name = NameOf(Find(pc, PropertyTags.DisplayName), encoding);
                 folder.Count = ValueReader.Int32(Find(pc, PropertyTags.ContentCount)) ?? 0;
                 folder.Unread = ValueReader.Int32(Find(pc, PropertyTags.ContentUnreadCount)) ?? 0;
                 folder.Read = true;
@@ -815,6 +911,10 @@ internal sealed class PstInspector
         {
             Cancel();
             PathOf(folder, folders, 0);
+            // Grouped once, so that each folder's subfolders are compared with what it lists without going through
+            // all folders for each of them.
+            if (folder.Node.ParentNid != folder.Node.Nid && folders.TryGetValue(folder.Node.ParentNid.Value, out var parent))
+                parent.Children.Add(folder);
         }
         foreach (var folder in folders.Values.OrderBy(f => f.Path, StringComparer.Ordinal))
         {
@@ -860,19 +960,19 @@ internal sealed class PstInspector
     {
         if (!nodes.ContainsKey(Nid.MessageStore.Value))
         {
-            Add("store-missing", PstFindingSeverity.Error, PstFindingArea.Content, "The file has no message store.");
+            Add("store-missing", PstFindingSeverity.Error, PstFindingArea.Content, $"The file has no message store.");
             return;
         }
 
         try
         {
             var store = _pst.Store;
-            content.StoreName = store.DisplayName;
+            content.StoreName = NameOf(Find(store.Properties, PropertyTags.DisplayName), store.AnsiEncoding);
             if (ValueReader.Binary(Find(store.Properties, PropertyTags.RecordKey)) is { } key)
                 content.StoreKey = Convert.ToHexString(key);
             content.HasPassword = (ValueReader.Int32(Find(store.Properties, PropertyTags.PstPassword)) ?? 0) != 0;
             if (content.HasPassword)
-                Add("store-password", PstFindingSeverity.Information, PstFindingArea.Content, "The store has a password.");
+                Add("store-password", PstFindingSeverity.Information, PstFindingArea.Content, $"The store has a password.");
         }
         catch (Exception ex) when (IsDamage(ex))
         {
@@ -889,11 +989,25 @@ internal sealed class PstInspector
         if (depth > 256 || !folders.TryGetValue(parent, out var parentFolder)) return folder.Path = "?/" + folder.Name;
         folder.Path = "?"; // seen: a folder that is its own ancestor ends here
         string above = PathOf(parentFolder, folders, depth + 1);
-        if (above.Length + 1 + folder.Name.Length > MaxPathLength) above = "...";
-        return folder.Path = above.Length == 0 ? folder.Name : above + "/" + folder.Name;
+        string path = above.Length == 0 ? folder.Name : above + "/" + folder.Name;
+        if (path.Length > MaxPathLength)
+        {
+            int start = path.Length - (MaxPathLength - 1);
+            if (char.IsLowSurrogate(path[start])) start++;
+            path = string.Concat("\u2026", path.AsSpan(start));
+        }
+        return folder.Path = path;
     }
 
-    private static string Shorten(string text) => text.Length <= MaxNameLength ? text : text.Substring(0, MaxNameLength) + "...";
+    private static string NameOf(PropertyValue? value, System.Text.Encoding encoding)
+    {
+        if (value == null || value.Type is not (PropertyType.String or PropertyType.String8)) return string.Empty;
+        string name = value.GetString(encoding, MaxNameLength, out bool cut);
+        if (!cut) return name;
+        int keep = Math.Min(name.Length, MaxNameLength - 1);
+        if (char.IsHighSurrogate(name[keep - 1])) keep--;
+        return string.Concat(name.AsSpan(0, keep), "\u2026");
+    }
 
     private void ReadFolder(FolderInfo folder, Dictionary<uint, FolderInfo> folders, Dictionary<uint, NodeEntry> nodes,
         PstReportContent content, System.Text.Encoding encoding)
@@ -911,6 +1025,9 @@ internal sealed class PstInspector
         var tableNid = new Nid(search ? NidType.SearchContentsTable : NidType.ContentsTable, nid.Index);
         if (nodes.TryGetValue(tableNid.Value, out var tableNode))
         {
+            // A row whose values cannot be read still names its message: it is counted, and the message is listed.
+            int rowsDamaged = 0;
+            string? rowDamage = null;
             try
             {
                 foreach (var row in TableContext.Read(_reader.OpenNode(tableNode)).Rows)
@@ -918,11 +1035,27 @@ internal sealed class PstInspector
                     uint id = row.RowId;
                     report.MessageCount++;
                     if ((report.MessageCount & 0xFF) == 0) Cancel();
-                    int flags = ValueReader.Int32(Cell(row, PropertyTags.MessageFlags)) ?? PropertyTags.MsgFlagRead;
+                    int flags = PropertyTags.MsgFlagRead;
+                    long size = 0;
+                    DateTime? time = null;
+                    string messageClass = "(none)";
+                    try
+                    {
+                        flags = ValueReader.Int32(Cell(row, PropertyTags.MessageFlags)) ?? PropertyTags.MsgFlagRead;
+                        size = ValueReader.Int64(Cell(row, PropertyTags.MessageSize)) ?? 0;
+                        time = ValueReader.Time(Cell(row, PropertyTags.MessageDeliveryTime)) ?? ValueReader.Time(Cell(row, PropertyTags.ClientSubmitTime));
+                        if (!search)
+                        {
+                            messageClass = NameOf(Cell(row, PropertyTags.MessageClass), encoding);
+                            if (messageClass.Length == 0) messageClass = "(none)";
+                        }
+                    }
+                    catch (Exception ex) when (IsDamage(ex))
+                    {
+                        if (rowsDamaged++ == 0) rowDamage = $"message 0x{id:X}: {ex.Message}";
+                    }
                     if ((flags & PropertyTags.MsgFlagRead) == 0) report.UnreadCount++;
-                    long size = ValueReader.Int64(Cell(row, PropertyTags.MessageSize)) ?? 0;
                     report.MessageBytes += Math.Max(0, size);
-                    var time = ValueReader.Time(Cell(row, PropertyTags.MessageDeliveryTime)) ?? ValueReader.Time(Cell(row, PropertyTags.ClientSubmitTime));
                     if (time is { } t && t.Year > 1601)
                     {
                         if (report.Earliest == null || t < report.Earliest) report.Earliest = t;
@@ -946,8 +1079,8 @@ internal sealed class PstInspector
                         Add("message-in-other-folder", PstFindingSeverity.Warning, PstFindingArea.Content,
                             $"The folder {name} lists message 0x{id:X}, which belongs to folder 0x{message.ParentNid.Value:X}.");
                     if ((flags & PropertyTags.MsgFlagHasAttach) != 0) content.MessagesWithAttachments++;
-                    string messageClass = Shorten(ValueReader.String(Cell(row, PropertyTags.MessageClass), encoding) ?? "(none)");
                     var byClass = (Dictionary<string, int>)content.MessagesByClass;
+                    if (!byClass.ContainsKey(messageClass) && byClass.Count >= MaxClasses) messageClass = "(other)";
                     byClass[messageClass] = byClass.GetValueOrDefault(messageClass) + 1;
                 }
             }
@@ -956,6 +1089,9 @@ internal sealed class PstInspector
                 Add("table-unreadable", PstFindingSeverity.Error, PstFindingArea.Content,
                     $"The list of the messages of the folder {name} cannot be read to its end: {ex.Message}");
             }
+            if (rowsDamaged > 0)
+                Add("row-unreadable", PstFindingSeverity.Warning, PstFindingArea.Content,
+                    $"The list of the messages of the folder {name} has {rowsDamaged:N0} {(rowsDamaged == 1 ? "row" : "rows")} whose values cannot be read, first {rowDamage}");
 
             if (folder.Read && report.MessageCount != folder.Count)
                 Add("folder-count", PstFindingSeverity.Warning, PstFindingArea.Content,
@@ -996,9 +1132,8 @@ internal sealed class PstInspector
         {
             var listed = new HashSet<uint>();
             foreach (var row in TableContext.Read(_reader.OpenNode(hierarchy)).Rows) listed.Add(row.RowId);
-            foreach (var child in folders.Values)
+            foreach (var child in folder.Children)
             {
-                if (child.Node.ParentNid != nid || child.Node.Nid == nid) continue;
                 if (!listed.Remove(child.Node.Nid.Value))
                     Add("folder-not-listed", PstFindingSeverity.Warning, PstFindingArea.Content,
                         $"The folder '{child.Path}' (0x{child.Node.Nid.Value:X}) is in the file as a folder of {name}, which does not list it.");
@@ -1006,7 +1141,7 @@ internal sealed class PstInspector
 
             foreach (uint id in listed)
                 Add("row-without-folder", PstFindingSeverity.Warning, PstFindingArea.Content,
-                    $"The folder {name} lists the folder 0x{id:X}, which is not below it" + (folders.ContainsKey(id) ? "." : ": the file does not have it."));
+                    $"The folder {name} lists the folder 0x{id:X}, which is not below it{(folders.ContainsKey(id) ? "." : ": the file does not have it.")}");
         }
         catch (Exception ex) when (IsDamage(ex))
         {
@@ -1113,6 +1248,7 @@ internal sealed class PstInspector
             ["block-signature"] = "The signature is computed from where the block lies and what its ID is. A block copied from another place or another file does not fit.",
             ["block-checksum"] = "The content of the block was changed without its checksum, or was damaged: a failing disk, a broken transfer, or a change with a hex editor. Outlook's own writes always keep the checksum. What the block holds (part of a message, an attachment, a table) cannot be trusted.",
             ["block-list"] = "A block that lists other blocks is damaged: the data of a node cannot be put together.",
+            ["subnode-loop"] = "The subnodes of a message lead back to a message they belong to, so the message is attached to itself, at no end of depth. Outlook does not write this; damage or a file put together by hand does. Readers that follow attachments without a limit never finish; this library stops after 64 levels.",
             ["block-missing"] = "Something refers to a block the file does not have: the data it stands for is lost, or the block was taken out of the block B-tree.",
             ["block-unreferenced"] = "A block that belongs to nothing. Outlook frees a block some time after the last reference to it goes, so files it wrote have a few; more are left by a crash or by software that deletes without freeing. Such a block can hold what was deleted, or data that was put there and that no reader shows.",
             ["block-reference-count"] = "The count kept with the block and the references to it disagree. With too low a count Outlook can free a block that is still in use; a sign of a file not closed in order or written by other software.",
@@ -1127,6 +1263,7 @@ internal sealed class PstInspector
             ["table-unreadable"] = "A table of the folder is damaged. Outlook shows the folder empty or incomplete; the items themselves may still be in the file.",
             ["folder-count"] = "The folder and its list are written together. They differ after a crash, or when items were added to or taken from one of them by other means.",
             ["folder-unread-count"] = "The count of unread messages was not kept in step with the list: harmless, and a sign of a file not closed in order or written by other software.",
+            ["row-unreadable"] = "A row of the list of a folder is damaged: Outlook shows the line without some of its columns, or not at all. The message itself may be whole.",
             ["row-without-message"] = "The list names a message that is gone: it was removed from the file without its row, so Outlook shows a line it cannot open.",
             ["search-folder-stale"] = "Outlook fills a search folder in the background and brings it up to date when it is opened: a row for a message that is gone is what is left of a deleted message, until then.",
             ["message-in-other-folder"] = "A message shown in a folder it does not belong to: the list or the message was changed without the other.",

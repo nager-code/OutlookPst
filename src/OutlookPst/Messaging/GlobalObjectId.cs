@@ -17,7 +17,8 @@ public static class GlobalObjectId
 
     /// <summary>
     /// Builds the id for an iCalendar UID. A UID that Outlook made is the id itself, written in hex;
-    /// any other UID is wrapped, so the same UID always gives the same id.
+    /// any other UID is wrapped, in UTF-8, so the same UID always gives the same id and different ones
+    /// different ids.
     /// </summary>
     public static byte[] FromUid(string uid)
     {
@@ -32,7 +33,7 @@ public static class GlobalObjectId
             return own;
         }
 
-        byte[] text = Encoding.ASCII.GetBytes(uid);
+        byte[] text = Encoding.UTF8.GetBytes(uid); // ASCII would make every other letter the same '?'
         using var ms = new MemoryStream();
         using var w = new BinaryWriter(ms);
         w.Write(Header);

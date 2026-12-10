@@ -569,6 +569,60 @@ public sealed class UpdateTests : IDisposable
         Assert.Equal(shrunkLength, new FileInfo(again).Length);
     }
 
+    [Fact]
+    public void Pages_whose_entries_are_wider_than_their_structure_are_changed_like_any_other()
+    {
+        // MS-PST lets cbEnt be larger than the entry it holds; the reader steps by it, and so does a change.
+        var path = _dir.File("wide.pst");
+        File.Copy(Mixed(), path);
+        byte[] file = File.ReadAllBytes(path);
+        int leaves, intermediates;
+        using (var pst = PstFile.Open(path))
+            (leaves, intermediates) = WidenEntries(file, pst);
+        File.WriteAllBytes(path, file);
+        Assert.True(leaves > 0 && intermediates > 0, $"{leaves} leaves and {intermediates} intermediate pages widened");
+        using (var pst = PstFile.Open(path))
+            Assert.Equal(["Invoice März", "Newsletter"], Folder(pst, "Inbox").EnumerateMessages().Select(m => m.Subject).Order());
+
+        using (var session = PstExportSession.Update(path))
+        {
+            for (int i = 0; i < 40; i++) session.AddMessage("Inbox", StoreWriterTests.Mail($"Wide {i:D2}", read: true));
+            Assert.Empty(session.Complete().Failures);
+        }
+
+        using (var pst = PstFile.Open(path))
+        {
+            Assert.Empty(StoreConsistency.Problems(pst));
+            Assert.Empty(NdbConsistency.Problems(pst));
+            Assert.Equal(42, Folder(pst, "Inbox").EnumerateMessages().Count());
+        }
+    }
+
+    // Gives every B-tree page whose entries still fit wider entries: 8 bytes of padding after each.
+    private static (int Leaves, int Intermediates) WidenEntries(byte[] file, PstFile pst)
+    {
+        int leaves = 0, intermediates = 0;
+        foreach (var type in new[] { PageType.Nbt, PageType.Bbt })
+        {
+            var root = type == PageType.Nbt ? pst.Header.BrefNbt : pst.Header.BrefBbt;
+            foreach (int page in pst.Nodes.EnumeratePages(root, type).Select(p => (int)p.Ib).ToList())
+            {
+                int count = file[page + 488], size = file[page + 490], level = file[page + 491];
+                int wider = size + 8;
+                if (count * wider > 488) continue;
+                var entries = file.AsSpan(page, count * size).ToArray();
+                file.AsSpan(page, 488).Clear();
+                for (int i = 0; i < count; i++) entries.AsSpan(i * size, size).CopyTo(file.AsSpan(page + i * wider));
+                file[page + 489] = (byte)(488 / wider);
+                file[page + 490] = (byte)wider;
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(file.AsSpan(page + 500), Crc.Compute(file.AsSpan(page, 496)));
+                if (level == 0) leaves++;
+                else intermediates++;
+            }
+        }
+        return (leaves, intermediates);
+    }
+
     // ----- a folder with many messages -----
 
     [Fact]
@@ -796,12 +850,13 @@ public sealed class UpdateTests : IDisposable
             {
                 var work = _dir.File($"stopped-{stop}.pst");
                 File.Copy(path, work);
+                bool wentThrough = false;
                 try
                 {
                     using var session = PstExportSession.Update(work, null, h => new CrashingTarget(h, stop, unflushedWritesLand));
                     Add(session);
                     session.Complete();
-                    Assert.True(stop == operations, $"The change went through although it stopped at operation {stop}.");
+                    wentThrough = true;
                 }
                 catch (IOException) when (stop < operations)
                 {
@@ -813,8 +868,11 @@ public sealed class UpdateTests : IDisposable
                     // what it lists.
                     bool asItWas = NodeComparison.Differences(original, pst).Count == 0;
                     var subjects = Folder(pst, "Bulk").EnumerateMessages().Select(m => m.Subject).ToList();
-                    Assert.True(asItWas || (subjects.Count == 501 && subjects[^1] == "One more"),
-                        $"Stopped at operation {stop}, the file is neither as it was nor as it would be.");
+                    bool asItWouldBe = subjects.Count == 501 && subjects[^1] == "One more";
+                    Assert.True(asItWas || asItWouldBe, $"Stopped at operation {stop}, the file is neither as it was nor as it would be.");
+                    // A change that stops once its new header is on the disk is made, and says so.
+                    if (wentThrough)
+                        Assert.True(asItWouldBe, $"Stopped at operation {stop}, the change went through, but the file is as it was.");
                     Assert.Empty(StoreConsistency.Problems(pst));
                     Assert.Empty(TableConsistency.Problems(pst, table, asWeWrite: true));
                     Assert.DoesNotContain(NdbConsistency.Problems(pst), p => !originalProblems.Contains(p));
@@ -877,11 +935,12 @@ public sealed class UpdateTests : IDisposable
             {
                 var work = _dir.File($"stopped-{stop}.pst");
                 File.Copy(path, work);
+                bool wentThrough = false;
                 try
                 {
                     using var session = PstExportSession.Update(work, Changes(), h => new CrashingTarget(h, stop, unflushedWritesLand));
                     session.Complete();
-                    Assert.True(stop == operations, $"The change went through although it stopped at operation {stop}.");
+                    wentThrough = true;
                 }
                 catch (IOException) when (stop < operations)
                 {
@@ -891,8 +950,11 @@ public sealed class UpdateTests : IDisposable
                 using (var pst = PstFile.Open(work))
                 {
                     asItWas = NodeComparison.Differences(original, pst).Count == 0;
-                    Assert.True(asItWas || NodeComparison.Differences(changed, pst).Count == 0,
-                        $"Stopped at operation {stop}, the file is neither as it was nor as it would be.");
+                    bool asItWouldBe = NodeComparison.Differences(changed, pst).Count == 0;
+                    Assert.True(asItWas || asItWouldBe, $"Stopped at operation {stop}, the file is neither as it was nor as it would be.");
+                    // A change that stops once its new header is on the disk is made, and says so.
+                    if (wentThrough)
+                        Assert.True(asItWouldBe, $"Stopped at operation {stop}, the change went through, but the file is as it was.");
                     Assert.Empty(StoreConsistency.Problems(pst));
                     Assert.Empty(TableConsistency.Problems(pst, table, asWeWrite: true));
                     Assert.DoesNotContain(NdbConsistency.Problems(pst), p => !originalProblems.Contains(p));
@@ -1159,11 +1221,12 @@ public sealed class UpdateTests : IDisposable
             File.Copy(path, work);
             options = new PstUpdateOptions();
             Change(options);
+            bool wentThrough = false;
             try
             {
                 using var session = PstExportSession.Update(work, options, h => new CrashingTarget(h, stop, unflushedWritesLand));
                 session.Complete();
-                Assert.True(stop == operations, $"The change went through although it stopped at operation {stop}.");
+                wentThrough = true;
             }
             catch (IOException) when (stop < operations)
             {
@@ -1174,6 +1237,10 @@ public sealed class UpdateTests : IDisposable
                 bool asItWas = NodeComparison.Differences(original, pst).Count == 0;
                 bool asItWouldBe = NodeComparison.Differences(expected, pst).Count == 0;
                 Assert.True(asItWas || asItWouldBe, $"Stopped at operation {stop}, the file is neither as it was nor as it would be.");
+                // A change that stops once its new header is on the disk is made, and says so; the maps may be marked
+                // as not valid then. (One that stops while the header is written cannot know whether it landed.)
+                if (wentThrough)
+                    Assert.True(asItWouldBe, $"Stopped at operation {stop}, the change went through, but the file is as it was.");
                 Assert.Empty(StoreConsistency.Problems(pst));
                 // Maps marked as not valid are not checked; the next change rebuilds them.
                 Assert.DoesNotContain(NdbConsistency.Problems(pst), p => !originalProblems.Contains(p));
@@ -1411,6 +1478,36 @@ public sealed class UpdateTests : IDisposable
         Assert.True(updated.Header.BidNextB > counter, "The counter is past every block of the file again.");
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_block_that_claims_to_lie_on_an_allocation_map_page_is_reported_before_anything_is_written(bool rebuildMaps)
+    {
+        // The entry of a block names the place of the first allocation map. A change writes that page anew when it
+        // takes or gives up space in its region; taking the block at its word would have a map written over it, or
+        // the block given up where the map lies.
+        var path = Mixed();
+        var work = _dir.File($"on-a-map-{rebuildMaps}.pst");
+        var bytes = File.ReadAllBytes(path);
+        using (var pst = PstFile.Open(path))
+        {
+            Assert.True(pst.Nodes.TryFindNode(MessageNid(path, "Newsletter"), out var node));
+            Assert.True(pst.Nodes.TryFindBlock(node.DataBid, out var block));
+            RedirectBlock(bytes, pst, block.Bid, PstConstants.FirstAMapOffset);
+        }
+        if (rebuildMaps) bytes[248] = 0; // fAMapValid: the maps are made anew from the B-trees
+        FixHeaderChecksums(bytes);
+        File.WriteAllBytes(work, bytes);
+
+        Assert.Throws<PstFormatException>(() =>
+        {
+            using var session = PstExportSession.Update(work);
+            session.AddMessage("Inbox", StoreWriterTests.Mail("After", read: true));
+            session.Complete();
+        });
+        Assert.Equal(bytes, File.ReadAllBytes(work));
+    }
+
     [Fact]
     public void A_block_that_claims_to_lie_beyond_any_file_is_reported_when_the_maps_are_rebuilt()
     {
@@ -1432,6 +1529,49 @@ public sealed class UpdateTests : IDisposable
 
         Assert.Throws<PstFormatException>(() => PstExportSession.Update(work).Dispose());
         Assert.Equal(bytes, File.ReadAllBytes(work));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_block_entry_that_names_the_place_of_another_block_does_not_give_that_space_up(bool rebuildMaps)
+    {
+        var path = Mixed();
+        var work = _dir.File($"redirected-{rebuildMaps}.pst");
+        Nid target = MessageNid(path, "Re: Plan 2027"), victim = MessageNid(path, "Newsletter");
+        var bytes = File.ReadAllBytes(path);
+        BlockEntry victimBlock;
+        using (var pst = PstFile.Open(path))
+        {
+            Assert.True(pst.Nodes.TryFindNode(victim, out var v));
+            Assert.True(pst.Nodes.TryFindBlock(v.DataBid, out victimBlock));
+            Assert.True(pst.Nodes.TryFindNode(target, out var t));
+            Assert.True(pst.Nodes.TryFindBlock(t.DataBid, out var targetBlock));
+            // The entry of the block of one message names the place of the block of another.
+            RedirectBlock(bytes, pst, targetBlock.Bid, victimBlock.Offset);
+        }
+        if (rebuildMaps) bytes[248] = 0; // fAMapValid: the maps are made anew from the B-trees
+        FixHeaderChecksums(bytes);
+        File.WriteAllBytes(work, bytes);
+
+        var leaveOut = new PstUpdateOptions();
+        leaveOut.LeaveOut.Add(target);
+        using (var session = PstExportSession.Update(work, leaveOut))
+            Assert.Empty(session.Complete().Failures);
+
+        // The space of the other block stays used, so the next change does not write over it.
+        Assert.True(MarkedUsed(File.ReadAllBytes(work), victimBlock.Offset), "The space of a block still used was given up.");
+        using (var session = PstExportSession.Update(work))
+        {
+            for (int i = 0; i < 40; i++) session.AddMessage("Archive", StoreWriterTests.Mail($"Later {i}", read: true));
+            Assert.Empty(session.Complete().Failures);
+        }
+
+        using var updated = PstFile.Open(work);
+        Assert.Equal("Newsletter", updated.Store.GetMessage(victim).Subject);
+        Assert.False(updated.Nodes.TryFindNode(target, out _));
+        Assert.Equal(40, Folder(updated, "Archive").EnumerateMessages().Count(m => m.Subject?.StartsWith("Later ", StringComparison.Ordinal) == true));
+        Assert.Empty(StoreConsistency.Problems(updated));
     }
 
     [Fact]
@@ -1483,6 +1623,99 @@ public sealed class UpdateTests : IDisposable
             Assert.Empty(NewProblems(original, updated));
             Assert.Empty(StoreConsistency.Problems(updated));
         }
+    }
+
+    [Fact]
+    public void A_map_that_cannot_be_read_where_space_is_only_given_up_does_not_fail_a_change_that_is_made()
+    {
+        var path = _dir.File("bad-map.pst");
+        Pst.Write(path, top =>
+        {
+            var bulk = top.AddFolder("Bulk");
+            for (int i = 0; i < 600; i++)
+            {
+                var mail = StoreWriterTests.Mail($"Message {i:D4}", read: true);
+                mail.Body = new string((char)('a' + i % 26), 3000) + i;
+                bulk.AddMessage(mail);
+            }
+        });
+        // Free space early in the file, which the next change takes: nothing is taken in the region of the last
+        // message, whose space is only given up.
+        var early = new PstUpdateOptions();
+        for (int i = 0; i < 150; i++) early.LeaveOut.Add(MessageNid(path, $"Message {i:D4}"));
+        using (var session = PstExportSession.Update(path, early))
+            Assert.Empty(session.Complete().Failures);
+
+        Nid late = MessageNid(path, "Message 0599");
+        long region;
+        using (var pst = PstFile.Open(path))
+        {
+            Assert.Equal(0x02, pst.Header.AMapValid);
+            Assert.True(pst.Nodes.TryFindNode(late, out var node));
+            Assert.True(pst.Nodes.TryFindBlock(node.DataBid, out var block));
+            region = (block.Offset - PstConstants.FirstAMapOffset) / PstConstants.AMapSpan;
+        }
+        Assert.True(region > 0);
+        var bytes = File.ReadAllBytes(path);
+        bytes[PstConstants.FirstAMapOffset + region * PstConstants.AMapSpan + 500] ^= 0xFF; // its CRC no longer matches
+        File.WriteAllBytes(path, bytes);
+
+        var leaveOut = new PstUpdateOptions();
+        leaveOut.LeaveOut.Add(late);
+        PstExportResult result;
+        using (var session = PstExportSession.Update(path, leaveOut))
+            result = session.Complete();
+
+        // Before, Complete threw although the change was in the file: a caller who tried again changed it twice.
+        Assert.Equal(0, Assert.Single(result.Parts).Header.AMapValid);
+        using (var pst = PstFile.Open(path))
+        {
+            Assert.False(pst.Nodes.TryFindNode(late, out _));
+            Assert.Equal(0, pst.Header.AMapValid);
+            Assert.Empty(StoreConsistency.Problems(pst));
+        }
+
+        // The next change makes the maps anew.
+        using (var session = PstExportSession.Update(path))
+        {
+            session.AddMessage("Bulk", StoreWriterTests.Mail("After", read: true));
+            Assert.Empty(session.Complete().Failures);
+        }
+        using (var pst = PstFile.Open(path))
+        {
+            Assert.Equal(0x02, pst.Header.AMapValid);
+            Assert.Empty(StoreConsistency.Problems(pst));
+            Assert.DoesNotContain(NdbConsistency.Problems(pst), p => p.Contains("allocation map") || p.Contains("free"));
+            Assert.Contains(Folder(pst, "Bulk").EnumerateMessages(), m => m.Subject == "After");
+        }
+    }
+
+    // Points the entry of a block in the leaves of the block B-tree at another place.
+    private static void RedirectBlock(byte[] file, PstFile pst, Bid bid, long offset)
+    {
+        ulong key = bid.Value & ~Bid.ReservedMask;
+        foreach (var page in pst.Nodes.EnumeratePages(pst.Header.BrefBbt, PageType.Bbt).Select(p => (int)p.Ib))
+        {
+            if (file[page + 491] != 0) continue; // cLevel: a leaf
+            for (int i = 0; i < file[page + 488]; i++)
+            {
+                int entry = page + i * 24;
+                if ((System.Buffers.Binary.BinaryPrimitives.ReadUInt64LittleEndian(file.AsSpan(entry)) & ~Bid.ReservedMask) != key) continue;
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(file.AsSpan(entry + 8), (ulong)offset);
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(file.AsSpan(page + 500), Crc.Compute(file.AsSpan(page, 496)));
+                return;
+            }
+        }
+        throw new InvalidOperationException($"Block {bid} is not in the block B-tree.");
+    }
+
+    // Whether the allocation map of its region marks the 64 bytes at an offset as used.
+    private static bool MarkedUsed(byte[] file, long offset)
+    {
+        long region = (offset - PstConstants.FirstAMapOffset) / PstConstants.AMapSpan;
+        long start = PstConstants.FirstAMapOffset + region * PstConstants.AMapSpan;
+        long unit = (offset - start) / 64;
+        return (file[start + unit / 8] & (0x80 >> (int)(unit % 8))) != 0;
     }
 
     private static void FixHeaderChecksums(byte[] file)

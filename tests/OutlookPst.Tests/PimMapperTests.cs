@@ -194,6 +194,88 @@ public sealed class PimMapperTests : IDisposable
     }
 
     [Fact]
+    public void A_backslash_is_an_escape_from_vcard_3_0_on_and_text_before()
+    {
+        // vCard 2.1 escapes only a semicolon in a list, wherever in the card its VERSION stands
+        var plain = VcardMapper.ToContactItem("""
+            BEGIN:VCARD
+            FN:Bob
+            N:Doe\;Smith;Bob
+            NOTE:C:\new\Bob
+            VERSION:2.1
+            END:VCARD
+            """);
+        Assert.Equal(@"C:\new\Bob", plain.Notes);
+        Assert.Equal("Doe;Smith", plain.Surname);
+        Assert.Equal("Bob", plain.GivenName);
+
+        // in quoted-printable too, and an encoded semicolon is text, not the end of a part
+        var encoded = VcardMapper.ToContactItem("""
+            BEGIN:VCARD
+            VERSION:2.1
+            FN:Bob
+            NOTE;ENCODING=QUOTED-PRINTABLE:C:=5Cnew=5CBob=0D=0Aline2
+            ADR;HOME;ENCODING=QUOTED-PRINTABLE:;;Hauptstr. 1=3B Hinterhaus;Berlin;;10115;Germany
+            END:VCARD
+            """);
+        Assert.Equal("C:\\new\\Bob\r\nline2", encoded.Notes);
+        Assert.Equal("Hauptstr. 1; Hinterhaus", encoded.HomeAddress?.Street);
+        Assert.Equal("Berlin", encoded.HomeAddress?.City);
+        Assert.Equal("10115", encoded.HomeAddress?.PostalCode);
+
+        var escaped = VcardMapper.ToContactItem("""
+            BEGIN:VCARD
+            VERSION:3.0
+            FN:Bob
+            NOTE:C:\\new\\Bob\nline2
+            END:VCARD
+            """);
+        Assert.Equal("C:\\new\\Bob\nline2", escaped.Notes);
+
+        // vCalendar 1.0 is written like vCard 2.1, iCalendar 2.0 like vCard 3.0
+        static string Calendar(string version, string description) =>
+            $"BEGIN:VCALENDAR\r\nVERSION:{version}\r\nBEGIN:VEVENT\r\nDTSTART:20240101T090000Z\r\nDESCRIPTION:{description}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        Assert.Equal(@"C:\new", IcalMapper.ToAppointmentItem(Calendar("1.0", @"C:\new")).Body);
+        Assert.Equal("C:\\new\nx", IcalMapper.ToAppointmentItem(Calendar("2.0", @"C:\\new\nx")).Body);
+    }
+
+    [Fact]
+    public void A_quoted_parameter_keeps_its_semicolons_and_its_escaped_quotes()
+    {
+        var a = IcalMapper.ToAppointmentItem("""
+            BEGIN:VCALENDAR
+            BEGIN:VEVENT
+            DTSTART:20260302T100000Z
+            ORGANIZER;CN="Doe; John":mailto:john@example.com
+            ATTENDEE;CN="Roe, Jane; PhD";ROLE=OPT-PARTICIPANT;PARTSTAT=ACCEPTED:mailto:jane@example.com
+            ATTENDEE;CN="George ^'Bud^' Herbert";CUTYPE=INDIVIDUAL:mailto:bud@example.com
+            END:VEVENT
+            END:VCALENDAR
+            """);
+
+        Assert.Equal("Doe; John", a.OrganizerName);
+        Assert.Equal("john@example.com", a.OrganizerEmail);
+        Assert.Collection(a.Attendees,
+            jane =>
+            {
+                Assert.Equal("Roe, Jane; PhD", jane.DisplayName);
+                Assert.Equal(AttendeeType.Optional, jane.Type);
+                Assert.Equal(MeetingResponse.Accepted, jane.Response);
+            },
+            bud => Assert.Equal("George \"Bud\" Herbert", bud.DisplayName)); // RFC 6868
+    }
+
+    [Fact]
+    public void A_folder_that_is_null_is_refused_before_the_file_is_read()
+    {
+        byte[] card = Encoding.UTF8.GetBytes(Card("FN:Bob")), ics = Encoding.UTF8.GetBytes(Event("DTSTART:20260302T100000Z"));
+        Assert.Throws<ArgumentNullException>("folder", () => PimExtensions.AddVcard(null!, card));
+        Assert.Throws<ArgumentNullException>("folder", () => PimExtensions.AddIcal(null!, ics));
+        Assert.Throws<ArgumentNullException>("folder", () => PimExtensions.AddVcardFile(null!, "missing.vcf"));
+        Assert.Throws<ArgumentNullException>("folder", () => PimExtensions.AddIcalFile(null!, "missing.ics"));
+    }
+
+    [Fact]
     public void Lists_of_any_length_are_read_once()
     {
         // Each of these took time growing with the square of its length: 200,000 entries took minutes.
@@ -242,6 +324,156 @@ public sealed class PimMapperTests : IDisposable
         Assert.Equal(new DateTime(2026, 3, 2, 8, 0, 0, DateTimeKind.Utc), appointment.StartUtc);
         Assert.NotNull(appointment.Recurrence);
         Assert.Equal(RecurrenceFrequency.Weekly, appointment.Recurrence.Frequency);
+    }
+
+    private static Recurrence? Rule(string rule, string start = "DTSTART:20260302T100000Z") =>
+        IcalMapper.ToAppointmentItem(Event($"{start}\r\nDTEND:20260302T110000Z\r\nRRULE:{rule}")).Recurrence;
+
+    [Theory]
+    [InlineData("FREQ=HOURLY;INTERVAL=2")]
+    [InlineData("FREQ=SECONDLY")]
+    [InlineData("INTERVAL=2;COUNT=5")] // no frequency
+    [InlineData("FREQ=MONTHLY;BYDAY=1MO,3MO")]
+    [InlineData("FREQ=MONTHLY;BYDAY=MO;BYSETPOS=1,-1")]
+    public void A_rule_a_calendar_cannot_hold_leaves_one_occurrence_and_does_not_become_another_rule(string rule)
+    {
+        var appointment = IcalMapper.ToAppointmentItem(Event($"DTSTART:20260302T100000Z\r\nDTEND:20260302T110000Z\r\nRRULE:{rule}\r\nEXDATE:20260303T100000Z"));
+
+        Assert.Null(appointment.Recurrence);
+        Assert.Equal(new DateTime(2026, 3, 2, 10, 0, 0, DateTimeKind.Utc), appointment.StartUtc);
+    }
+
+    [Fact]
+    public void The_end_of_a_rule_is_read_where_it_can_be_and_never_made_up()
+    {
+        Assert.Equal(RecurrenceEnd.Never, Rule("FREQ=DAILY;UNTIL=garbage")!.End); // not the day of the import
+        var dashed = Rule("FREQ=DAILY;UNTIL=2026-12-31")!;
+        Assert.Equal((RecurrenceEnd.ByDate, new DateTime(2026, 12, 31, 0, 0, 0, DateTimeKind.Utc)), (dashed.End, dashed.UntilUtc));
+        // a floating end is in the zone of the start
+        var floating = Rule("FREQ=DAILY;UNTIL=20261231T235959", "DTSTART;TZID=Europe/Berlin:20260302T100000")!;
+        Assert.Equal(new DateTime(2026, 12, 31, 22, 59, 59, DateTimeKind.Utc), floating.UntilUtc);
+        // a count of none is no count
+        Assert.Equal(RecurrenceEnd.Never, Rule("FREQ=DAILY;COUNT=0")!.End);
+        Assert.Equal(RecurrenceEnd.Never, Rule("FREQ=DAILY;COUNT=-5")!.End);
+        // a position that cannot be read does not take the one of BYDAY away
+        Assert.Equal(2, Rule("FREQ=MONTHLY;BYDAY=2TU;BYSETPOS=x")!.WeekOfMonth);
+        // the same position for several weekdays: the last weekday of the month
+        var lastWeekday = Rule("FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1")!;
+        Assert.Equal(5, lastWeekday.WeekOfMonth);
+        Assert.Equal(RecurrenceDays.Monday | RecurrenceDays.Tuesday | RecurrenceDays.Wednesday | RecurrenceDays.Thursday | RecurrenceDays.Friday, lastWeekday.Days);
+    }
+
+    private static readonly TimeZoneInfo Berlin = TimeZoneInfo.FindSystemTimeZoneById("Europe/Berlin");
+
+    private static DateTime Utc(int year, int month, int day, int hour) => new(year, month, day, hour, 0, 0, DateTimeKind.Utc);
+
+    [Fact]
+    public void An_all_day_event_lasts_its_day_in_the_zone_of_the_calendar()
+    {
+        string day = Event("DTSTART;VALUE=DATE:20260302\r\nDTEND;VALUE=DATE:20260303");
+        // without a zone as before: midnight UTC
+        var plain = IcalMapper.ToAppointmentItem(day);
+        Assert.Equal((Utc(2026, 3, 2, 0), Utc(2026, 3, 3, 0)), (plain.StartUtc, plain.EndUtc));
+        Assert.Null(plain.TimeZone);
+
+        var berlin = IcalMapper.ToAppointmentItem(day, Berlin);
+        Assert.True(berlin.AllDay);
+        Assert.Equal((Utc(2026, 3, 1, 23), Utc(2026, 3, 2, 23)), (berlin.StartUtc, berlin.EndUtc));
+        Assert.Equal(-60, berlin.TimeZone?.BiasMinutes);
+
+        // the day the clocks go forward has 23 hours, also without an end
+        var shortDay = IcalMapper.ToAppointmentItem(Event("DTSTART;VALUE=DATE:20260329"), Berlin);
+        Assert.Equal((Utc(2026, 3, 28, 23), Utc(2026, 3, 29, 22)), (shortDay.StartUtc, shortDay.EndUtc));
+        var twoDays = IcalMapper.ToAppointmentItem(Event("DTSTART;VALUE=DATE:20260328\r\nDURATION:P2D"), Berlin);
+        Assert.Equal(Utc(2026, 3, 29, 22), twoDays.EndUtc);
+
+        // a date with a zone of its own is its midnight there
+        var newYork = IcalMapper.ToAppointmentItem(Event("DTSTART;TZID=America/New_York;VALUE=DATE:20260302"), Berlin);
+        Assert.Equal(Utc(2026, 3, 2, 5), newYork.StartUtc);
+    }
+
+    [Fact]
+    public void A_time_without_a_zone_the_system_knows_is_in_the_zone_of_the_calendar_and_one_in_UTC_stays_there()
+    {
+        var floating = IcalMapper.ToAppointmentItem(Event("DTSTART:20260302T090000\r\nDTEND:20260302T100000"), Berlin);
+        Assert.Equal((Utc(2026, 3, 2, 8), Utc(2026, 3, 2, 9)), (floating.StartUtc, floating.EndUtc));
+        Assert.NotNull(floating.TimeZone);
+
+        var unknown = IcalMapper.ToAppointmentItem(Event("DTSTART;TZID=\"Custom Zone 1\":20260302T090000"), Berlin);
+        Assert.Equal(Utc(2026, 3, 2, 8), unknown.StartUtc);
+
+        // a series in UTC does not move with summer time, so it gets no zone
+        var utc = IcalMapper.ToAppointmentItem(Event("DTSTART:20260302T090000Z\r\nRRULE:FREQ=WEEKLY"), Berlin);
+        Assert.Equal(Utc(2026, 3, 2, 9), utc.StartUtc);
+        Assert.Null(utc.TimeZone);
+        var named = IcalMapper.ToAppointmentItem(Event("DTSTART;TZID=UTC:20260302T090000"), Berlin);
+        Assert.Equal(Utc(2026, 3, 2, 9), named.StartUtc);
+
+        // the end of a series given as a date, and a due date, are days in the zone too
+        var series = IcalMapper.ToAppointmentItem(Event("DTSTART;VALUE=DATE:20260302\r\nRRULE:FREQ=DAILY;UNTIL=20260310"), Berlin);
+        Assert.Equal(Utc(2026, 3, 9, 23), series.Recurrence?.UntilUtc);
+        var task = IcalMapper.ToTaskItem("BEGIN:VCALENDAR\r\nBEGIN:VTODO\r\nSUMMARY:t\r\nDUE;VALUE=DATE:20260305\r\nEND:VTODO\r\nEND:VCALENDAR\r\n", Berlin);
+        Assert.Equal(Utc(2026, 3, 4, 23), task.DueUtc);
+
+        // UTC given as the zone of the calendar is no zone
+        Assert.Null(IcalMapper.ToAppointmentItem(Event("DTSTART:20260302T090000"), TimeZoneInfo.Utc).TimeZone);
+    }
+
+    private static int? ReminderOfEvent(params string[] alarms) =>
+        IcalMapper.ToAppointmentItem(Event("DTSTART:20260302T100000Z\r\nDTEND:20260302T120000Z\r\n"
+            + string.Concat(alarms.Select(alarm => $"BEGIN:VALARM\r\n{alarm}\r\nEND:VALARM\r\n")).TrimEnd())).ReminderMinutesBeforeStart;
+
+    [Fact]
+    public void An_event_is_reminded_by_the_first_alarm_that_fires_before_it_starts()
+    {
+        Assert.Equal(15, ReminderOfEvent("ACTION:DISPLAY\r\nTRIGGER:-PT15M"));
+        // from the end: 150 minutes before the end of a two-hour event is 30 before its start
+        Assert.Equal(30, ReminderOfEvent("ACTION:DISPLAY\r\nTRIGGER;RELATED=END:-PT150M"));
+        // at a time
+        Assert.Equal(30, ReminderOfEvent("ACTION:DISPLAY\r\nTRIGGER;VALUE=DATE-TIME:20260302T093000Z"));
+        // 15 minutes before the end is after the start, which a reminder cannot be: the next alarm then
+        Assert.Null(ReminderOfEvent("ACTION:DISPLAY\r\nTRIGGER;RELATED=END:-PT15M"));
+        Assert.Equal(10, ReminderOfEvent("ACTION:DISPLAY\r\nTRIGGER;RELATED=END:-PT15M", "ACTION:DISPLAY\r\nTRIGGER:-PT10M"));
+        // a message before a mail
+        Assert.Equal(15, ReminderOfEvent("ACTION:EMAIL\r\nTRIGGER:-P1D", "ACTION:DISPLAY\r\nTRIGGER:-PT15M"));
+        Assert.Equal(1440, ReminderOfEvent("ACTION:EMAIL\r\nTRIGGER:-P1D"));
+    }
+
+    private static DateTime? ReminderOfTask(string times, string trigger) =>
+        IcalMapper.ToTaskItem($"BEGIN:VCALENDAR\r\nBEGIN:VTODO\r\nSUMMARY:t\r\n{times}\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\n{trigger}\r\nEND:VALARM\r\nEND:VTODO\r\nEND:VCALENDAR\r\n").ReminderUtc;
+
+    [Fact]
+    public void A_task_is_reminded_from_its_start_or_with_RELATED_END_from_its_due_date()
+    {
+        const string both = "DTSTART:20260302T100000Z\r\nDUE:20260305T100000Z";
+        var beforeStart = new DateTime(2026, 3, 2, 9, 45, 0, DateTimeKind.Utc);
+        var beforeDue = new DateTime(2026, 3, 5, 9, 45, 0, DateTimeKind.Utc);
+        Assert.Equal(beforeStart, ReminderOfTask(both, "TRIGGER:-PT15M")); // RFC 5545: from the start unless said otherwise
+        Assert.Equal(beforeStart, ReminderOfTask(both, "TRIGGER;RELATED=START:-PT15M"));
+        Assert.Equal(beforeDue, ReminderOfTask(both, "TRIGGER;RELATED=END:-PT15M"));
+        // a task with only a due date is reminded before that
+        Assert.Equal(beforeDue, ReminderOfTask("DUE:20260305T100000Z", "TRIGGER:-PT15M"));
+        Assert.Equal(new DateTime(2026, 3, 4, 8, 0, 0, DateTimeKind.Utc), ReminderOfTask(both, "TRIGGER;VALUE=DATE-TIME:20260304T080000Z"));
+    }
+
+    [Fact]
+    public void The_numbers_of_a_rule_are_read_alike_in_every_culture()
+    {
+        var saved = System.Globalization.CultureInfo.CurrentCulture;
+        try
+        {
+            // Hebrew writes a left-to-right mark before the minus sign, Arabic another mark, so "-1" is no
+            // number there.
+            var culture = (System.Globalization.CultureInfo)System.Globalization.CultureInfo.InvariantCulture.Clone();
+            culture.NumberFormat.NegativeSign = "\u200E-";
+            System.Globalization.CultureInfo.CurrentCulture = culture;
+            Assert.False(int.TryParse("-1", out _));
+
+            Assert.Equal(5, Rule("FREQ=MONTHLY;BYDAY=FR;BYSETPOS=-1")!.WeekOfMonth); // the last Friday
+            Assert.Equal(5, Rule("FREQ=MONTHLY;BYDAY=-1FR")!.WeekOfMonth);
+            Assert.Equal(PropertyTags.ImportanceHigh, IcalMapper.ToAppointmentItem(Event("DTSTART:20260302T100000Z\r\nPRIORITY:+1")).Importance);
+        }
+        finally { System.Globalization.CultureInfo.CurrentCulture = saved; }
     }
 
     [Theory]
@@ -363,6 +595,23 @@ public sealed class PimMapperTests : IDisposable
         Assert.Equal(new DateTime(2024, 3, 31, 2, 0, 0, DateTimeKind.Utc), station.StartUtc);
     }
 
+    [Fact]
+    public void Components_nested_too_deep_are_left_out_and_the_event_after_them_is_read()
+    {
+        // 100,000 components inside each other, closed again, then the event. Walking them by recursion would
+        // overflow the stack, and a stack overflow ends the process.
+        const int depth = 100_000;
+        var ics = new StringBuilder("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n");
+        for (int i = 0; i < depth; i++) ics.Append("BEGIN:X-NESTED\r\nX-LEVEL:").Append(i).Append("\r\n");
+        for (int i = 0; i < depth; i++) ics.Append("END:X-NESTED\r\n");
+        ics.Append("BEGIN:VEVENT\r\nUID:x@example.com\r\nSUMMARY:After the nesting\r\nDTSTART:20260310T120000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n");
+
+        var content = SmallStack.Run(() => IcalMapper.Parse(ics.ToString()));
+
+        Assert.Equal("After the nesting", content.Appointment?.Subject);
+        Assert.Equal(new DateTime(2026, 3, 10, 12, 0, 0, DateTimeKind.Utc), content.Appointment?.StartUtc);
+    }
+
     private static string Event(string lines) =>
         "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:x@example.com\r\nSUMMARY:Lunch\r\n" + lines + "\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
 
@@ -383,6 +632,14 @@ public sealed class PimMapperTests : IDisposable
         var store = XstSnapshot.Read(path);
         Assert.Single(store.In("Contacts"));
         Assert.Equal(["Lunch"], store.SubjectsIn("Calendar"));
+    }
+
+    [Fact]
+    public void IsTask_rejects_null_with_the_documented_exception_not_a_null_reference()
+    {
+        // The contract is ArgumentNullException (documented on the method), not the NullReferenceException that a
+        // bare ics.Contains(...) raised: a caller can catch what the API promises.
+        Assert.Throws<ArgumentNullException>(() => IcalMapper.IsTask(null!));
     }
 }
 

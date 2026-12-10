@@ -9,7 +9,7 @@ namespace OutlookPst.Foundation;
 /// (the first <see cref="PstConstants.HeaderSize"/> bytes) is reserved up front and patched in a
 /// single seek at finalisation; everything else is written sequentially.
 /// </summary>
-public sealed class PstOutputStream : IDisposable
+internal sealed class PstOutputStream : IDisposable
 {
     private readonly Stream _stream;
     private readonly bool _leaveOpen;
@@ -118,8 +118,10 @@ public sealed class PstOutputStream : IDisposable
         else _stream.Flush();
     }
 
-    /// <inheritdoc/>
-    /// <remarks>A stream that cannot be flushed, as on a full disk, is closed all the same.</remarks>
+    /// <summary>
+    /// Flushes the underlying stream and, unless it was to be left open, closes it. The stream is closed also when the
+    /// flush fails (a full disk); the failure is then passed on.
+    /// </summary>
     public void Dispose()
     {
         if (_disposed) return;

@@ -8,15 +8,15 @@ one implementation instead of a reader from one project and a writer from anothe
 > with messages and folders left out and added, and changing a PST in place (moving, renaming, marking as read,
 > changing properties, deleting and adding) work and are tested, also against real mailboxes. MailViewer reads and
 > writes its PST files with OutlookPst and removes duplicates without losing calendars, contacts, tasks and notes;
-> MailExporter adds new mails to its PST in place. Next is wider validation, see the [roadmap](docs/roadmap.md).
+> MailExporter adds new mails to its PST in place. Next is wider validation, see the [roadmap](https://github.com/nager-code/OutlookPst/blob/main/docs/roadmap.md).
 
 ## Packages
 
-| Package | Purpose | Dependencies |
+| Package | Purpose | Depends on |
 |---|---|---|
-| `OutlookPst` | The PST format: node database, heaps, tables, property contexts, the message store; reports on files | none |
-| `OutlookPst.Eml` | Turns MIME mails (`.eml`) into PST messages | MimeKit.Core |
-| `OutlookPst.Pim` | Turns vCard contacts and iCalendar events and to-dos into PST items | none |
+| `OutlookPst` | The PST format: node database, heaps, tables, property contexts, the message store; reports on files | nothing |
+| `OutlookPst.Eml` | Turns MIME mails (`.eml`) into PST messages | `OutlookPst`, MimeKit.Core |
+| `OutlookPst.Pim` | Turns vCard contacts and iCalendar events and to-dos into PST items | `OutlookPst` |
 
 All packages target .NET 10 and work in trimmed and Native AOT applications: they are built with the trimming and
 AOT analyzers, and CI publishes and runs a Native AOT program that uses them.
@@ -32,6 +32,29 @@ dotnet add package OutlookPst
 ```
 
 On Windows the token can be stored encrypted by leaving out `--store-password-in-clear-text`.
+
+The packages live only on this feed, so pin their names to it with package source mapping: a package called
+`OutlookPst`, `OutlookPst.Eml` or `OutlookPst.Pim` that later shows up on nuget.org then cannot be pulled in their
+place, while the dependency `MimeKit` still comes from nuget.org. Put a `nuget.config` next to the solution:
+
+```xml
+<?xml version="1.0" encoding="utf-8"?>
+<configuration>
+  <packageSources>
+    <clear />
+    <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
+    <add key="nager-code" value="https://nuget.pkg.github.com/nager-code/index.json" />
+  </packageSources>
+  <packageSourceMapping>
+    <packageSource key="nager-code">
+      <package pattern="OutlookPst*" />
+    </packageSource>
+    <packageSource key="nuget.org">
+      <package pattern="*" />
+    </packageSource>
+  </packageSourceMapping>
+</configuration>
+```
 
 ## Writing a PST
 
@@ -175,9 +198,16 @@ using (var pst = PstFile.Open("mailbox.pst"))
 }
 
 using var session = PstExportSession.Update("mailbox.pst", options);
-session.AddMessage("Inbox", newMail); // folders are found by their names
-session.Complete();                    // the change goes into the file here
+session.AddMessage(FolderPath.FromSpecialFolder(SpecialFolder.Inbox), newMail); // the Inbox, as the file calls it
+session.Complete(); // the change goes into the file here
 ```
+
+A folder path such as `"Archive/2026"` names folders by their names from the top of the folders, so `"Inbox"` adds a
+folder of that name to a file whose Inbox is called "Posteingang". `FolderPath.FromSpecialFolder` starts at the folder
+that has a role, whatever it is called, and `FolderPath.FromNid` at a folder of the file by its node ID, wherever the
+change puts it; `FolderPath.FromNames` takes names with slashes in them. All three take the names of folders below.
+With `CreateMissingFolders = false` in the options, an item for a folder the file does not have is listed in
+`Failures` instead of making the folder.
 
 Nothing the file uses is written over: what changes goes to space that is free, and `Complete` switches the file
 over to it by writing its header last, waiting for the disk after each step. If the process or the machine stops
@@ -223,7 +253,7 @@ Only Unicode PST files (Outlook 2003 and later) can be changed or copied; ANSI f
 
 * **Layers as in the specification.** `Ndb` (nodes and blocks), `Ltp` (heaps, B-trees on heaps, property and table
   contexts) and `Messaging` (store, folders, messages) follow the layers of [MS-PST], so each piece can be checked
-  against the chapter that defines it. See [architecture](docs/architecture.md).
+  against the chapter that defines it. See [architecture](https://github.com/nager-code/OutlookPst/blob/main/docs/architecture.md).
 * **Bounded memory.** Message content goes to disk as it arrives; the reader loads nodes on demand.
 * **Untrusted input.** PST files come from anywhere. The reader checks every size, offset, count and depth before
   it uses it, and is tested with damaged and prepared files.
@@ -253,9 +283,34 @@ part of the repository. `OUTLOOKPST_TESTDATA` names another folder for them; wit
 the tests that need a missing file are skipped. `OUTLOOKPST_DAMAGE_FACTOR` multiplies the number of randomly
 damaged files the tests read.
 
+CI runs the tests on Linux, Windows and macOS. On Linux it measures which lines and branches of the libraries they
+reach, shows the rates in the summary of the run and fails below a floor for each library. To measure locally:
+
+```bash
+dotnet tool install --global dotnet-coverage
+```
+
+```bash
+dotnet-coverage collect -f cobertura -o coverage.cobertura.xml -s tests/OutlookPst.Tests/codecoverage.settings.xml "dotnet run --project tests/OutlookPst.Tests -c Release"
+```
+
+Besides the damaged files of the tests, a weekly workflow fuzzes the reader with
+[SharpFuzz](https://github.com/Metalnem/sharpfuzz) and libFuzzer: it changes small stores written by OutlookPst,
+keeps the changes that reach new code, and fails when anything but `PstFormatException` or
+`PstValueTooLargeException` escapes the reader, or anything at all the report. A file it finds reads again with:
+
+```bash
+dotnet run --project tests/OutlookPst.Fuzz -c Release -- path/to/file
+```
+
+The public API of each library is listed in its `PublicAPI.Shipped.txt` (released) and `PublicAPI.Unshipped.txt`
+(not yet released). A build warns about a public type or member that is not listed (RS0016) and about a listed one
+that is gone (RS0017); in CI both fail the build. A change to the API therefore changes `PublicAPI.Unshipped.txt`
+as well (the IDE's code fix adds the lines); on a release its lines move to `PublicAPI.Shipped.txt`.
+
 ## License
 
-MIT, see [LICENSE](LICENSE). The writer started from [PST Builder](https://github.com/duplicati/PST-Builder) (MIT);
-see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+MIT, see [LICENSE](https://github.com/nager-code/OutlookPst/blob/main/LICENSE). The writer started from [PST Builder](https://github.com/duplicati/PST-Builder) (MIT);
+see [THIRD-PARTY-NOTICES.md](https://github.com/nager-code/OutlookPst/blob/main/THIRD-PARTY-NOTICES.md).
 
 [MS-PST]: https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-pst/

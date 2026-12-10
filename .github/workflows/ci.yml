@@ -14,17 +14,21 @@ env:
   DOTNET_CLI_TELEMETRY_OPTOUT: 1
   DOTNET_NOLOGO: 1
 
+# Actions are pinned to a commit (the comment names the tag it was): a moved tag cannot change what runs. The
+# checkouts keep no token in .git/config (persist-credentials: false), as no step here uses git over the network.
 jobs:
   test:
     name: Build and test (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-dotnet@v5
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
         with:
           global-json-file: global.json
       # CI=true makes every warning an error, including those of the trimming and AOT analyzers.
@@ -33,13 +37,35 @@ jobs:
       # Real PST and OST files for the reader tests (about 400 MB): downloaded by the tests on a cache miss and
       # checked against the SHA-256 that TestFiles.cs pins.
       - name: Cache test files
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: .testdata
           key: testdata-${{ hashFiles('tests/OutlookPst.Tests/Support/TestFiles.cs') }}
           restore-keys: testdata-
       - name: Tests
+        if: runner.os != 'Linux'
         run: dotnet run --project tests/OutlookPst.Tests -c Release --no-build
+      # On Linux the same tests run under dotnet-coverage, which measures the lines and branches of the three
+      # libraries (tests/OutlookPst.Tests/codecoverage.settings.xml) and costs about a tenth more time. The summary
+      # of the run shows the rates; a library below its floor fails the job.
+      - name: Tests with coverage
+        if: runner.os == 'Linux'
+        run: |
+          dotnet tool install dotnet-coverage --version 18.12.0 --tool-path .tools
+          .tools/dotnet-coverage collect -f cobertura -o coverage.cobertura.xml \
+            -s tests/OutlookPst.Tests/codecoverage.settings.xml \
+            "dotnet run --project tests/OutlookPst.Tests -c Release --no-build"
+      - name: Coverage
+        if: runner.os == 'Linux'
+        run: >-
+          python3 -I .github/scripts/coverage.py coverage.cobertura.xml
+          OutlookPst=0.88 OutlookPst.Eml=0.74 OutlookPst.Pim=0.83 >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep the coverage
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: coverage
+          path: coverage.cobertura.xml
 
   native-aot:
     name: Native AOT (${{ matrix.os }})
@@ -53,10 +79,15 @@ jobs:
           - os: windows-latest
             rid: win-x64
             exe: OutlookPst.AotSmoke.exe
+          - os: macos-latest
+            rid: osx-arm64
+            exe: OutlookPst.AotSmoke
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-dotnet@v5
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
         with:
           global-json-file: global.json
       # The smoke test fails to publish on any trimming or AOT warning, then has to run without error.
@@ -69,15 +100,33 @@ jobs:
     name: NuGet packages
     needs: [test, native-aot]
     runs-on: ubuntu-latest
-    # The token of the run may write packages, so that a tag can publish them. Without a tag nothing is pushed.
+    # This job only builds the packages and keeps them as an artifact, so it has no more than read access: the
+    # build runs third-party MSBuild targets and analyzers, and none of them gets a token that may write packages.
+    # Publishing is a separate job (below) that builds nothing.
     permissions:
       contents: read
-      packages: write
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-dotnet@v5
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
         with:
           global-json-file: global.json
+      # A tag must name a full version, which CHANGELOG.md has a section for: v2 or v1.2 would otherwise be packed
+      # as 2.0.0 or 1.2.0 without a word.
+      - name: Check the tag
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          if ! [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
+            echo "::error::The tag $GITHUB_REF_NAME is not v followed by a version like 1.2.0 or 1.2.0-rc.1."
+            exit 1
+          fi
+          if ! awk -v heading="## [$version]" 'index($0, heading) == 1 { found = 1 } END { exit !found }' CHANGELOG.md; then
+            echo "::error::CHANGELOG.md has no section ## [$version]."
+            exit 1
+          fi
       # On a tag v1.2.0 the packages get version 1.2.0; otherwise <Version> from Directory.Build.props.
       - name: Pack
         shell: bash
@@ -85,10 +134,37 @@ jobs:
           version=""
           if [ "${GITHUB_REF_TYPE}" = "tag" ]; then version="-p:Version=${GITHUB_REF_NAME#v}"; fi
           dotnet pack OutlookPst.slnx -c Release -o packages $version
+      # The built packages are handed to the publish job as an artifact. Every run builds them, so a run that
+      # cannot pack fails here; only a tag goes on to publish.
+      - name: Keep the packages
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: packages
+          path: packages/*.nupkg
+          if-no-files-found: error
+
+  publish:
+    name: Publish to GitHub Packages
+    needs: pack
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    # The only job that may write packages. It checks out nothing and builds nothing: it downloads the packages
+    # the pack job built and pushes them, so no third-party build target or analyzer ever runs with this token.
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          dotnet-version: '10.0.x'
+      - name: Get the packages
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: packages
+          path: packages
       # A tag publishes the packages to the GitHub Packages feed of the owner, where they are listed with this
-      # repository. Every other run only checks that they can be built. The feed takes no symbol packages.
+      # repository. The feed takes no symbol packages.
       - name: Publish
-        if: github.ref_type == 'tag'
         shell: bash
         env:
           NUGET_FEED: https://nuget.pkg.github.com/${{ github.repository_owner }}/index.json

@@ -1,0 +1,30 @@
+reader|file|peak|wall|outcome
+outlookpst  01-named-property-bomb.pst         266MiB    0.4s  OK: items=8
+xstreader   01-named-property-bomb.pst          41MiB    0.2s  OK: items=7
+readpst     01-named-property-bomb.pst           2MiB   11.5s  OK: ok
+outlookpst  02-phantom-row-count.pst            32MiB    0.2s  exit=1 THROW PstFormatException: The file is damaged: block BID(0x0000000000100000, dat
+xstreader   02-phantom-row-count.pst             7MiB    0.1s  OK: items=0
+readpst     02-phantom-row-count.pst             2MiB    0.1s  OK: ok
+outlookpst  03-phantom-row-count-4k.ost         43MiB    0.2s  exit=1 THROW OutOfMemoryException: Exception of type 'System.OutOfMemoryException' was 
+xstreader   03-phantom-row-count-4k.ost          9MiB    0.1s  OK: items=0
+readpst     03-phantom-row-count-4k.ost          2MiB    0.1s  OK: ok
+outlookpst  04-folder-self-cycle.pst           119MiB    0.5s  exit=1 THROW InvalidOperationException: folder depth over 10000 (cycle?)
+xstreader   04-folder-self-cycle.pst           125MiB    0.6s  exit=1 THROW InvalidOperationException: folder depth over 10000 (cycle?)
+readpst     04-folder-self-cycle.pst             2MiB    0.1s  OK: ok
+outlookpst  05-truncated-after-header.pst        7MiB    0.1s  exit=1 THROW PstFormatException: The file is damaged: it refers to 512 bytes beyond its
+xstreader   05-truncated-after-header.pst        7MiB    0.1s  exit=1 THROW XstException: Node block does not exist
+readpst     05-truncated-after-header.pst        0MiB    0.1s  exit=1 Could not get root record
+
+# --- OutlookPst nach den Fixes (Commit 95725f9); XstReader/libpst unveraendert, siehe oben ---
+outlookpst  01-named-property-bomb.pst          33MiB    0.2s  OK: items=8
+outlookpst  02-phantom-row-count.pst            40MiB    0.2s  THROW PstFormatException: block BID(0x..100000, data, idx=262144) holds 2199 bytes, its entry says 8176
+outlookpst  03-phantom-row-count-4k.ost         44MiB    0.2s  THROW PstFormatException: block BID(0x..100000, data, idx=262144) holds 19696 bytes, its entry says 65512
+outlookpst  04-folder-self-cycle.pst            27MiB    0.2s  THROW PstFormatException: folders are nested more than 256 deep
+outlookpst  05-truncated-after-header.pst        9MiB    0.1s  THROW PstFormatException: it refers to 512 bytes beyond its end
+
+# --- OutlookPst nach dem Merge mit main (Commit 7f90ba6) ---
+outlookpst  01-named-property-bomb.pst          35MiB    0.3s  OK: items=8
+outlookpst  02-phantom-row-count.pst            35MiB    0.2s  THROW PstValueTooLargeException: The value is 400002624 bytes long, more than th
+outlookpst  03-phantom-row-count-4k.ost         37MiB    0.2s  THROW PstValueTooLargeException: The value is 4258280000 bytes long, more than t
+outlookpst  04-folder-self-cycle.pst            28MiB    0.1s  OK: items=6
+outlookpst  05-truncated-after-header.pst        7MiB    0.1s  THROW PstFormatException: The file is damaged: it refers to 512 bytes beyond its

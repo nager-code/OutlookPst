@@ -1,0 +1,342 @@
+using System.Buffers.Binary;
+using OutlookPst.Foundation;
+using OutlookPst.Ltp;
+using OutlookPst.Messaging;
+using OutlookPst.Ndb;
+using OutlookPst.Tests.Support;
+
+namespace OutlookPst.Tests;
+
+public sealed class VerifyFindingsTests : IDisposable
+{
+    private const long FirstRegion = 0x4400, RegionSpan = 0x3E000;
+    private static readonly string LogPath = Path.Combine(Path.GetTempPath(), "outlookpst-verify-log.txt");
+    private readonly TempDirectory _dir = new();
+    public void Dispose() => _dir.Dispose();
+    private static void Log(string s) => File.AppendAllText(LogPath, s + "\n");
+
+    private static IEnumerable<PstFolder> AllFolders(PstFolder folder)
+    {
+        yield return folder;
+        foreach (var child in folder.GetFolders())
+            foreach (var inner in AllFolders(child)) yield return inner;
+    }
+
+    private static Dictionary<string, Nid> Subjects(string path)
+    {
+        using var pst = PstFile.Open(path);
+        return AllFolders(pst.Store.IpmSubtree!).SelectMany(f => f.EnumerateMessages()).ToDictionary(m => m.Subject!, m => m.Nid);
+    }
+
+    // ---------------------------------------------------------------- 1.3
+    [Fact]
+    public void F13_commit_fails_after_the_new_header_when_a_release_only_region_has_a_bad_amap()
+    {
+        var path = _dir.File("f13.pst");
+        Pst.Write(path, top =>
+        {
+            var bulk = top.AddFolder("Bulk");
+            for (int i = 0; i < 600; i++)
+            {
+                var mail = StoreWriterTests.Mail($"Message {i:D4}", read: true);
+                mail.Body = new string((char)('a' + i % 26), 3000) + i;
+                bulk.AddMessage(mail);
+            }
+        });
+        var nids = Subjects(path);
+        // 1: free space early in the file
+        var o1 = new PstUpdateOptions();
+        for (int i = 0; i < 150; i++) o1.LeaveOut.Add(nids[$"Message {i:D4}"]);
+        using (var s = PstExportSession.Update(path, o1)) Assert.Empty(s.Complete().Failures);
+
+        Nid late = nids["Message 0599"];
+        long offset;
+        int regions;
+        using (var pst = PstFile.Open(path))
+        {
+            Assert.Equal(0x02, pst.Header.AMapValid);
+            Assert.True(pst.Nodes.TryFindNode(late, out var node));
+            Assert.True(pst.Nodes.TryFindBlock(node.DataBid, out var block));
+            offset = block.Offset;
+            regions = (int)(((long)pst.Header.IbFileEof - FirstRegion) / RegionSpan);
+        }
+        int region = (int)((offset - FirstRegion) / RegionSpan);
+        Log($"F13: regions={regions}, late message block in region {region}");
+        Assert.True(region > 0);
+
+        // damage the AMap of that region: its CRC no longer matches
+        var bytes = File.ReadAllBytes(path);
+        bytes[FirstRegion + region * RegionSpan + 500] ^= 0xFF;
+        File.WriteAllBytes(path, bytes);
+
+        var o2 = new PstUpdateOptions();
+        o2.LeaveOut.Add(late);
+        Exception? thrown = null;
+        try
+        {
+            using var s = PstExportSession.Update(path, o2);
+            s.Complete();
+        }
+        catch (Exception e) { thrown = e; }
+        Log($"F13: thrown = {thrown?.GetType().Name}: {thrown?.Message} / inner {thrown?.InnerException?.GetType().Name}: {thrown?.InnerException?.Message}");
+        var after = File.ReadAllBytes(path);
+        bool headerChanged = !after.AsSpan(0, 564).SequenceEqual(bytes.AsSpan(0, 564));
+        bool gone;
+        byte valid;
+        using (var pst = PstFile.Open(path))
+        {
+            gone = !pst.Nodes.TryFindNode(late, out _);
+            valid = pst.Header.AMapValid;
+        }
+        Log($"F13: headerChanged={headerChanged}, message gone={gone}, fAMapValid={valid}, lengthBefore={bytes.Length}, lengthAfter={after.Length}");
+        Assert.NotNull(thrown);
+        Assert.True(gone, "the change is in the file although Complete threw");
+
+        // does the next change heal it?
+        Exception? next = null;
+        try
+        {
+            using var s = PstExportSession.Update(path);
+            s.AddMessage("Bulk", StoreWriterTests.Mail("After", read: true));
+            s.Complete();
+        }
+        catch (Exception e) { next = e; }
+        using (var pst = PstFile.Open(path))
+            Log($"F13: next update threw {next?.GetType().Name}: {next?.Message}; fAMapValid={pst.Header.AMapValid}; ndb problems={string.Join(" | ", NdbConsistency.Problems(pst).Take(5))}");
+    }
+
+    // ---------------------------------------------------------------- 1.4
+    private static void RedirectBlock(byte[] bytes, PstFile pst, Bid bid, long newOffset)
+    {
+        ulong key = bid.Value & ~1UL;
+        foreach (var bref in pst.Nodes.EnumeratePages(pst.Header.BrefBbt, PageType.Bbt).ToList())
+        {
+            int page = (int)bref.Ib;
+            if (bytes[page + 491] != 0) continue;
+            int count = bytes[page + 488];
+            for (int i = 0; i < count; i++)
+            {
+                int e = page + i * 24;
+                if ((BinaryPrimitives.ReadUInt64LittleEndian(bytes.AsSpan(e)) & ~1UL) != key) continue;
+                BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(e + 8), (ulong)newOffset);
+                BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(page + 500), Crc.Compute(bytes.AsSpan(page, 496)));
+                return;
+            }
+        }
+        throw new InvalidOperationException("block not found");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void F14_a_bbt_entry_that_points_at_another_live_block_frees_that_blocks_space(bool rebuildMaps)
+    {
+        var path = _dir.File($"f14-{rebuildMaps}.pst");
+        SampleStores.WriteMixed(path);
+        var nids = Subjects(path);
+        Nid target = nids["Re: Plan 2027"], victim = nids["Newsletter"];
+        var bytes = File.ReadAllBytes(path);
+        BlockEntry victimBlock, targetBlock;
+        using (var pst = PstFile.Open(path))
+        {
+            Assert.True(pst.Nodes.TryFindNode(victim, out var v));
+            Assert.True(pst.Nodes.TryFindBlock(v.DataBid, out victimBlock));
+            Assert.True(pst.Nodes.TryFindNode(target, out var t));
+            Assert.True(pst.Nodes.TryFindBlock(t.DataBid, out targetBlock));
+            RedirectBlock(bytes, pst, targetBlock.Bid, victimBlock.Offset);
+        }
+        if (rebuildMaps)
+        {
+            bytes[248] = 0;
+            BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(4), Crc.Compute(bytes.AsSpan(8, 471)));
+            BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(524), Crc.Compute(bytes.AsSpan(8, 516)));
+        }
+        File.WriteAllBytes(path, bytes);
+        Log($"F14[{rebuildMaps}]: target block {targetBlock.Bid} stored {targetBlock.StoredSize} redirected from 0x{targetBlock.Offset:X} to victim {victimBlock.Bid} at 0x{victimBlock.Offset:X} stored {victimBlock.StoredSize}");
+
+        var o = new PstUpdateOptions();
+        o.LeaveOut.Add(target);
+        Exception? thrown = null;
+        int failures = -1;
+        try
+        {
+            using var s = PstExportSession.Update(path, o);
+            failures = s.Complete().Failures.Count;
+        }
+        catch (Exception e) { thrown = e; }
+        Log($"F14[{rebuildMaps}]: delete threw {thrown?.GetType().Name}: {thrown?.Message} / {thrown?.InnerException?.Message}; failures={failures}");
+        Assert.Null(thrown);
+
+        // is the victim's space free in the map now?
+        var now = File.ReadAllBytes(path);
+        int region = (int)((victimBlock.Offset - FirstRegion) / RegionSpan);
+        int unit = (int)((victimBlock.Offset - FirstRegion - region * RegionSpan) / 64);
+        bool used = (now[FirstRegion + region * RegionSpan + (unit >> 3)] & (0x80 >> (unit & 7))) != 0;
+        Log($"F14[{rebuildMaps}]: victim's first unit marked used after delete = {used}");
+        using (var pst = PstFile.Open(path))
+        {
+            Assert.True(pst.Nodes.TryFindBlock(victimBlock.Bid, out var still), "victim block still in BBT");
+            Assert.Equal(victimBlock.Offset, still.Offset);
+            Log($"F14[{rebuildMaps}]: fAMapValid={pst.Header.AMapValid}; victim subject readable: {pst.Store.IpmSubtree!.GetFolders().Single(f => f.Name == "Inbox").EnumerateMessages().Any(m => m.Subject == "Newsletter")}");
+        }
+        Assert.False(used, "space of the live block was given up");
+
+        // the next change writes over it
+        Exception? addThrown = null;
+        try
+        {
+            using var s = PstExportSession.Update(path);
+            for (int i = 0; i < 40; i++) s.AddMessage("Archive", StoreWriterTests.Mail($"Later {i}", read: true));
+            s.Complete();
+        }
+        catch (Exception e) { addThrown = e; }
+        Log($"F14[{rebuildMaps}]: later add threw {addThrown?.GetType().Name}: {addThrown?.Message}");
+        string result;
+        try
+        {
+            using var pst = PstFile.Open(path);
+            var msg = pst.Store.GetMessage(victim);
+            result = "victim reads: subject=" + msg.Subject;
+        }
+        catch (Exception e) { result = "victim unreadable: " + e.GetType().Name + ": " + e.Message; }
+        Log($"F14[{rebuildMaps}]: {result}");
+        Assert.StartsWith("victim unreadable", result);
+    }
+
+    // ---------------------------------------------------------------- 2.7
+    private static readonly Nid TableNid = new(NidType.ContentsTable, 0x7000);
+    private static readonly uint SizeTag = TableContextBuilder.Tag(PropertyTags.MessageSize, PropertyType.Integer32);
+    private static uint RowId(int i) => new Nid(NidType.NormalMessage, (uint)(0x10000 + i)).Value;
+
+    private static byte[] HeapItem(IReadOnlyList<byte[]> blocks, Hid hid)
+    {
+        var block = blocks[hid.HidBlockIndex];
+        int map = BinaryPrimitives.ReadUInt16LittleEndian(block);
+        int start = BinaryPrimitives.ReadUInt16LittleEndian(block.AsSpan(map + 4 + 2 * (hid.HidIndex - 1)));
+        int end = BinaryPrimitives.ReadUInt16LittleEndian(block.AsSpan(map + 4 + 2 * hid.HidIndex));
+        return block.AsSpan(start, end - start).ToArray();
+    }
+
+    [Fact]
+    public void F27_an_index_item_of_900_records_makes_TableChange_throw_ArgumentException()
+    {
+        const int rows = 900;
+        var path = _dir.File("f27.pst");
+        SampleStores.WriteMixed(path);
+        using (var file = PstExportSession.InPlaceFile.Open(path, handle => new UpdateTarget(handle, ownsHandle: false)))
+        {
+            var updater = file.Updater;
+            var builder = new TableContextBuilder()
+                .AddColumn(PropertyTags.Subject, PropertyType.String)
+                .AddColumn(PropertyTags.MessageSize, PropertyType.Integer32)
+                .AddColumn(PropertyTags.MessageDeliveryTime, PropertyType.Time);
+            for (int i = 0; i < rows; i++)
+                builder.AddRow(RowId(i), new Dictionary<uint, byte[]> { [SizeTag] = BitConverter.GetBytes(i) });
+            var content = builder.Build();
+            Assert.NotNull(content.RowMatrix);
+            Assert.Empty(content.Subnodes);
+
+            // One heap page by hand: TCINFO, BTHHEADER of no levels, and one leaf with all 900 records (7200 bytes).
+            var info = HeapItem(content.MainBlocks, new Hid(BinaryPrimitives.ReadUInt32LittleEndian(content.MainBlocks[0].AsSpan(4))));
+            BinaryPrimitives.WriteUInt32LittleEndian(info.AsSpan(10), new Hid(2, 0).Value);
+            var bth = new byte[8];
+            bth[0] = 0xB5; bth[1] = 4; bth[2] = 4; bth[3] = 0;
+            BinaryPrimitives.WriteUInt32LittleEndian(bth.AsSpan(4), new Hid(3, 0).Value);
+            var leaf = new byte[rows * 8];
+            for (int i = 0; i < rows; i++)
+            {
+                BinaryPrimitives.WriteUInt32LittleEndian(leaf.AsSpan(i * 8), RowId(i));
+                BinaryPrimitives.WriteUInt32LittleEndian(leaf.AsSpan(i * 8 + 4), (uint)i);
+            }
+            var items = new[] { info, bth, leaf };
+            int mapAt = 12 + items.Sum(x => x.Length);
+            mapAt += mapAt & 1;
+            var page = new byte[mapAt + 4 + 2 * 4];
+            BinaryPrimitives.WriteUInt16LittleEndian(page, (ushort)mapAt);
+            page[2] = 0xEC; page[3] = 0x7C;
+            BinaryPrimitives.WriteUInt32LittleEndian(page.AsSpan(4), new Hid(1, 0).Value);
+            int cursor = 12;
+            BinaryPrimitives.WriteUInt16LittleEndian(page.AsSpan(mapAt), 3);
+            for (int i = 0; i < 3; i++)
+            {
+                BinaryPrimitives.WriteUInt16LittleEndian(page.AsSpan(mapAt + 4 + 2 * i), (ushort)cursor);
+                items[i].CopyTo(page, cursor);
+                cursor += items[i].Length;
+            }
+            BinaryPrimitives.WriteUInt16LittleEndian(page.AsSpan(mapAt + 10), (ushort)cursor);
+            Assert.True(page.Length <= 8176);
+
+            Bid data = updater.AddBlock(page);
+            var matrix = content.RowMatrix!.Value;
+            var subnodes = new List<SlEntry> { new SlEntry(matrix.Nid, DataTreeBuilder.BuildRowMatrix(updater, matrix.Rows, matrix.RowSize), default) };
+            updater.AddNode(TableNid, data, SubnodeBlockBuilder.Build(updater, subnodes), default);
+            updater.Commit();
+        }
+
+        // The reader takes the table.
+        using (var pst = PstFile.Open(path))
+        {
+            var table = TableContext.Read(pst.GetNode(TableNid));
+            Assert.Equal(rows, table.RowCount);
+        }
+
+        using (var file = PstExportSession.InPlaceFile.Open(path, handle => new UpdateTarget(handle, ownsHandle: false)))
+        {
+            Assert.True(file.File.Nodes.TryFindNode(TableNid, out var node));
+            var table = TableChange.Open(file.File.Nodes, node);
+            Assert.NotNull(table);
+            Exception? thrown = null;
+            bool? result = null;
+            try { result = table!.Add(RowId(100) + 1, new Dictionary<uint, byte[]> { [SizeTag] = BitConverter.GetBytes(7) }); }
+            catch (Exception e) { thrown = e; }
+            Log($"F27: Add returned {result}, threw {thrown?.GetType().Name}: {thrown?.Message}");
+            Assert.IsType<ArgumentException>(thrown);
+        }
+    }
+
+    // ---------------------------------------------------------------- section 3: DataTreeBuilder
+    private sealed class CountingOutput : NdbOutput
+    {
+        public int Blocks;
+        public override Bid AddBlock(byte[] data, bool isInternal = false)
+        {
+            if (++Blocks > 100_000) throw new TimeoutException("100000 blocks written for 20000 bytes of rows");
+            return new Bid((ulong)Blocks * 4);
+        }
+        public override void AddNode(Nid nid, Bid bidData, Bid bidSub, Nid nidParent) { }
+        public override NdbMark CreateMark() => default;
+        public override void RollbackTo(NdbMark mark) { }
+    }
+
+    [Fact]
+    public void S3_BuildRowMatrix_never_ends_for_rows_larger_than_a_block()
+    {
+        var output = new CountingOutput();
+        var ex = Record.Exception(() => DataTreeBuilder.BuildRowMatrix(output, new byte[20000], 9000));
+        Log($"S3: BuildRowMatrix -> {ex?.GetType().Name}: {ex?.Message}");
+        Assert.IsType<TimeoutException>(ex);
+        var ex2 = Record.Exception(() => DataTreeBuilder.RowMatrixDataSize(20000, 9000));
+        Log($"S3: RowMatrixDataSize -> {ex2?.GetType().Name}");
+        Assert.IsType<DivideByZeroException>(ex2);
+    }
+
+    // ---------------------------------------------------------------- section 7: PstOutputStream.Dispose
+    private sealed class FlushFails : MemoryStream
+    {
+        public bool Closed;
+        public override void Flush() => throw new IOException("disk full");
+        protected override void Dispose(bool disposing) { Closed = true; base.Dispose(disposing); }
+    }
+
+    [Fact]
+    public void S7_PstOutputStream_does_not_close_its_stream_when_the_flush_fails()
+    {
+        var stream = new FlushFails();
+        var output = new PstOutputStream(stream);
+        Assert.Throws<IOException>(() => output.Dispose());
+        Assert.False(stream.Closed);
+        output.Dispose(); // second call: nothing
+        Log($"S7: stream closed after two Dispose calls = {stream.Closed}");
+        Assert.False(stream.Closed);
+    }
+}

@@ -396,15 +396,17 @@ public sealed class PstReport
 
     /// <summary>
     /// Makes a report on the file at <paramref name="path"/>. The file is only read. A damaged file is reported as
-    /// far as it can be read.
+    /// far as it can be read. The file is opened with <see cref="System.IO.FileShare.Read"/>, so no other process may
+    /// change its bytes while the report is made: the report, and the hash it may compute, describe one fixed file.
     /// </summary>
     /// <exception cref="PstFormatException">The file is not a PST or OST file at all.</exception>
     /// <exception cref="OperationCanceledException">The report was stopped through <see cref="PstReportOptions.CancellationToken"/>.</exception>
     public static PstReport Create(string path, PstReportOptions? options = null)
     {
         if (path == null) throw new ArgumentNullException(nameof(path));
+        // FileShare.Read: a writer cannot change the file under the report, so its result and hash match one file.
         // Without the reader's own checks: the report makes them itself, and goes on where the reader would stop.
-        using var pst = PstFile.Open(path, new PstReadOptions { VerifyChecksums = false });
+        using var pst = PstFile.Open(path, System.IO.FileShare.Read, new PstReadOptions { VerifyChecksums = false });
         return Create(pst, options);
     }
 
@@ -481,6 +483,9 @@ public sealed class PstReport
         string N(long value) => value.ToString("N0", inv);
         string Time(DateTime? value) => value is { } t ? t.ToString("yyyy-MM-dd HH:mm:ss 'UTC'", inv) : "-";
         string Bytes(long? value) => value is { } v ? $"{N(v)} bytes" : "not checked";
+        // A name or class from the file in quotes, so where it begins and ends is plain even when it is empty or ends in
+        // space, and with what could forge a line or steer a terminal escaped (see Printable).
+        string Q(string? value) => "\"" + Printable(value ?? string.Empty) + "\"";
 
         writer.WriteLine("PST REPORT");
         Line("Verdict", Verdict switch
@@ -542,7 +547,7 @@ public sealed class PstReport
         if (Content is { } c)
         {
             writer.WriteLine("CONTENT");
-            Line("Store", c.StoreName);
+            Line("Store", Q(c.StoreName));
             Line("Store key", c.StoreKey);
             Line("Password", c.HasPassword ? "set (protects nothing)" : "none");
             Line("Folders", $"{N(c.FolderCount)}, and {N(c.SearchFolderCount)} search folders");
@@ -560,13 +565,13 @@ public sealed class PstReport
             {
                 writer.WriteLine("  By class:");
                 foreach (var (name, count) in c.MessagesByClass.OrderByDescending(p => p.Value).ThenBy(p => p.Key, StringComparer.Ordinal))
-                    writer.WriteLine($"    {N(count),12}  {Printable(name)}");
+                    writer.WriteLine($"    {N(count),12}  {Q(name)}");
             }
             if (c.Folders.Count > 0)
             {
                 writer.WriteLine("  Folders (messages, unread, bytes, path):");
                 foreach (var f in c.Folders)
-                    writer.WriteLine($"    {N(f.MessageCount),10} {N(f.UnreadCount),8} {N(f.MessageBytes),14}  {(f.Path.Length == 0 ? "(root)" : Printable(f.Path))}{(f.IsSearchFolder ? " [search]" : "")}");
+                    writer.WriteLine($"    {N(f.MessageCount),10} {N(f.UnreadCount),8} {N(f.MessageBytes),14}  {(f.Path.Length == 0 ? "(root)" : Q(f.Path))}{(f.IsSearchFolder ? " [search]" : "")}");
             }
             writer.WriteLine();
         }

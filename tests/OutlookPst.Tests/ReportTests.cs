@@ -78,6 +78,45 @@ public sealed class ReportTests : IDisposable
     }
 
     [Fact]
+    public void The_report_keeps_of_a_long_name_and_of_a_deep_path_only_so_much_and_reads_no_more_of_a_name()
+    {
+        // A file can give its folders names as long as a value may be, with blocks they share in each of them, and a
+        // path joins up to 256 names: the report keeps 256 characters of a name and 1024 of a path.
+        var path = _dir.File("long-names.pst");
+        string huge = "Riesig" + new string('h', 300_000); // 600 KB, more than the reader below may read at once
+        string pair = new string('y', 254) + "\U0001F600" + "z"; // cut at 256, it would split the pair
+        Pst.Write(path, top =>
+        {
+            var folder = top;
+            for (int level = 0; level < 40; level++) folder = folder.AddFolder(level.ToString("D2") + new string('x', 3000));
+            folder.AddFolder("Ende");
+            top.AddFolder(huge);
+            top.AddFolder(pair);
+            top.AddFolder(new string('k', 256));
+        });
+
+        using var pst = PstFile.Open(path, new PstReadOptions { MaxValueLength = 64 * 1024 });
+        var report = pst.CreateReport();
+
+        Assert.DoesNotContain(report.Findings, f => f.Severity >= PstFindingSeverity.Warning);
+        var paths = report.Content!.Folders.Select(f => f.Path).ToList();
+        var strict = new System.Text.UTF8Encoding(false, throwOnInvalidBytes: true);
+        Assert.All(paths, p =>
+        {
+            Assert.InRange(p.Length, 0, 1024);
+            strict.GetByteCount(p); // no half of a surrogate pair
+        });
+        Assert.Contains("Top of Personal Folders/" + new string('k', 256), paths);
+        Assert.Contains("Top of Personal Folders/" + new string('y', 254) + "\u2026", paths);
+        Assert.Contains("Top of Personal Folders/Riesig" + new string('h', 249) + "\u2026", paths);
+        string end = Assert.Single(paths, p => p.EndsWith("/Ende", StringComparison.Ordinal));
+        Assert.Equal(1024, end.Length);
+        Assert.StartsWith("\u2026", end);
+        Assert.EndsWith("/39" + new string('x', 253) + "\u2026/Ende", end);
+        Assert.Equal(paths.Count, paths.Distinct().Count());
+    }
+
+    [Fact]
     public void A_file_changed_in_place_and_a_copy_of_it_are_consistent()
     {
         var path = _dir.File("changed.pst");
@@ -142,6 +181,33 @@ public sealed class ReportTests : IDisposable
         Assert.NotNull(report.Content);
         Assert.NotEmpty(report.ToString());
         JsonDocument.Parse(report.ToJson()).Dispose();
+    }
+
+    [Fact]
+    public void The_messages_of_the_report_are_the_same_in_every_culture()
+    {
+        var bytes = Mixed();
+        bytes = bytes.AsSpan(0, bytes.Length - 150_000).ToArray();
+
+        var before = System.Globalization.CultureInfo.CurrentCulture;
+        var messages = new Dictionary<string, string[]>();
+        try
+        {
+            // German groups digits with a dot, French with a narrow no-break space, Arabic writes another minus sign.
+            foreach (var name in new[] { "en-US", "de-DE", "fr-FR", "ar-SA" })
+            {
+                System.Globalization.CultureInfo.CurrentCulture = new System.Globalization.CultureInfo(name);
+                messages[name] = Report(bytes).Findings.Select(f => f.Message).ToArray();
+            }
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentCulture = before;
+        }
+
+        var truncated = Assert.Single(messages["en-US"], m => m.StartsWith("The file is ", StringComparison.Ordinal));
+        Assert.Matches(@"^The file is \d{1,3}(,\d{3})+ bytes long", truncated);
+        Assert.All(messages, m => Assert.Equal(messages["en-US"], m.Value));
     }
 
     [Fact]
@@ -247,14 +313,14 @@ public sealed class ReportTests : IDisposable
         var report = PstReport.Create(path);
         var paths = report.Content!.Folders.Select(f => f.Path).ToList();
         Assert.Equal(5000, paths.Count);
-        Assert.All(paths, p => Assert.InRange(p.Length, 1, 1024 + 4));
-        Assert.Contains(paths, p => p.StartsWith(".../", StringComparison.Ordinal));
+        Assert.All(paths, p => Assert.InRange(p.Length, 1, 1024));
+        Assert.Contains(paths, p => p.StartsWith("\u2026", StringComparison.Ordinal));
 
         var named = _dir.File("long-name.pst");
         string name = new string('n', 100_000);
         Pst.Write(named, top => top.AddFolder(name));
         var folder = Assert.Single(PstReport.Create(named).Content!.Folders, f => f.Path.Contains("nnn", StringComparison.Ordinal));
-        Assert.EndsWith(new string('n', 256) + "...", folder.Path, StringComparison.Ordinal);
+        Assert.EndsWith(new string('n', 255) + "\u2026", folder.Path, StringComparison.Ordinal);
         Assert.True(folder.Path.Length < 1024, $"The path has {folder.Path.Length} characters.");
     }
 
@@ -370,6 +436,74 @@ public sealed class ReportTests : IDisposable
         var path = _dir.File("source.pst");
         if (!File.Exists(path)) SampleStores.WriteMixed(path);
         return File.ReadAllBytes(path);
+    }
+
+    [Fact]
+    public void Control_characters_and_terminal_escapes_from_the_file_are_escaped_in_the_text_report()
+    {
+        var path = _dir.File("inject.pst");
+        const string esc = "\u001b";
+        // Hostile strings the file can carry: a store name with a terminal escape and a right-to-left override, a
+        // folder name that tries to forge its own line, and a message class that tries to forge another.
+        string storeName = "Personal" + esc + "[2JFolders‮exe";
+        string folderName = "Inbox\n  [error] forged-finding: a line made of a folder name\u0000NUL";
+        string messageClass = "IPM.Note\n  [forged] a line made of a message class";
+
+        Pst.Write(path, top =>
+        {
+            var m = SampleStores.Mail("x", read: true);
+            m.MessageClass = messageClass;
+            top.AddFolder(folderName).AddMessage(m);
+        }, storeName);
+
+        var report = PstReport.Create(path);
+        string text = report.ToString();
+
+        // No raw control character of the file reaches the text, so nothing in it can forge a line or steer a terminal.
+        Assert.DoesNotContain(esc, text, StringComparison.Ordinal);
+        Assert.DoesNotContain("‮", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("\0", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("\n  [error] forged-finding", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("\n  [forged] a line made", text, StringComparison.Ordinal);
+        // The hostile characters are still shown, but as their escapes, so the value is not lost.
+        Assert.Contains("\\u001B", text, StringComparison.Ordinal);
+        Assert.Contains("\\u202E", text, StringComparison.Ordinal);
+        Assert.Contains("\\u000A", text, StringComparison.Ordinal);
+        Assert.Contains("\\u0000", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void The_report_bounds_how_many_message_classes_it_keeps_and_how_long_each_is()
+    {
+        var path = _dir.File("many-classes.pst");
+        const int maxClasses = 1000;   // PstInspector.MaxClasses
+        const int maxNameLength = 256; // PstInspector.MaxNameLength
+        const int distinct = 1100;     // more than the cap
+
+        Pst.Write(path, top =>
+        {
+            var folder = top.AddFolder("F");
+            // A class far longer than a name may be, written first so it is one of the classes the report keeps.
+            var big = SampleStores.Mail("big", read: true);
+            big.MessageClass = "IPM.Long." + new string('Q', 4096);
+            folder.AddMessage(big);
+            for (int i = 0; i < distinct; i++)
+            {
+                var m = SampleStores.Mail($"m{i}", read: true);
+                m.MessageClass = "IPM.Class." + i.ToString("D5");
+                folder.AddMessage(m);
+            }
+        });
+
+        var report = PstReport.Create(path, new PstReportOptions { CheckSpace = false, ScanFreeSpace = false });
+        var classes = report.Content!.MessagesByClass;
+
+        // However many distinct classes the file names, the report keeps at most the cap and one "(other)" bucket,
+        // so a flood of distinct classes cannot blow up the report's memory.
+        Assert.True(classes.Count <= maxClasses + 1, $"the report kept {classes.Count} classes");
+        Assert.Contains("(other)", classes.Keys);
+        // No kept class is longer than the name limit, so one giant class cannot blow it up either.
+        Assert.All(classes.Keys, k => Assert.True(k.Length <= maxNameLength, $"a class is {k.Length} chars long"));
     }
 
     // As PstReport.Create(path) reads a file: without the reader's own checks, so that the report makes them.

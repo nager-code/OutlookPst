@@ -9,7 +9,7 @@ using OutlookPst.Ndb;
 namespace OutlookPst.Messaging;
 
 /// <summary>Opaque handle to a folder within a streaming export (see <see cref="StoreWriter"/>).</summary>
-public sealed class FolderState
+internal sealed class FolderState
 {
     internal Nid Nid;
     internal Nid ParentNid;
@@ -23,6 +23,9 @@ public sealed class FolderState
     internal readonly List<(long Offset, int Count)> SpooledRows = new List<(long, int)>();
     // For a folder taken over from the file being copied: what that file holds of it. Null for a new folder.
     internal CopiedFolder? Source;
+    // What the folder is remembered under by its path (see FolderPath.Key): "" for the top of the folders, null for a
+    // folder no path leads to, such as the second of two folders of the same name.
+    internal string? Key;
 }
 
 internal struct ContentsRow
@@ -52,7 +55,7 @@ internal struct ContentsRow
 /// message bodies are written to disk as they arrive and only lightweight per-folder/per-node metadata
 /// is retained in memory.
 /// </summary>
-public sealed partial class StoreWriter : IDisposable
+internal sealed partial class StoreWriter : IDisposable
 {
     /// <summary>
     /// The largest value a single attachment, or a whole message, may have: MAPI states sizes as
@@ -60,15 +63,23 @@ public sealed partial class StoreWriter : IDisposable
     /// </summary>
     public const long MaxItemBytes = int.MaxValue - (1 << 20);
 
-    /// <summary>How deep messages attached to messages may nest in one item; an item nested deeper is refused.</summary>
-    public const int MaxAttachedMessageDepth = 64;
-
     private RowSpool? _rowSpool;
     private int _rowsInMemory;
     private bool _spoolFailed;
 
-    /// <summary>Where the temporary file of the folder listings is made; the directory for temporary files when null.</summary>
-    internal string? SpoolDirectory { get; set; }
+    // What completing the store still writes apart from the B-trees, at most: the folders with their property
+    // contexts and tables, and the rows of their contents tables (see BytesToComplete).
+    private long _pendingFolderBytes;
+    private long _pendingRowBytes;
+
+    /// <summary>The allocation map regions the items of a new file may fill; fewer in the tests.</summary>
+    internal int RegionLimit { get; set; } = PstConstants.MaxAMapRegions;
+
+    /// <summary>
+    /// The directory where the temporary file of the folder listings is made (see <see cref="MaxRowsInMemory"/>); the
+    /// directory for temporary files when null. See <see cref="PstExportSession.SpoolDirectory"/>.
+    /// </summary>
+    public string? SpoolDirectory { get; set; }
 
     /// <summary>
     /// Where the IDs of the store and the search keys of messages come from. A generator of test files that must be
@@ -81,7 +92,9 @@ public sealed partial class StoreWriter : IDisposable
     /// file. Each message adds a row holding its subject, sender and recipient names; the rows are
     /// only needed when the file is completed.
     /// </summary>
-    public int MaxRowsInMemory { get; set; } = 20000;
+    public int MaxRowsInMemory { get; set; } = DefaultMaxRowsInMemory;
+
+    internal const int DefaultMaxRowsInMemory = 20000;
 
     /// <summary>
     /// True when undoing a failed item itself failed, so the output may hold part of that item. The
@@ -91,8 +104,6 @@ public sealed partial class StoreWriter : IDisposable
 
     private static readonly Bid NoBid = new Bid(0);
     private static readonly Nid NoNid = new Nid(0);
-    private static readonly Nid RecipientTableNid = new Nid(0x692);  // NID_RECIPIENT_TABLE
-    private static readonly Nid AttachmentTableNid = new Nid(0x671); // NID_ATTACHMENT_TABLE
     private const int NativeBodyPlain = 1;
     private const int NativeBodyHtml = 3;
     private const string DeletedItemsName = "Deleted Items";
@@ -125,18 +136,30 @@ public sealed partial class StoreWriter : IDisposable
     public PstHeader Write(PstOutputStream output)
     {
         Begin(output);
-        MapGraph(_ipmSubtree, _topState);
+        MapGraph(_ipmSubtree, _topState, string.Empty);
         return Complete();
     }
 
-    private void MapGraph(FolderItem graphFolder, FolderState state)
+    // A folder of the graph goes where the folder path to it leads, as with GetOrCreateFolder: a "Deleted Items" at
+    // the top is the store's own, and two folders of the same name side by side are one, as Outlook keeps them.
+    private void MapGraph(FolderItem graphFolder, FolderState state, string key)
     {
         foreach (var msg in graphFolder.Messages) AddMessage(state, msg);
         foreach (var sub in graphFolder.Subfolders)
         {
-            var child = NewChild(state, sub.Name, sub.ContainerClass);
+            string childKey = FolderPath.Key(key, sub.Name);
+            if (!_folderByPath.TryGetValue(childKey, out var child))
+            {
+                child = NewChild(state, sub.Name, sub.ContainerClass);
+                child.Key = childKey;
+                _folderByPath[childKey] = child;
+            }
+            else if (!string.IsNullOrEmpty(sub.ContainerClass) && TakesContainerClass(child))
+            {
+                child.ContainerClass = sub.ContainerClass;
+            }
             if (sub.SpecialFolder.HasValue) SetSpecialFolder(child, sub.SpecialFolder.Value);
-            MapGraph(sub, child);
+            MapGraph(sub, child, childKey);
         }
     }
 
@@ -147,7 +170,7 @@ public sealed partial class StoreWriter : IDisposable
     {
         if (_begun) throw new InvalidOperationException("This StoreWriter has already begun.");
         _begun = true;
-        _ndb = _writer = new NdbWriter(output);
+        _ndb = _writer = new NdbWriter(output, RegionLimit);
         _named = new NamedPropertyRegistry();
         _storeUid = NewGuid().ToByteArray();
         _nextFolderIdx = 0x401;
@@ -156,38 +179,142 @@ public sealed partial class StoreWriter : IDisposable
 
         var root = NewFolder("Root", Nid.RootFolder, Nid.RootFolder, null);
         _topState = NewChild(root, "Top of Personal Folders", null);
+        _topState.Key = string.Empty;
         _deletedState = NewChild(_topState, DeletedItemsName, null);
         // A mailbox's own "Deleted Items" lands in the built-in folder instead of next to it.
-        _folderByPath[DeletedItemsName] = _deletedState;
+        _deletedState.Key = FolderPath.Key(string.Empty, DeletedItemsName);
+        _folderByPath[_deletedState.Key] = _deletedState;
         _finderState = NewChild(root, "Finder", null);
 
         // Search root (NID_SEARCH_FOLDER 0x2223): a search folder that is a child of the root folder,
         // so it appears in the root hierarchy, but it is NOT added to _allFolders — search folders use
         // a search-contents table (0x2230), not the normal folder-table triple. Built in BuildStoreSkeleton.
-        _searchRoot = new FolderState { Nid = new Nid(0x2223), ParentNid = root.Nid, Name = "Search Root" };
+        _searchRoot = new FolderState { Nid = Nid.SearchRoot, ParentNid = root.Nid, Name = "Search Root" };
         root.Children.Add(_searchRoot);
     }
 
-    /// <summary>Resolves (creating as needed) a folder by '/'- or '\'-separated path under the IPM subtree.</summary>
-    public FolderState GetOrCreateFolder(string path, string? containerClass = null)
+    /// <summary>
+    /// Resolves (creating as needed) a folder by '/'- or '\'-separated path under the IPM subtree, or by a path
+    /// <see cref="FolderPath"/> built. <paramref name="containerClass"/> is given only to a folder made in this
+    /// change that is still empty and has neither a class nor a role: never to a folder of the file copied or
+    /// changed, nor to Deleted Items.
+    /// </summary>
+    /// <exception cref="ArgumentException">
+    /// The path starts at a folder by its node ID (<see cref="FolderPath.FromNid"/>) that is not one of the folders
+    /// of the file copied or changed below the top of its folders.
+    /// </exception>
+    public FolderState GetOrCreateFolder(string path, string? containerClass = null) => GetFolder(path, containerClass, create: true)!;
+
+    /// <summary>
+    /// The folder at <paramref name="path"/>, as <see cref="GetOrCreateFolder"/> finds it; null where it would have
+    /// to be made, and <paramref name="create"/> is false.
+    /// </summary>
+    internal FolderState? GetFolder(string path, string? containerClass, bool create)
     {
-        var segments = FolderPath.Split(path ?? string.Empty);
-        var current = _topState;
-        var key = string.Empty;
-        foreach (var segment in segments)
+        var names = FolderPath.Parse(path, out var start);
+        var current = start.Kind switch
         {
-            key = FolderPath.Key(key, segment);
-            if (!_folderByPath.TryGetValue(key, out var next))
+            FolderPath.StartKind.Role => FolderWithRole(start.Role, create),
+            FolderPath.StartKind.Nid => CopiedFolder(start.Nid) ?? throw new ArgumentException(
+                $"The file has no folder 0x{start.Nid.Value:X} at or below the top of its folders that can take items.", nameof(path)),
+            _ => _topState,
+        };
+        if (current == null) return null;
+
+        string? key = current.Key;
+        foreach (var name in names)
+        {
+            FolderState? next;
+            if (key != null)
             {
-                next = NewChild(current, segment, null);
-                _folderByPath[key] = next;
+                key = FolderPath.Key(key, name);
+                _folderByPath.TryGetValue(key, out next);
+            }
+            else
+            {
+                // Below a folder no path leads to, such as the second of two of the same name, its own folders count.
+                next = current.Children.Find(c => c.Source?.IsSearchFolder != true && string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase));
+            }
+
+            if (next == null)
+            {
+                if (!create) return null;
+                next = NewChild(current, name, null);
+                if (key != null)
+                {
+                    next.Key = key;
+                    _folderByPath[key] = next;
+                }
             }
             current = next;
         }
-        if (!string.IsNullOrEmpty(containerClass) && string.IsNullOrEmpty(current.ContainerClass))
+        if (!string.IsNullOrEmpty(containerClass) && TakesContainerClass(current))
             current.ContainerClass = containerClass;
         return current;
     }
+
+    // The folder with a role. A store always has its deleted items folder; the folder of another role is, if no
+    // folder has the role, the one of its English name at the top, which is made if need be and given the role.
+    private FolderState? FolderWithRole(SpecialFolder kind, bool create)
+    {
+        if (_specialFolders.TryGetValue(kind, out var folder)) return folder;
+        if (kind == SpecialFolder.DeletedItems) return _deletedState;
+        if (!create) return null;
+        folder = GetFolder(FolderPath.FromNames(EnglishName(kind)), null, create: true)!;
+        SetSpecialFolder(folder, kind);
+        return folder;
+    }
+
+    private static string EnglishName(SpecialFolder kind) => kind switch
+    {
+        SpecialFolder.Inbox => "Inbox",
+        SpecialFolder.Outbox => "Outbox",
+        SpecialFolder.SentItems => "Sent Items",
+        SpecialFolder.DeletedItems => DeletedItemsName,
+        SpecialFolder.Drafts => "Drafts",
+        SpecialFolder.Calendar => "Calendar",
+        SpecialFolder.Contacts => "Contacts",
+        SpecialFolder.Tasks => "Tasks",
+        SpecialFolder.Notes => "Notes",
+        SpecialFolder.Journal => "Journal",
+        _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "There is no such folder role."),
+    };
+
+    // A folder of the file copied or changed, at or below the top of its folders and no search folder.
+    private FolderState? CopiedFolder(Nid nid) => _copiedFolders.TryGetValue(nid.Value, out var folder) ? folder : null;
+
+    /// <summary>
+    /// The path <see cref="FolderPath.FromNames"/> gives for <paramref name="folder"/>, from the top of the folders;
+    /// null for a folder that is not below the top, or one with a name on the way that such a path cannot give.
+    /// </summary>
+    internal string? PathOf(FolderState folder)
+    {
+        if (folder.Key != null) return FolderPath.FromKey(folder.Key);
+        var byNid = new Dictionary<uint, FolderState>();
+        foreach (var f in _allFolders) byNid.TryAdd(f.Nid.Value, f);
+        var names = new List<string>();
+        var seen = new HashSet<uint>();
+        FolderState? current = folder;
+        while (current != null && current != _topState && seen.Add(current.Nid.Value))
+        {
+            names.Add(current.Name);
+            current = byNid.TryGetValue(current.ParentNid.Value, out var parent) ? parent : null;
+        }
+        // A folder whose name a path cannot give, empty or with the separator of paths in it, has no path.
+        if (current != _topState || !names.TrueForAll(FolderPath.CanName)) return null;
+        names.Reverse();
+        return FolderPath.FromNames(names.ToArray());
+    }
+
+    // The class the items of a folder ask for (IPF.Contact for a contact) goes only to a folder that does not say
+    // yet what it holds: one made in this change, still empty, without a class and without a role. A folder of the
+    // file copied or changed, the built-in Deleted Items, or a folder that holds other items keeps what it is.
+    private bool TakesContainerClass(FolderState folder) =>
+        string.IsNullOrEmpty(folder.ContainerClass)
+        && folder.Source == null
+        && folder != _deletedState
+        && folder.MessageCount == 0
+        && !_specialFolders.ContainsValue(folder);
 
     /// <summary>
     /// Gives <paramref name="folder"/> the role of one of Outlook's standard folders, so Outlook shows
@@ -299,8 +426,8 @@ public sealed partial class StoreWriter : IDisposable
             foreach (var attachment in item.Attachments)
             {
                 if (attachment.EmbeddedMessage == null) continue;
-                if (depth >= MaxAttachedMessageDepth)
-                    throw new NotSupportedException($"'{m.Subject}' holds messages attached to messages more than {MaxAttachedMessageDepth} deep.");
+                if (depth >= PstConstants.MaxAttachedMessageDepth)
+                    throw new NotSupportedException($"'{m.Subject}' holds messages attached to messages more than {PstConstants.MaxAttachedMessageDepth} deep.");
                 pending.Push((attachment.EmbeddedMessage, depth + 1));
             }
         }
@@ -337,7 +464,99 @@ public sealed partial class StoreWriter : IDisposable
         if ((m.Flags & PropertyTags.MsgFlagRead) == 0) folder.UnreadCount++;
         folder.Rows.Add(row);
         _rowsInMemory++;
+        _pendingRowBytes += RowBytes(row);
     }
+
+    // ----- What is still to be written -----
+
+    // At most what the property context of a folder, its three tables and its row in the hierarchy table of its
+    // parent take, apart from the rows of its contents table (a new folder takes about 1.3 KB).
+    private static long FolderBytes(string name) => 4096 + 4L * name.Length;
+
+    // At most what a row of a message in a contents table of a copied folder takes, whose values are not known
+    // before the table is written. Outlook keeps long values of a row (the names of many recipients) in subnodes.
+    private const long CopiedRowBytes = 2048;
+
+    // At most what the store's own nodes take: its property context, the search and receive folder tables, the
+    // nodes of the search root and the finder.
+    private const long StoreBytes = 128 * 1024;
+
+    // At most what a row adds to the contents table of its folder: its cells, its record in the row index, and
+    // each value of variable length in the heap, with half as much again for the room a heap page may leave unused
+    // (two values of a little more than a third of a page fill no more than two thirds of it), or, when it is too
+    // long for the heap, in a block and a subnode of its own.
+    private static long RowBytes(in ContentsRow row) =>
+        ContentsRowBytes + 8 + Variable(16) // the conversation ID
+        + Variable(row.MessageClass) + Variable(row.Subject) + Variable(row.Sender) + Variable(row.DisplayTo)
+        + Variable(row.DisplayCc) + Variable(row.ConversationTopic) + Variable(row.ConversationIndex?.Length ?? 0);
+
+    private static long Variable(string? text) => Variable(2L * (text?.Length ?? 0));
+
+    private static long Variable(long bytes) => bytes <= HeapOnNodeBuilder.MaxItemSize
+        ? (bytes + 2) * 3 / 2
+        : bytes + (bytes / PstConstants.MaxBlockDataSize + 2) * (PstConstants.BlockTrailerSize + PstConstants.BlockAlignment) + 64;
+
+    /// <summary>
+    /// At most how many bytes completing the store adds to a new file: the folders, their tables with the rows of
+    /// every message added, the store's own nodes, the names of the named properties and the two B-trees. An export
+    /// rolls into a new part before this would no longer fit. 0 for a file changed in place, which does not roll.
+    /// </summary>
+    internal long BytesToComplete()
+    {
+        if (_writer == null) return 0;
+        long data = _pendingFolderBytes + _pendingRowBytes + StoreBytes + _named.EncodedBytes;
+        long folders = _allFolders.Count;
+        // Tables and property contexts take many blocks that are not full: one for every 2 KB is more than they take.
+        return _writer.BytesToFinish(data, blocks: data / 2048 + 4 * folders + 64, nodes: 4 * folders + 32);
+    }
+
+    /// <summary>
+    /// At most about how many bytes writing <paramref name="m"/> adds to a new file: its attachments, with the
+    /// messages attached to it, its texts and its properties, and the blocks they take. An export rolls into a new
+    /// part before an item that would not fit. Never fails: what <see cref="AddMessage"/> refuses (an item nested
+    /// too deeply, a list holding null) is counted as far as it can be, and refused there.
+    /// </summary>
+    internal static long EstimatedBytes(MessageItem m)
+    {
+        if (m == null) throw new ArgumentNullException(nameof(m));
+        long bytes = 0;
+        // Iterative, and no deeper than AddMessage allows, as an item may attach itself.
+        var pending = new Stack<(MessageItem Item, int Depth)>();
+        pending.Push((m, 0));
+        while (pending.Count > 0)
+        {
+            var (item, depth) = pending.Pop();
+            // The property context, the tables of recipients and attachments, and what is not counted below.
+            bytes += 8 * 1024 + (item.ConversationIndex?.Length ?? 0) + 2 * (
+                Length(item.MessageClass) + Length(item.Subject) + Length(item.Body) + Length(item.BodyHtml)
+                + Length(item.DisplayTo) + Length(item.DisplayCc) + Length(item.DisplayBcc) + Length(item.SenderName)
+                + Length(item.SenderEmail) + Length(item.ConversationTopic) + Length(item.InReplyTo)
+                + Length(item.References) + Length(item.TransportHeaders) + Length(item.InternetMessageId));
+            foreach (string category in item.Categories) bytes += 16 + 2 * Length(category);
+            foreach (var recipient in item.Recipients.Concat(item.ReplyTo))
+                bytes += 512 + 4 * (Length(recipient?.DisplayName) + Length(recipient?.EmailAddress));
+            foreach (var property in item.Properties) bytes += 16 + (property?.ValueLength ?? 0);
+            foreach (var named in item.NamedProperties) bytes += 16 + (named?.Data.Length ?? 0);
+            foreach (var attachment in item.Attachments)
+            {
+                if (attachment == null) continue;
+                bytes += 1024 + 2 * (Length(attachment.FileName) + Length(attachment.MimeType) + Length(attachment.ContentId));
+                if (attachment.EmbeddedMessage != null)
+                {
+                    if (depth < PstConstants.MaxAttachedMessageDepth) pending.Push((attachment.EmbeddedMessage, depth + 1));
+                }
+                else
+                {
+                    bytes += attachment.OpenContent != null ? Math.Max(0, attachment.ContentLength) : attachment.Content?.Length ?? 0;
+                }
+            }
+        }
+        // Block trailers and alignment, the blocks that list the blocks of a long value, the pages of the
+        // allocation maps, and the end of a region a block does not fit in.
+        return bytes + bytes / 16;
+    }
+
+    private static long Length(string? text) => text?.Length ?? 0;
 
     private static int EffectiveFlags(MessageItem m)
     {
@@ -394,6 +613,8 @@ public sealed partial class StoreWriter : IDisposable
     public PstHeader Complete()
     {
         if (IsDamaged) throw new InvalidOperationException("The store is damaged by an earlier failure and cannot be completed.");
+        // What completes the store may use the space kept for it past the regions the items may fill.
+        _writer?.BeginCompletion();
         if (_copy != null)
         {
             CompleteCopy();
@@ -414,6 +635,7 @@ public sealed partial class StoreWriter : IDisposable
     {
         var fs = new FolderState { Nid = nid, ParentNid = parentNid, Name = name, ContainerClass = containerClass };
         _allFolders.Add(fs);
+        _pendingFolderBytes += FolderBytes(name);
         return fs;
     }
 
@@ -537,7 +759,7 @@ public sealed partial class StoreWriter : IDisposable
         var recipients = BuildRecipientTable(m);
         long dataBytes = DataBytes(recipients);
         var (recipData, recipSub) = Stage(recipients);
-        subEntries.Add(new SlEntry(RecipientTableNid, recipData, recipSub));
+        subEntries.Add(new SlEntry(Nid.RecipientTable, recipData, recipSub));
         if (m.Attachments.Count > 0) dataBytes += AddAttachmentSubnodes(m, subEntries);
 
         var props = new List<Property>
@@ -748,7 +970,7 @@ public sealed partial class StoreWriter : IDisposable
         var table = attachTable.Build();
         dataBytes += DataBytes(table);
         var (atData, atSub) = Stage(table);
-        subEntries.Add(new SlEntry(AttachmentTableNid, atData, atSub));
+        subEntries.Add(new SlEntry(Nid.AttachmentTable, atData, atSub));
         return dataBytes;
     }
 
@@ -915,19 +1137,19 @@ public sealed partial class StoreWriter : IDisposable
                 [Col(0x001A, PropertyType.String)] = Utf16("IPM"),
                 [Col(0x6605, PropertyType.Integer32)] = BitConverter.GetBytes((int)inbox.Nid.Value),
             });
-        StageStoreNode(new Nid(0x62B), receive.Build());
+        StageStoreNode(Nid.ReceiveFolderTable, receive.Build());
 
         // Outgoing queue table (NID 0x64C): empty.
         StageStoreNode(new Nid(0x64C), Tc(
             (0x0039, PropertyType.Time), (0x0E10, PropertyType.Integer32), (0x0E14, PropertyType.Integer32)));
 
         // Attachment-table template (NID 0x671).
-        StageStoreNode(new Nid(0x671), Tc(
+        StageStoreNode(Nid.AttachmentTable, Tc(
             (PropertyTags.AttachSize, PropertyType.Integer32), (PropertyTags.AttachFilename, PropertyType.String),
             (PropertyTags.AttachMethod, PropertyType.Integer32), (PropertyTags.RenderingPosition, PropertyType.Integer32)));
 
         // Recipient-table template (NID 0x692).
-        StageStoreNode(new Nid(0x692), Tc(
+        StageStoreNode(Nid.RecipientTable, Tc(
             (PropertyTags.RecipientType, PropertyType.Integer32), (PropertyTags.Responsibility, PropertyType.Boolean),
             (PropertyTags.RecordKey, PropertyType.Binary), (PropertyTags.ObjectType, PropertyType.Integer32),
             (PropertyTags.EntryId, PropertyType.Binary), (PropertyTags.DisplayName, PropertyType.String),
@@ -977,7 +1199,7 @@ public sealed partial class StoreWriter : IDisposable
 
         // Search activity list (NID 0x201): the NIDs of the store's search folders. scanpst reports
         // "SAL missing entry" for a search folder that is not listed, and lists it when it repairs.
-        _ndb.AddNode(new Nid(0x201), DataTreeBuilder.Build(_ndb, BitConverter.GetBytes(_searchRoot.Nid.Value)), NoBid, NoNid);
+        _ndb.AddNode(Nid.SearchActivityList, DataTreeBuilder.Build(_ndb, BitConverter.GetBytes(_searchRoot.Nid.Value)), NoBid, NoNid);
 
         // NID 0xC01, which scanpst calls the HMP: a heap (client signature 0x9C) holding a BTH that
         // maps a 16-byte replication id to the NID of the folder or message carrying it. Nothing in
@@ -1052,7 +1274,7 @@ public sealed partial class StoreWriter : IDisposable
 
     // Finishes a table that was written row by row (TableContextBuilder.Write with a TableBlocks): its blocks are
     // in the file already, what is left are the lists over them.
-    private (Bid data, Bid sub) Stage(TableContextWriter table)
+    private static (Bid data, Bid sub) Stage(TableContextWriter table)
     {
         Nid? rowMatrix = table.Finish();
         return ((TableBlocks)table.Sink).Complete(rowMatrix);
@@ -1063,21 +1285,15 @@ public sealed partial class StoreWriter : IDisposable
     private sealed class TableBlocks : TableContextWriter.ISink
     {
         private readonly NdbOutput _ndb;
-        private readonly List<Bid> _heapBids = new List<Bid>();
-        private readonly List<int> _heapLengths = new List<int>();
+        private readonly SortedList<int, (Bid Bid, int Length)> _heap = new SortedList<int, (Bid, int)>();
         private readonly List<Bid> _rowBids = new List<Bid>();
         private readonly List<int> _rowLengths = new List<int>();
         private readonly List<SlEntry> _subnodes = new List<SlEntry>();
 
         public TableBlocks(NdbOutput ndb) => _ndb = ndb;
 
-        // The first block of the heap comes last, and is the first of the list.
-        public void HeapBlock(int index, byte[] block)
-        {
-            Bid bid = _ndb.AddBlock(block);
-            if (index == 0) { _heapBids.Insert(0, bid); _heapLengths.Insert(0, block.Length); }
-            else { _heapBids.Add(bid); _heapLengths.Add(block.Length); }
-        }
+        // The blocks of the heap are written as they come, and listed in their order.
+        public void HeapBlock(int index, byte[] block) => _heap.Add(index, (_ndb.AddBlock(block), block.Length));
 
         // A block of rows holds whole rows only. All but the last are stored as full blocks, as every block of a
         // data tree but the last has to be (see DataTreeBuilder.BuildRowMatrix); what follows the rows is unused.
@@ -1092,7 +1308,7 @@ public sealed partial class StoreWriter : IDisposable
 
         public (Bid data, Bid sub) Complete(Nid? rowMatrix)
         {
-            Bid data = DataTreeBuilder.BuildFromWrittenBlocks(_ndb, _heapBids, _heapLengths);
+            Bid data = DataTreeBuilder.BuildFromWrittenBlocks(_ndb, _heap.Values.Select(b => b.Bid).ToList(), _heap.Values.Select(b => b.Length).ToList());
             if (rowMatrix is Nid nid)
                 _subnodes.Add(new SlEntry(nid, DataTreeBuilder.BuildFromWrittenBlocks(_ndb, _rowBids, _rowLengths), NoBid));
             return (data, _subnodes.Count > 0 ? SubnodeBlockBuilder.Build(_ndb, _subnodes) : NoBid);
@@ -1146,6 +1362,13 @@ public sealed partial class StoreWriter : IDisposable
         (0x0E3C, PropertyType.Binary),        // replication
         (0x0E3D, PropertyType.Binary),        // replication
     };
+
+    // The cells of a row of a contents table: the row ID and its version, each value of a fixed size up to 8 bytes,
+    // and a reference of 4 bytes to any other in the heap; and the bits that say which cells exist. Declared after
+    // ContentsColumns, which it is computed from.
+    private static readonly long ContentsRowBytes = 8
+        + ContentsColumns.Sum(c => PropertyTypes.FixedSize(c.Type) is > 0 and <= 8 ? PropertyTypes.FixedSize(c.Type) : 4)
+        + (ContentsColumns.Length + 2 + 7) / 8;
 
     private static readonly (ushort Id, PropertyType Type)[] AssocContentsColumns =
     {

@@ -37,12 +37,30 @@ public sealed class IcalContent
 /// <remarks>
 /// A time zone is taken from its TZID, which has to be a name the system knows (an IANA name such as
 /// Europe/Copenhagen or a Windows name such as Romance Standard Time). The VTIMEZONE definition in the
-/// file is not read; a time in a zone that is not known is taken as UTC.
+/// file is not read. A date (an all-day event), a time without a zone and a time in a zone that is not
+/// known are read in the zone of the calendar, which the caller gives (<c>timeZone</c>), and as UTC
+/// without it.
 /// <para>
 /// A PST holds no time before the year 1601 and Outlook's calendar ends in the year 4500. A time
 /// before 1601 is treated like one that cannot be read, and a later time than Outlook's last day
 /// becomes that day. A time that cannot be read is left out; an event whose start is left out is
 /// no event.
+/// </para>
+/// <para>
+/// A recurrence rule that a PST cannot hold is left out rather than turned into another one: a rule by
+/// the hour, minute or second, one without a frequency, and one that picks weekdays at more than one
+/// position of the month (BYDAY=1MO,3MO or BYSETPOS=1,-1). The event then keeps its first occurrence.
+/// An end of the rule that cannot be read is left out too, so the series does not end.
+/// </para>
+/// <para>
+/// Outlook has one reminder, and for an event it comes before the start. It is taken from the first
+/// alarm that can be one, those that show a message or play a sound before those that send a mail. A
+/// trigger counts from the start, or with RELATED=END from the end (of a task: its due date), or is a
+/// point in time.
+/// </para>
+/// <para>
+/// A calendar nests its components three levels deep (an alarm in an event in the calendar). Only the
+/// components that are mapped are read; any other is left out with everything in it, however deep it nests.
 /// </para>
 /// </remarks>
 public static class IcalMapper
@@ -53,46 +71,83 @@ public static class IcalMapper
         public string Name = string.Empty;
         public readonly List<ContentLine> Lines = new List<ContentLine>();
         public readonly List<Component> Children = new List<Component>();
+        // In vCalendar 1.0, as in vCard 2.1, a backslash is no escape: "C:\new" is what it says.
+        public bool Legacy;
+        // The zone of the calendar the items go into, for dates and times that name none; null is UTC.
+        public TimeZoneInfo? Home;
 
         public ContentLine? First(string name) => Lines.FirstOrDefault(l => l.Name == name);
-        public string? Value(string name) => First(name)?.Value;
+        public string? Value(string name) => First(name)?.Text(Legacy);
+
+        public void Configure(bool legacy, TimeZoneInfo? home)
+        {
+            Legacy = legacy;
+            Home = home;
+            foreach (var child in Children) child.Configure(legacy, home);
+        }
     }
 
     /// <summary>Parses the first VEVENT in an .ics byte buffer.</summary>
-    public static AppointmentItem ToAppointmentItem(byte[] ics) => Parse(ics).Appointment ?? new AppointmentItem();
+    /// <param name="ics">The file.</param>
+    /// <param name="timeZone">The zone of the calendar the event goes into; see <see cref="Parse(string, TimeZoneInfo)"/>.</param>
+    public static AppointmentItem ToAppointmentItem(byte[] ics, TimeZoneInfo? timeZone = null) => Parse(ics, timeZone).Appointment ?? new AppointmentItem();
 
     /// <summary>
     /// Parses the first VEVENT in .ics text. The result is an empty appointment when the text holds no
-    /// event with a start that can be read; <see cref="Parse(string)"/> tells the two apart.
+    /// event with a start that can be read; <see cref="Parse(string, TimeZoneInfo)"/> tells the two apart.
     /// </summary>
-    public static AppointmentItem ToAppointmentItem(string ics) => Parse(ics).Appointment ?? new AppointmentItem();
+    /// <param name="ics">The text.</param>
+    /// <param name="timeZone">The zone of the calendar the event goes into; see <see cref="Parse(string, TimeZoneInfo)"/>.</param>
+    public static AppointmentItem ToAppointmentItem(string ics, TimeZoneInfo? timeZone = null) => Parse(ics, timeZone).Appointment ?? new AppointmentItem();
 
     /// <summary>Parses the first VTODO in an .ics byte buffer.</summary>
-    public static TaskItem ToTaskItem(byte[] ics) => Parse(ics).Task ?? new TaskItem();
+    /// <param name="ics">The file.</param>
+    /// <param name="timeZone">The zone of the task list the task goes into; see <see cref="Parse(string, TimeZoneInfo)"/>.</param>
+    public static TaskItem ToTaskItem(byte[] ics, TimeZoneInfo? timeZone = null) => Parse(ics, timeZone).Task ?? new TaskItem();
 
     /// <summary>Parses the first VTODO in .ics text.</summary>
-    public static TaskItem ToTaskItem(string ics) => Parse(ics).Task ?? new TaskItem();
+    /// <param name="ics">The text.</param>
+    /// <param name="timeZone">The zone of the task list the task goes into; see <see cref="Parse(string, TimeZoneInfo)"/>.</param>
+    public static TaskItem ToTaskItem(string ics, TimeZoneInfo? timeZone = null) => Parse(ics, timeZone).Task ?? new TaskItem();
 
-    /// <summary>True if the stream contains a VTODO (vs a VEVENT).</summary>
-    public static bool IsTask(string ics) => ics.IndexOf("BEGIN:VTODO", StringComparison.OrdinalIgnoreCase) >= 0;
+    /// <summary>True if the text contains a VTODO (vs a VEVENT).</summary>
+    /// <exception cref="ArgumentNullException"><paramref name="ics"/> is null.</exception>
+    public static bool IsTask(string ics)
+    {
+        ArgumentNullException.ThrowIfNull(ics);
+        return ics.Contains("BEGIN:VTODO", StringComparison.OrdinalIgnoreCase);
+    }
 
     /// <summary>Parses an .ics byte buffer.</summary>
-    public static IcalContent Parse(byte[] ics) => Parse(ContentLine.Parse(ics));
+    /// <param name="ics">The file.</param>
+    /// <param name="timeZone">The zone of the calendar the items go into; see <see cref="Parse(string, TimeZoneInfo)"/>.</param>
+    public static IcalContent Parse(byte[] ics, TimeZoneInfo? timeZone = null) => Parse(ContentLine.Parse(ics), timeZone);
 
     /// <summary>
     /// Parses .ics text: its method, its first event (with the changed occurrences that follow it in
     /// the file recorded on its recurrence) and its first task.
     /// </summary>
-    public static IcalContent Parse(string ics)
+    /// <param name="ics">The text.</param>
+    /// <param name="timeZone">
+    /// The zone of the calendar the items go into, which the file cannot know: a date (an all-day event,
+    /// a due date), a time without a zone, and a time in a zone the system does not know are read in it,
+    /// and an item with such a time gets it as its zone. Without it they are read as UTC, so an all-day
+    /// event starts at midnight UTC, which is in the morning or the evening of the day before elsewhere.
+    /// Times in UTC and in a zone the system knows are read as they are either way.
+    /// </param>
+    public static IcalContent Parse(string ics, TimeZoneInfo? timeZone = null)
     {
         if (ics == null) throw new ArgumentNullException(nameof(ics));
-        return Parse(ContentLine.Parse(ics));
+        return Parse(ContentLine.Parse(ics), timeZone);
     }
 
-    private static IcalContent Parse(IEnumerable<ContentLine> lines)
+    private static IcalContent Parse(IEnumerable<ContentLine> lines, TimeZoneInfo? timeZone)
     {
         var root = ReadComponents(lines);
         var calendar = root.Children.FirstOrDefault(c => c.Name == "VCALENDAR") ?? root;
+        calendar.Configure(
+            calendar.First("VERSION")?.RawValue.Trim().StartsWith("1.", StringComparison.Ordinal) == true,
+            timeZone == null || timeZone.Equals(TimeZoneInfo.Utc) || IsUtcName(timeZone.Id) ? null : timeZone);
         var content = new IcalContent { Method = calendar.Value("METHOD")?.Trim().ToUpperInvariant() };
 
         // The event itself has no RECURRENCE-ID; its changed occurrences share its UID and have one.
@@ -122,51 +177,52 @@ public static class IcalMapper
     // The lines of a component that are read, by name: of these the first is read, ...
     private static readonly HashSet<string> FirstLines = new HashSet<string>(StringComparer.Ordinal)
     {
-        "METHOD", "UID", "RECURRENCE-ID", "DTSTART", "DTEND", "DURATION", "DUE", "COMPLETED", "SUMMARY", "LOCATION",
-        "DESCRIPTION", "RRULE", "ORGANIZER", "TRIGGER", "CLASS", "PRIORITY", "STATUS", "PERCENT-COMPLETE", "TRANSP",
+        "VERSION", "METHOD", "UID", "RECURRENCE-ID", "DTSTART", "DTEND", "DURATION", "DUE", "COMPLETED", "SUMMARY", "LOCATION",
+        "DESCRIPTION", "RRULE", "ORGANIZER", "TRIGGER", "ACTION", "CLASS", "PRIORITY", "STATUS", "PERCENT-COMPLETE", "TRANSP",
         "X-MICROSOFT-CDO-BUSYSTATUS",
     };
 
     // ... and of these every one.
+    // The alarms of an event or task that are read; Outlook has one reminder, and a calendar a few alarms at most.
+    private const int MaxAlarms = 16;
+
     private static readonly HashSet<string> EveryLine = new HashSet<string>(StringComparer.Ordinal) { "ATTENDEE", "EXDATE", "CATEGORIES" };
 
     // Reads the components that are mapped, with the lines of them that are read: the first calendar, its events,
-    // its first task, and their first alarms. Everything else is passed over as it is read, so that a file of
-    // millions of lines that are not read takes no more memory than its text.
+    // its first task, and the first alarms of each (MaxAlarms). Everything else is passed over as it is read, so
+    // that a file of millions of lines that are not read takes no more memory than its text.
     private static Component ReadComponents(IEnumerable<ContentLine> lines)
     {
         var root = new Component();
         var stack = new Stack<Component>();
         stack.Push(root);
+        // The components open in one that is passed over, that one counted: a count, not a stack, so that
+        // components nested a million deep take no memory either.
+        int ignored = 0;
         foreach (var line in lines)
         {
             var current = stack.Peek();
             if (line.Name == "BEGIN")
             {
+                if (ignored > 0) { ignored++; continue; }
                 string name = line.Value.Trim().ToUpperInvariant();
-                if (current == Skipped || !IsMapped(current, name))
-                {
-                    stack.Push(Skipped);
-                    continue;
-                }
+                if (!IsMapped(current, name)) { ignored++; continue; }
                 var child = new Component { Name = name };
                 current.Children.Add(child);
                 stack.Push(child);
             }
             else if (line.Name == "END")
             {
-                if (stack.Count > 1) stack.Pop();
+                if (ignored > 0) ignored--;
+                else if (stack.Count > 1) stack.Pop();
             }
-            else if (current != Skipped && IsRead(current, line))
+            else if (ignored == 0 && IsRead(current, line))
             {
                 current.Lines.Add(line);
             }
         }
         return root;
     }
-
-    // A component in place of those that are passed over; it is never added to.
-    private static readonly Component Skipped = new Component();
 
     private static bool IsMapped(Component parent, string name)
     {
@@ -177,7 +233,8 @@ public static class IcalMapper
             // The events are all read: the changed occurrences of the first follow it, with its UID.
             "VEVENT" => top,
             "VTODO" => top && !parent.Children.Any(c => c.Name == "VTODO"),
-            "VALARM" => (parent.Name == "VEVENT" || parent.Name == "VTODO") && !parent.Children.Any(c => c.Name == "VALARM"),
+            // Of the alarms the first that reminds before the start is taken (see ToAppointment), so a few are read.
+            "VALARM" => (parent.Name == "VEVENT" || parent.Name == "VTODO") && parent.Children.Count(c => c.Name == "VALARM") < MaxAlarms,
             _ => false,
         };
     }
@@ -196,30 +253,33 @@ public static class IcalMapper
     private static AppointmentItem? ToAppointment(Component e)
     {
         var start = e.First("DTSTART");
-        if (start == null || !TryParseTime(start, out var startUtc, out bool allDay)) return null;
+        if (start == null || !TryParseTime(start, e.Home, out var startUtc, out bool allDay)) return null;
 
         var a = new AppointmentItem { Subject = e.Value("SUMMARY") ?? string.Empty, Location = e.Value("LOCATION"), Body = e.Value("DESCRIPTION") };
         a.StartUtc = startUtc;
         a.AllDay = allDay;
-        TimeZoneInfo? zone = FindZone(start.Param("TZID"));
-        if (zone != null) a.TimeZone = PstTimeZone.FromTimeZoneInfo(zone, a.StartUtc.Year, ZoneName(zone, start.Param("TZID")!));
+        // The zone the start is in: the one it names, or that of the calendar for a date or a floating time.
+        // A time in UTC has none, so a series of it does not move with summer time.
+        TimeZoneInfo? zone = IsUtc(start.Value) ? null : ZoneOf(start.Param("TZID"), e.Home);
+        if (zone != null) a.TimeZone = PstTimeZone.FromTimeZoneInfo(zone, a.StartUtc.Year, ZoneName(zone, FindZone(start.Param("TZID")) != null ? start.Param("TZID")! : zone.Id));
 
         var end = e.First("DTEND");
         var duration = ParseDuration(e.Value("DURATION"));
-        a.EndUtc = end != null && TryParseTime(end, out var endUtc, out _) ? endUtc
+        a.EndUtc = end != null && TryParseTime(end, e.Home, out var endUtc, out _) ? endUtc
+            : allDay ? DaysLater(start, e.Home, duration.HasValue && duration.Value >= TimeSpan.FromDays(1) ? (int)duration.Value.TotalDays : 1) ?? a.StartUtc
             : duration.HasValue && duration.Value > TimeSpan.Zero ? Move(a.StartUtc, duration.Value) ?? a.StartUtc
-            : allDay ? a.StartUtc.AddDays(1) : a.StartUtc;
+            : a.StartUtc;
 
         var html = e.Lines.FirstOrDefault(l => l.Name == "X-ALT-DESC" && (l.Param("FMTTYPE") ?? string.Empty).Equals("text/html", StringComparison.OrdinalIgnoreCase));
-        if (html != null) a.BodyHtml = html.Value;
+        if (html != null) a.BodyHtml = html.Text(e.Legacy);
 
         var rule = e.Value("RRULE");
-        if (rule != null)
+        a.Recurrence = rule != null ? ParseRRule(rule, start.Param("TZID"), e.Home) : null;
+        if (a.Recurrence != null)
         {
-            a.Recurrence = ParseRRule(rule);
             foreach (var excluded in e.Lines.Where(l => l.Name == "EXDATE"))
-                foreach (var value in excluded.ListValues(','))
-                    if (TryParseTime(value, excluded.Param("TZID"), out var deleted, out _)) a.Recurrence.DeletedOccurrencesUtc.Add(deleted);
+                foreach (var value in excluded.ListValues(',', e.Legacy))
+                    if (TryParseTime(value, excluded.Param("TZID"), e.Home, out var deleted, out _)) a.Recurrence.DeletedOccurrencesUtc.Add(deleted);
         }
 
         var organizer = e.First("ORGANIZER");
@@ -245,10 +305,16 @@ public static class IcalMapper
             });
         }
 
-        var trigger = e.Children.FirstOrDefault(c => c.Name == "VALARM")?.First("TRIGGER");
-        var before = trigger != null ? ParseDuration(trigger.Value) : null;
-        if (before.HasValue && before.Value <= TimeSpan.Zero && Move(a.StartUtc, before.Value) != null)
-            a.ReminderMinutesBeforeStart = (int)(-before.Value).TotalMinutes;
+        // Outlook reminds once, before the start: the first alarm that does that.
+        foreach (var trigger in Triggers(e))
+        {
+            var fires = FireTime(trigger, a.StartUtc, a.EndUtc, e.Home);
+            if (fires.HasValue && fires.Value <= a.StartUtc)
+            {
+                a.ReminderMinutesBeforeStart = (int)(a.StartUtc - fires.Value).TotalMinutes;
+                break;
+            }
+        }
 
         a.Sensitivity = ToSensitivity(e.Value("CLASS"));
         a.Importance = ToImportance(e.Value("PRIORITY"));
@@ -265,7 +331,7 @@ public static class IcalMapper
     // A changed occurrence names the occurrence it replaces in RECURRENCE-ID.
     private static void AddException(AppointmentItem series, Component changed)
     {
-        if (!TryParseTime(changed.First("RECURRENCE-ID")!, out var original, out _)) return; // it names no occurrence
+        if (!TryParseTime(changed.First("RECURRENCE-ID")!, changed.Home, out var original, out _)) return; // it names no occurrence
         var item = ToAppointment(changed);
         if (item == null) return;
         series.Recurrence!.Exceptions.Add(new RecurrenceException
@@ -284,10 +350,10 @@ public static class IcalMapper
         var due = e.First("DUE");
         var start = e.First("DTSTART");
         var completed = e.First("COMPLETED");
-        if (due != null && TryParseTime(due, out var dueUtc, out _)) t.DueUtc = dueUtc;
-        if (start != null && TryParseTime(start, out var startUtc, out _)) t.StartUtc = startUtc;
-        if (completed != null && TryParseTime(completed, out var completedUtc, out _)) t.CompletedUtc = completedUtc;
-        if (TryParseInt(e.Value("PERCENT-COMPLETE"), out int pct)) t.PercentComplete = pct / 100.0;
+        if (due != null && TryParseTime(due, e.Home, out var dueUtc, out _)) t.DueUtc = dueUtc;
+        if (start != null && TryParseTime(start, e.Home, out var startUtc, out _)) t.StartUtc = startUtc;
+        if (completed != null && TryParseTime(completed, e.Home, out var completedUtc, out _)) t.CompletedUtc = completedUtc;
+        if (TryParseInt(e.Value("PERCENT-COMPLETE"), out int pct)) t.PercentComplete = Math.Clamp(pct, 0, 100) / 100.0;
 
         switch (e.Value("STATUS")?.Trim().ToUpperInvariant())
         {
@@ -302,24 +368,46 @@ public static class IcalMapper
         AddCategories(t.Categories, e);
 
         var rule = e.Value("RRULE");
-        if (rule != null) t.Recurrence = ParseRRule(rule);
+        if (rule != null) t.Recurrence = ParseRRule(rule, (start ?? due)?.Param("TZID"), e.Home);
 
-        // A reminder is a point in time, or a time before the due date (or the start, when there is no due date).
-        var trigger = e.Children.FirstOrDefault(c => c.Name == "VALARM")?.First("TRIGGER");
-        if (trigger != null)
+        // A reminder is a point in time, or a time from the start, or with RELATED=END from the due date.
+        foreach (var trigger in Triggers(e))
         {
-            var offset = ParseDuration(trigger.Value);
-            DateTime? anchor = t.DueUtc ?? t.StartUtc;
-            if (offset.HasValue) { if (anchor.HasValue) t.ReminderUtc = Move(anchor.Value, offset.Value); }
-            else if (TryParseTime(trigger, out var reminder, out _)) t.ReminderUtc = reminder;
+            t.ReminderUtc = FireTime(trigger, t.StartUtc, t.DueUtc, e.Home);
+            if (t.ReminderUtc.HasValue) break;
         }
         return t;
     }
 
-    private static Recurrence ParseRRule(string value)
+    // The triggers of the alarms of an item, those that show a message or play a sound first: that is
+    // what a reminder of Outlook does, and an alarm that sends a mail is often an extra one.
+    private static IEnumerable<ContentLine> Triggers(Component e) =>
+        e.Children.Where(c => c.Name == "VALARM")
+            .OrderBy(c => (c.Value("ACTION")?.Trim().ToUpperInvariant() ?? "DISPLAY") is "DISPLAY" or "AUDIO" ? 0 : 1)
+            .Select(c => c.First("TRIGGER"))
+            .Where(trigger => trigger != null)!;
+
+    // When a trigger fires: at a point in time, or a duration from the start or, with RELATED=END, from the
+    // end (of a task: its due date). The start stands in for a missing end and the other way round, so a
+    // task with only a due date is reminded before that. Null when it cannot be read.
+    private static DateTime? FireTime(ContentLine trigger, DateTime? start, DateTime? end, TimeZoneInfo? home)
+    {
+        var offset = ParseDuration(trigger.Value);
+        if (offset == null)
+            return TryParseTime(trigger, home, out var at, out _) ? at : null;
+        bool fromEnd = string.Equals(trigger.Param("RELATED")?.Trim(), "END", StringComparison.OrdinalIgnoreCase);
+        DateTime? anchor = fromEnd ? end ?? start : start ?? end;
+        return anchor.HasValue ? Move(anchor.Value, offset.Value) : null;
+    }
+
+    // Null for a rule a PST cannot hold, so that it does not become another one: a rule by the hour, minute
+    // or second, one without a frequency, and one that picks weekdays at more than one position of the
+    // month ("the first and third Monday"). The event then keeps its first occurrence.
+    private static Recurrence? ParseRRule(string value, string? zoneId, TimeZoneInfo? home)
     {
         var r = new Recurrence();
-        int position = 0;
+        bool hasFrequency = false;
+        int? position = null;
         foreach (var part in value.Split(';'))
         {
             int eq = part.IndexOf('=');
@@ -329,46 +417,63 @@ public static class IcalMapper
             switch (key)
             {
                 case "FREQ":
-                    r.Frequency = val.ToUpperInvariant() switch
+                    switch (val.ToUpperInvariant())
                     {
-                        "DAILY" => RecurrenceFrequency.Daily,
-                        "WEEKLY" => RecurrenceFrequency.Weekly,
-                        "MONTHLY" => RecurrenceFrequency.Monthly,
-                        "YEARLY" => RecurrenceFrequency.Yearly,
-                        _ => r.Frequency,
-                    };
+                        case "DAILY": r.Frequency = RecurrenceFrequency.Daily; break;
+                        case "WEEKLY": r.Frequency = RecurrenceFrequency.Weekly; break;
+                        case "MONTHLY": r.Frequency = RecurrenceFrequency.Monthly; break;
+                        case "YEARLY": r.Frequency = RecurrenceFrequency.Yearly; break;
+                        default: return null; // HOURLY, MINUTELY, SECONDLY or no frequency at all
+                    }
+                    hasFrequency = true;
                     break;
                 case "INTERVAL":
                     if (TryParseInt(val, out int interval) && interval > 0) r.Interval = interval;
                     break;
                 case "COUNT":
-                    if (TryParseInt(val, out int count)) { r.End = RecurrenceEnd.AfterCount; r.Count = count; }
+                    if (TryParseInt(val, out int count) && count > 0) { r.End = RecurrenceEnd.AfterCount; r.Count = count; }
                     break;
                 case "UNTIL":
-                    r.End = RecurrenceEnd.ByDate;
-                    r.UntilUtc = TryParseTime(val, null, out var until, out _) ? until : DateTime.UtcNow;
+                    // A floating end is in the zone of the start. An end that cannot be read ends nothing:
+                    // the series goes on rather than stop on the day it was imported.
+                    if (TryParseTime(val, zoneId, home, out var until, out _)
+                        || TryParseTime(val.Replace("-", string.Empty).Replace(":", string.Empty), zoneId, home, out until, out _))
+                    {
+                        r.End = RecurrenceEnd.ByDate;
+                        r.UntilUtc = until;
+                    }
                     break;
                 case "BYDAY":
-                    r.Days = ParseByDay(val, ref position);
+                    if (!ParseByDay(val, out var days, out int? dayPosition)) return null;
+                    r.Days = days;
+                    if (dayPosition.HasValue) position = dayPosition;
                     break;
                 case "BYSETPOS":
-                    TryParseInt(val, out position);
+                    // One position, which BYDAY then needs no number for. Several ("the first and the last")
+                    // are more than a PST can say.
+                    if (val.Contains(',')) return null;
+                    if (TryParseInt(val, out int setPosition) && setPosition != 0) position = setPosition;
                     break;
                 case "WKST":
                     r.FirstDayOfWeek = ParseDay(val) ?? r.FirstDayOfWeek;
                     break;
             }
         }
+        if (!hasFrequency) return null;
 
         // "The second Tuesday" is written as BYDAY=2TU, or as BYDAY=TU with BYSETPOS=2; -1 is the last.
-        if (position != 0 && (r.Frequency == RecurrenceFrequency.Monthly || r.Frequency == RecurrenceFrequency.Yearly))
-            r.WeekOfMonth = position < 0 || position > 4 ? 5 : position;
+        if (position.HasValue && (r.Frequency == RecurrenceFrequency.Monthly || r.Frequency == RecurrenceFrequency.Yearly))
+            r.WeekOfMonth = position.Value < 0 || position.Value > 4 ? 5 : position.Value;
         return r;
     }
 
-    private static RecurrenceDays ParseByDay(string value, ref int position)
+    // The weekdays of BYDAY, and the position they share ("2TU" is the second Tuesday). False when they
+    // have different positions: BYDAY=1MO,3MO.
+    private static bool ParseByDay(string value, out RecurrenceDays days, out int? position)
     {
-        RecurrenceDays days = RecurrenceDays.None;
+        days = RecurrenceDays.None;
+        position = null;
+        bool first = true;
         foreach (var token in value.Split(','))
         {
             string t = token.Trim().ToUpperInvariant();
@@ -376,10 +481,18 @@ public static class IcalMapper
             var day = ParseDay(t.Substring(t.Length - 2));
             if (day == null) continue;
             days |= (RecurrenceDays)(1 << (int)day.Value);
-            if (t.Length > 2 && int.TryParse(t.Substring(0, t.Length - 2), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int n)) position = n;
+            int? n = t.Length > 2 && TryParseInt(t.Substring(0, t.Length - 2), out int number) ? number : null;
+            if (first) position = n;
+            else if (n != position) return false;
+            first = false;
         }
-        return days;
+        return true;
     }
+
+    // A number as the formats write it, whatever the culture: "-1" is minus one also where the minus
+    // sign is another character.
+    private static bool TryParseInt(string? value, out int number) =>
+        int.TryParse(value?.Trim(), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out number);
 
     private static DayOfWeek? ParseDay(string value)
     {
@@ -400,27 +513,28 @@ public static class IcalMapper
     private static readonly DateTime FirstTime = new DateTime(1601, 1, 1, 0, 0, 0, DateTimeKind.Utc);
     private static readonly DateTime LastTime = new DateTime(4500, 12, 31, 23, 59, 59, DateTimeKind.Utc);
 
-    private static bool TryParseTime(ContentLine line, out DateTime utc, out bool dateOnly) =>
-        TryParseTime(line.Value, line.Param("TZID"), out utc, out dateOnly);
+    private static bool TryParseTime(ContentLine line, TimeZoneInfo? home, out DateTime utc, out bool dateOnly) =>
+        TryParseTime(line.Value, line.Param("TZID"), home, out utc, out dateOnly);
 
-    // A time ends in Z when it is UTC; otherwise it is local to the zone named in TZID, or to no zone
-    // at all ("floating"), which is read as UTC. A value of eight digits is a date. False for a value
-    // that is no time, or a time before the first one a PST can hold.
-    private static bool TryParseTime(string value, string? zoneId, out DateTime utc, out bool dateOnly)
+    // A time ends in Z when it is UTC; otherwise it is local to the zone named in TZID, or, without one or
+    // with one the system does not know, to the zone of the calendar (home; UTC when there is none). A
+    // value of eight digits is a date: its midnight in that zone. False for a value that is no time, or a
+    // time before the first one a PST can hold.
+    private static bool TryParseTime(string value, string? zoneId, TimeZoneInfo? home, out DateTime utc, out bool dateOnly)
     {
         string v = value.Trim();
         dateOnly = v.Length == 8 && v.IndexOf('T') < 0;
         utc = default;
 
-        if (v.EndsWith("Z", StringComparison.OrdinalIgnoreCase) || dateOnly)
+        if (IsUtc(v))
         {
-            if (!DateTime.TryParseExact(v, new[] { "yyyyMMdd'T'HHmmss'Z'", "yyyyMMdd" }, CultureInfo.InvariantCulture,
+            if (!DateTime.TryParseExact(v, "yyyyMMdd'T'HHmmss'Z'", CultureInfo.InvariantCulture,
                 DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out utc))
                 return false;
             return InRange(ref utc);
         }
 
-        if (!DateTime.TryParseExact(v, "yyyyMMdd'T'HHmmss", CultureInfo.InvariantCulture, DateTimeStyles.None, out var local))
+        if (!DateTime.TryParseExact(v, dateOnly ? "yyyyMMdd" : "yyyyMMdd'T'HHmmss", CultureInfo.InvariantCulture, DateTimeStyles.None, out var local))
             return false;
         utc = local;
         // Outside the range the zone no longer matters, and inside it the conversion below cannot
@@ -428,7 +542,7 @@ public static class IcalMapper
         if (!InRange(ref utc)) return false;
         if (utc == LastTime) return true;
 
-        var zone = FindZone(zoneId);
+        var zone = ZoneOf(zoneId, home);
         if (zone == null) return true;
         if (zone.IsInvalidTime(local))
         {
@@ -444,6 +558,27 @@ public static class IcalMapper
             utc = TimeZoneInfo.ConvertTimeToUtc(local, zone);
         }
         return InRange(ref utc);
+    }
+
+    private static bool IsUtc(string value) => value.Trim().EndsWith("Z", StringComparison.OrdinalIgnoreCase);
+
+    // The zone a time without Z is in: the one its TZID names, and the zone of the calendar when it names
+    // none or one the system does not know. Null is UTC.
+    private static TimeZoneInfo? ZoneOf(string? zoneId, TimeZoneInfo? home)
+    {
+        if (IsUtcName(zoneId)) return null;
+        return FindZone(zoneId) ?? home;
+    }
+
+    // The midnight some days after a date: an all-day event that gives no end ends at the end of its day,
+    // also on a day of 23 or 25 hours.
+    private static DateTime? DaysLater(ContentLine date, TimeZoneInfo? home, int days)
+    {
+        if (!DateTime.TryParseExact(date.Value.Trim(), "yyyyMMdd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var day)
+            || day > LastTime.AddDays(-days))
+            return null;
+        string later = day.AddDays(days).ToString("yyyyMMdd", CultureInfo.InvariantCulture);
+        return TryParseTime(later, date.Param("TZID"), home, out var utc, out _) ? utc : null;
     }
 
     private static bool InRange(ref DateTime utc)
@@ -462,11 +597,17 @@ public static class IcalMapper
         return ticks > LastTime.Ticks ? LastTime : new DateTime(ticks, DateTimeKind.Utc);
     }
 
+    private static bool IsUtcName(string? id)
+    {
+        string name = (id ?? string.Empty).Trim().Trim('"');
+        return name.Equals("UTC", StringComparison.OrdinalIgnoreCase) || name.Equals("Etc/UTC", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("GMT", StringComparison.OrdinalIgnoreCase);
+    }
+
     private static TimeZoneInfo? FindZone(string? id)
     {
-        if (string.IsNullOrWhiteSpace(id)) return null;
+        if (string.IsNullOrWhiteSpace(id) || IsUtcName(id)) return null;
         string name = id!.Trim().Trim('"');
-        if (name.Equals("UTC", StringComparison.OrdinalIgnoreCase) || name.Equals("Etc/UTC", StringComparison.OrdinalIgnoreCase)) return null;
         try
         {
             return TimeZoneInfo.FindSystemTimeZoneById(name);
@@ -483,10 +624,8 @@ public static class IcalMapper
     // Outlook knows a zone by its Windows name.
     private static string ZoneName(TimeZoneInfo zone, string id)
     {
-#if NET8_0_OR_GREATER
         if (TimeZoneInfo.TryConvertIanaIdToWindowsId(id.Trim().Trim('"'), out var windowsId)) return windowsId;
         if (zone.HasIanaId && TimeZoneInfo.TryConvertIanaIdToWindowsId(zone.Id, out windowsId)) return windowsId;
-#endif
         return zone.Id;
     }
 
@@ -553,10 +692,6 @@ public static class IcalMapper
         }
     }
 
-    // A number as iCalendar writes it: digits with a sign, whatever the culture of the thread that reads it.
-    private static bool TryParseInt(string? value, out int result) =>
-        int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out result);
-
     // PRIORITY runs from 1 (highest) to 9 (lowest); 0 means none was given.
     private static int ToImportance(string? value)
     {
@@ -568,7 +703,7 @@ public static class IcalMapper
     {
         var seen = new HashSet<string>(target); // a set, so a long list is not searched again for each entry
         foreach (var line in e.Lines.Where(l => l.Name == "CATEGORIES"))
-            foreach (var category in line.ListValues(','))
+            foreach (var category in line.ListValues(',', e.Legacy))
                 if (category.Length > 0 && seen.Add(category)) target.Add(category);
     }
 }

@@ -22,6 +22,11 @@ namespace OutlookPst.Ltp;
 /// 2.6.2.4.7 has every row after the one taken out move up instead, which writes all of the table after it.
 /// The values of the row give up their places in the heap, and a value that lies in a subnode of its own goes
 /// with its subnode.</para>
+/// <para>A value in the heap is taken to belong to one cell: it gives up its place when its row goes or the cell
+/// gets another value. [MS-PST] does not forbid two cells to name one heap item, but no writer that is known does it
+/// (Outlook, this library, the files of the Enron set), and finding out would mean looking through every row before
+/// a place is given up. A subnode, which more than one row may name, is counted instead and goes only with the last
+/// row that names it.</para>
 /// <para>The index of the rows (a BTH, MS-PST 2.3.2) takes a record where the ID of the row belongs. An item
 /// grows where it is while its page has room; one whose page has none moves to a page that has, and gives up
 /// its place. A full item is split in two, which the level above names; at the end of the index, where rows
@@ -97,29 +102,15 @@ internal sealed class TableChange
         if (_heap.ClientSignature != TableContext.ClientSignature)
             throw new NotSupportedException();
 
-        // TCINFO (MS-PST 2.3.4.1): bType, cCols, rgib[4], hidRowIndex, hnidRows, hidIndex, rgTCOLDESC.
-        byte[] info = _heap.Get(_heap.UserRoot);
-        if (info.Length < 22 || info[0] != TableContext.ClientSignature || info.Length < 22 + info[1] * 8)
-            throw new PstFormatException("The file is damaged: a table context has no TCINFO.");
-        int columnCount = info[1];
-        _cebOffset = BinaryPrimitives.ReadUInt16LittleEndian(info.AsSpan(6));
-        _rowSize = BinaryPrimitives.ReadUInt16LittleEndian(info.AsSpan(8));
-        int cebSize = (columnCount + 7) / 8;
-        if (_rowSize < 8 || _cebOffset + cebSize > _rowSize)
-            throw new PstFormatException("The file is damaged: the row layout of a table does not add up.");
-        for (int i = 0; i < columnCount; i++)
+        var info = TableInfo.Read(_heap.Get(_heap.UserRoot), wide: false, node);
+        _cebOffset = info.CebOffset;
+        _rowSize = info.RowSize;
+        foreach (var c in info.Columns)
         {
-            var c = info.AsSpan(22 + i * 8);
-            uint tag = BinaryPrimitives.ReadUInt32LittleEndian(c);
-            int offset = BinaryPrimitives.ReadUInt16LittleEndian(c.Slice(4));
-            int size = c[6];
-            int bit = c[7];
-            if (size is not (1 or 2 or 4 or 8) || offset + size > _cebOffset || bit >= cebSize * 8)
-                throw new PstFormatException("The file is damaged: a column of a table lies outside its rows.");
-            int fixedSize = PropertyTypes.FixedSize((PropertyType)(tag & 0xFFFF));
+            int fixedSize = PropertyTypes.FixedSize(c.Tag.Type);
             bool inRow = fixedSize is >= 1 and <= 8;
-            var column = new Column(offset, size, bit, inRow, size == (inRow ? fixedSize : 4));
-            if (!_columns.TryAdd(tag, column)) continue;
+            var column = new Column(c.Offset, c.Size, c.Bit, inRow, c.Size == (inRow ? fixedSize : 4));
+            if (!_columns.TryAdd(c.Tag.Value, column)) continue;
             // A row that is taken out gives up the values it names, which only a reference of four bytes can be read as.
             if (!inRow)
             {
@@ -133,7 +124,7 @@ internal sealed class TableChange
             throw new NotSupportedException();
 
         // The rows: in a subnode, as many to a block as fit one, the last block as long as its rows.
-        uint hnidRows = BinaryPrimitives.ReadUInt32LittleEndian(info.AsSpan(14));
+        uint hnidRows = info.HnidRows;
         if (hnidRows == 0 || Hnid.IsHid(hnidRows))
             throw new NotSupportedException();
         _rowsNid = new Nid(hnidRows);
@@ -155,7 +146,7 @@ internal sealed class TableChange
 
         // The index of the rows (BTHHEADER, MS-PST 2.3.2.1): bType, cbKey, cbEnt, bIdxLevels, hidRoot. Room is
         // kept for the last item of each level, where the rows with rising IDs go.
-        _indexHeader = new Hid(BinaryPrimitives.ReadUInt32LittleEndian(info.AsSpan(10)));
+        _indexHeader = info.RowIndex;
         byte[] header = _heap.Get(_indexHeader);
         if (header.Length != 8 || header[0] != BTreeOnHeap.HeaderType)
             throw new PstFormatException("The file is damaged: a table has no index of its rows.");
@@ -472,6 +463,10 @@ internal sealed class TableChange
         byte[] item = _heap.Get(hid);
         if (item.Length == 0 || item.Length % RecordSize != 0)
             throw new PstFormatException("The file is damaged: an item of the index of a table does not hold whole records.");
+        // A heap item holds at most 3580 bytes (MS-PST 2.3.1.1). A larger one, which only a damaged file or another
+        // writer has, would be split in halves still too large for an item; the table is written as a whole instead.
+        if (item.Length > MaxRecords)
+            throw new PstFormatException($"The file is damaged: an item of the index of a table holds {item.Length} bytes, more than a heap item may.");
         return item;
     }
 
@@ -540,7 +535,7 @@ internal sealed class TableChange
         {
             int level = path.Count - 1 - depth;
             var hid = path[depth].Hid;
-            byte[] item = _heap.Get(hid);
+            byte[] item = Item(hid);
             bool last = IsLast(path, depth);
             if (item.Length + RecordSize <= MaxRecords)
             {

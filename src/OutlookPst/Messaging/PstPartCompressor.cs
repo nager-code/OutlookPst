@@ -20,10 +20,12 @@ internal static class PstPartCompressor
     {
         await gate.WaitAsync().ConfigureAwait(false);
         string zipPath = pstPath + ".zip";
-        string tempZipPath = zipPath + ".tmp";
+        // A random, unguessable temporary name created only if new (CreateNew): a symbolic link planted at a
+        // predictable "{zip}.tmp" can no longer have the archive written through it onto a file elsewhere.
+        string tempZipPath = zipPath + "." + System.Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            using (var zipStream = new FileStream(tempZipPath, FileMode.Create, FileAccess.ReadWrite))
+            using (var zipStream = new FileStream(tempZipPath, new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.ReadWrite, Share = FileShare.None }))
             {
                 using (var archive = new ZipArchive(zipStream, ZipArchiveMode.Create, leaveOpen: true))
                 {

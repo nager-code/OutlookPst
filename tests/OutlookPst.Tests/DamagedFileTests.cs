@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using OutlookPst.Foundation;
+using OutlookPst.Inspection;
 using OutlookPst.Ltp;
 using OutlookPst.Messaging;
 using OutlookPst.Ndb;
@@ -515,7 +516,63 @@ public sealed class DamagedFileTests : IDisposable
         using var pst2 = PstFile.Open(new MemoryStream(bytes));
         var message = ReaderRoundTripTests.FindMessage(pst2, "Big", "Many attachments");
         Assert.Throws<PstFormatException>(() => message.SubnodeIds.Count);
+
+        var loop = Assert.Single(pst2.CreateReport().Findings, f => f.Code == "subnode-loop");
+        Assert.Equal(PstFindingSeverity.Error, loop.Severity);
+        Assert.Contains($"0x{siblock.Bid.Value & ~Bid.ReservedMask:X}", loop.Message, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void A_message_attached_to_itself_is_read_to_a_depth_and_no_further_and_reported()
+    {
+        var path = _dir.File("mixed.pst");
+        SampleStores.WriteMixed(path);
+        var bytes = File.ReadAllBytes(path);
+        using (var pst = PstFile.Open(path))
+        {
+            // The message in Inbox/Projects carries one message as attachment. Its entry in the attachment's list of
+            // subnodes is made to point to the data and subnodes of the outer message, which so is attached to itself.
+            var summary = Inbox(pst).GetFolders().Single().EnumerateMessages().Single();
+            Assert.True(pst.Nodes.TryGetNode(summary.Nid, out var outer));
+            var attachment = summary.Open().GetAttachments().Single();
+            var inner = attachment.OpenMessage().Node;
+            Assert.True(pst.Nodes.TryFindBlock(outer.GetSubnode(attachment.Nid).SubnodeBid, out var list));
+            Assert.Equal(0, bytes[list.Offset + 1]); // an SLBLOCK: header of 8 bytes, then entries of NID, data and subnodes
+            int count = BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan((int)list.Offset + 2));
+            int patched = 0;
+            for (int i = 0; i < count; i++)
+            {
+                int at = (int)list.Offset + 8 + i * 24;
+                if ((uint)BinaryPrimitives.ReadUInt64LittleEndian(bytes.AsSpan(at)) != inner.Nid.Value) continue;
+                BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(at + 8), outer.DataBid.Value);
+                BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(at + 16), outer.SubnodeBid.Value);
+                patched++;
+            }
+            Assert.Equal(1, patched);
+            FixBlockCrc(bytes, list);
+        }
+
+        using var damaged = PstFile.Open(new MemoryStream(bytes));
+        var message = Inbox(damaged).GetFolders().Single().EnumerateMessages().Single().Open();
+        int depth = 0;
+        var stop = Assert.Throws<PstFormatException>(() =>
+        {
+            for (; depth < 1000; depth++)
+            {
+                message = message.GetAttachments().Single().OpenMessage();
+                Assert.Equal("Fwd: Original question", message.Subject);
+            }
+        });
+        Assert.Equal(100, depth);
+        Assert.Contains("more than 100 deep", stop.Message, StringComparison.Ordinal);
+
+        var report = damaged.CreateReport();
+        var loop = Assert.Single(report.Findings, f => f.Code == "subnode-loop");
+        Assert.Equal(PstFindingSeverity.Error, loop.Severity);
+        Assert.Equal(PstReportVerdict.Damaged, report.Verdict);
+    }
+
+    private static PstFolder Inbox(PstFile pst) => pst.Store.IpmSubtree!.GetFolders().Single(f => f.Name == "Inbox");
 
     [Fact]
     public void A_heap_item_outside_its_block_is_reported()
@@ -659,6 +716,51 @@ public sealed class DamagedFileTests : IDisposable
 
         using var damaged = PstFile.Open(new MemoryStream(bytes));
         Assert.Throws<PstFormatException>(() => damaged.Store.IpmSubtree!.GetFolders());
+    }
+
+    [Fact]
+    public void A_hierarchy_table_whose_rows_live_in_blocks_the_file_lacks_does_not_size_a_list_from_the_count()
+    {
+        // A folder's hierarchy table can claim a huge row count from the sizes its row-matrix blocks declare, while
+        // none of those blocks is in the file. GetFolders must grow its list as it reads rows and report the first
+        // absent row, never reserve one row's worth of capacity for every claimed row before a single row is read.
+        var source = _dir.File("small.pst");
+        SampleStores.WriteMixed(source);
+
+        var s = Synth.From(source, PstFormat.Unicode);
+        int leafSize = s.L.MaxBlockDataSize / 4 * 4;                        // whole 4-byte rows per block
+        ulong rows = s.AddPhantomTree(leaves: 24_000, size: leafSize);      // ~49 million rows, not one block present
+        var (data, sub) = s.AddLtp(RowsOnlyTable(), new[] { (0x3Fu, rows, 0UL) });
+        var hierarchy = new Nid(NidType.HierarchyTable, Nid.RootFolder.Index);
+        s.SetNode(hierarchy.Value, data, sub, Nid.RootFolder.Value);
+        var bytes = s.Write();
+
+        using var pst = PstFile.Open(new MemoryStream(bytes));
+        Assert.True(pst.ReadTableContext(hierarchy).RowCount > 40_000_000, "the table must claim far more rows than the file holds");
+
+        // The thread's own allocation, not the process's: GetFolders runs here, so tests on other threads do not count.
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var ex = Record.Exception(() => pst.Store.RootFolder.GetFolders());
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.IsType<PstFormatException>(ex);
+        // The old code took the list's capacity from the row count: ~49 M * 8 bytes is about 390 MB, asked for before
+        // a single row had been read. Growing the list from empty allocates a few kilobytes before the first row fails.
+        Assert.True(allocated < 16_000_000, $"GetFolders allocated {allocated:N0} bytes, as if it had sized a list from the claimed row count.");
+    }
+
+    /// <summary>A table heap without columns: rows of 4 bytes (only their IDs) whose row matrix lies in subnode 0x3F.</summary>
+    private static LtpContent RowsOnlyTable()
+    {
+        var hn = new HeapOnNodeBuilder(TableContext.ClientSignature);
+        var bth = hn.Add(new byte[] { BTreeOnHeap.HeaderType, 4, 4, 0, 0, 0, 0, 0 });
+        var info = new byte[TableInfo.Size];
+        info[0] = TableContext.ClientSignature;
+        for (int i = 0; i < 4; i++) BinaryPrimitives.WriteUInt16LittleEndian(info.AsSpan(2 + 2 * i), 4); // rgib: rows of 4 bytes
+        BinaryPrimitives.WriteUInt32LittleEndian(info.AsSpan(10), bth.Value);
+        BinaryPrimitives.WriteUInt32LittleEndian(info.AsSpan(14), 0x3F);                                 // hnidRows: subnode
+        hn.UserRoot = hn.Add(info);
+        return new LtpContent(hn.Build(), Array.Empty<LtpSubnode>());
     }
 
     [Fact]
@@ -854,4 +956,54 @@ public sealed class DamagedFileTests : IDisposable
         Assert.Equal(block.StoredSize, BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan((int)trailer)));
         BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan((int)trailer + 4), Crc.Compute(bytes.AsSpan((int)block.Offset, block.StoredSize)));
     }
+
+    [Fact]
+    public void A_folder_whose_hierarchy_table_lists_itself_is_not_its_own_subfolder_so_a_walk_down_ends()
+    {
+        var path = _dir.File("folder-cycle.pst");
+        Pst.Write(path, top => top.AddFolder("A").AddFolder("Sub"));
+
+        // Point folder A's hierarchy table at its parent's, so A lists A as a subfolder: a walk that follows
+        // subfolders would otherwise go round for ever (a recursive one until it overflows the stack).
+        var bytes = File.ReadAllBytes(path);
+        uint a, parentTable, aTable;
+        using (var pst = PstFile.Open(new MemoryStream(bytes)))
+        {
+            var top = pst.Store.IpmSubtree!;
+            a = top.GetFolders().Single(f => f.Name == "A").Nid.Value;
+            parentTable = new Nid(NidType.HierarchyTable, top.Nid.Index).Value;
+            aTable = new Nid(NidType.HierarchyTable, new Nid(a).Index).Value;
+        }
+        ulong parentData = 0;
+        var entries = new List<(int Page, int Offset)>();
+        for (int page = 0x4400; page + 512 <= bytes.Length; page += 512)
+        {
+            if (bytes[page + 496] != (byte)PageType.Nbt || bytes[page + 497] != (byte)PageType.Nbt || bytes[page + 491] != 0) continue;
+            for (int i = 0; i < bytes[page + 488]; i++)
+            {
+                uint nid = BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(page + i * 32));
+                if (nid == parentTable) parentData = BinaryPrimitives.ReadUInt64LittleEndian(bytes.AsSpan(page + i * 32 + 8));
+                if (nid == aTable) entries.Add((page, page + i * 32));
+            }
+        }
+        Assert.NotEqual(0UL, parentData);
+        var (p, o) = Assert.Single(entries);
+        BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(o + 8), parentData);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(p + 500), Crc.Compute(bytes.AsSpan(p, 496)));
+        File.WriteAllBytes(path, bytes);
+
+        using var file = PstFile.Open(path);
+        var folder = file.Store.IpmSubtree!.GetFolders().Single(f => f.Name == "A");
+        // A lists what its parent lists, itself among them. A folder that is the one listing it or above it is left
+        // out, so A is not its own subfolder, and a walk down every subfolder comes to an end.
+        Assert.DoesNotContain(folder.GetFolders(), f => f.Nid == folder.Nid);
+        int seen = 0;
+        var pending = new Stack<PstFolder>([file.Store.IpmSubtree!]);
+        while (pending.Count > 0)
+        {
+            Assert.True(++seen < 1000, "the walk down the folders does not end");
+            foreach (var child in pending.Pop().GetFolders()) pending.Push(child);
+        }
+    }
+
 }

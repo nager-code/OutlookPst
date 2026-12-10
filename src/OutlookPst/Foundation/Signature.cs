@@ -5,7 +5,7 @@ namespace OutlookPst.Foundation;
 /// BLOCKTRAILER (<c>wSig</c>) or PAGETRAILER binds a block to its location and identity,
 /// derived from the file offset (IB) and the block identifier (BID).
 /// </summary>
-public static class Signature
+internal static class Signature
 {
     /// <summary>
     /// Computes the 16-bit signature for a block or page at file offset <paramref name="ib"/>

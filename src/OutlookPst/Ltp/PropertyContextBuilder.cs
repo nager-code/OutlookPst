@@ -16,9 +16,8 @@ namespace OutlookPst.Ltp;
 /// subnode tree (their HNID becomes a subnode NID); the caller wires those via
 /// <see cref="LtpContent.Subnodes"/>.
 /// </remarks>
-public sealed class PropertyContextBuilder
+internal sealed class PropertyContextBuilder
 {
-    private const byte BthType = 0xB5;
     private const byte PcKeySize = 2;   // cbKey: wPropId
     private const byte PcDataSize = 6;  // cbEnt: wPropType (2) + dwValueHnid (4)
 
@@ -47,7 +46,7 @@ public sealed class PropertyContextBuilder
     public LtpContent Build()
     {
         var sorted = _properties.OrderBy(p => p.PropId).ToList();
-        var hn = new HeapOnNodeBuilder(HeapOnNodeBuilder.ClientSigPc);
+        var hn = new HeapOnNodeBuilder(PropertyContext.ClientSignature);
 
         // Add heap-stored values first (capturing real HIDs, which may land in later blocks), then
         // the records array that references them, then the BTHHEADER that references the records.
@@ -122,7 +121,7 @@ public sealed class PropertyContextBuilder
     {
         var buffer = new byte[8];
         var w = new SpanWriter(buffer);
-        w.WriteByte(BthType);
+        w.WriteByte(BTreeOnHeap.HeaderType);
         w.WriteByte(PcKeySize);
         w.WriteByte(PcDataSize);
         w.WriteByte(bIdxLevels);

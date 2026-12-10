@@ -12,14 +12,24 @@ namespace OutlookPst.Pim;
 public static class PimExtensions
 {
     /// <summary>Parses a vCard and adds the contact to this folder.</summary>
-    public static MessageItem AddVcard(this FolderItem folder, byte[] vcard) =>
-        folder.AddContact(VcardMapper.ToContactItem(vcard));
+    public static MessageItem AddVcard(this FolderItem folder, byte[] vcard)
+    {
+        if (folder == null) throw new ArgumentNullException(nameof(folder));
+        return folder.AddContact(VcardMapper.ToContactItem(vcard));
+    }
 
     /// <summary>Parses an iCalendar VEVENT/VTODO and adds the appointment or task to this folder.</summary>
+    /// <param name="folder">The folder.</param>
+    /// <param name="ics">The file.</param>
+    /// <param name="timeZone">
+    /// The zone of the calendar, for dates (all-day events) and times that name none; see
+    /// <see cref="IcalMapper.Parse(string, TimeZoneInfo)"/>. Without it they are read as UTC.
+    /// </param>
     /// <exception cref="FormatException">The data holds no task and no event with a start that can be read.</exception>
-    public static MessageItem AddIcal(this FolderItem folder, byte[] ics)
+    public static MessageItem AddIcal(this FolderItem folder, byte[] ics, TimeZoneInfo? timeZone = null)
     {
-        var content = IcalMapper.Parse(ics);
+        if (folder == null) throw new ArgumentNullException(nameof(folder));
+        var content = IcalMapper.Parse(ics, timeZone);
         return content.Task != null ? folder.AddTask(content.Task) : folder.AddAppointment(Appointment(content));
     }
 
@@ -36,11 +46,18 @@ public static class PimExtensions
     }
 
     /// <summary>Parses an iCalendar item and queues it into the export session. Thread-safe.</summary>
+    /// <param name="session">The session.</param>
+    /// <param name="folderPath">The folder.</param>
+    /// <param name="ics">The file.</param>
+    /// <param name="timeZone">
+    /// The zone of the calendar, for dates (all-day events) and times that name none; see
+    /// <see cref="IcalMapper.Parse(string, TimeZoneInfo)"/>. Without it they are read as UTC.
+    /// </param>
     /// <exception cref="FormatException">The data holds no task and no event with a start that can be read.</exception>
-    public static void AddIcal(this PstExportSession session, string folderPath, byte[] ics)
+    public static void AddIcal(this PstExportSession session, string folderPath, byte[] ics, TimeZoneInfo? timeZone = null)
     {
         if (session == null) throw new ArgumentNullException(nameof(session));
-        var content = IcalMapper.Parse(ics);
+        var content = IcalMapper.Parse(ics, timeZone);
         if (content.Task != null) session.AddTask(folderPath, content.Task);
         else session.AddAppointment(folderPath, Appointment(content));
     }
@@ -53,24 +70,43 @@ public static class PimExtensions
         return session.AddContactAsync(folderPath, VcardMapper.ToContactItem(vcard), cancellationToken);
     }
 
-    /// <summary>Awaitable counterpart to <see cref="AddIcal(PstExportSession,string,byte[])"/>.</summary>
+    /// <summary>Awaitable counterpart to <see cref="AddIcal(PstExportSession,string,byte[],TimeZoneInfo)"/>.</summary>
     /// <exception cref="FormatException">The data holds no task and no event with a start that can be read.</exception>
     public static Task AddIcalAsync(this PstExportSession session, string folderPath, byte[] ics,
+        CancellationToken cancellationToken = default) => AddIcalAsync(session, folderPath, ics, null, cancellationToken);
+
+    /// <summary>Awaitable counterpart to <see cref="AddIcal(PstExportSession,string,byte[],TimeZoneInfo)"/>.</summary>
+    /// <param name="session">The session.</param>
+    /// <param name="folderPath">The folder.</param>
+    /// <param name="ics">The file.</param>
+    /// <param name="timeZone">The zone of the calendar, for dates and times that name none; null reads them as UTC.</param>
+    /// <param name="cancellationToken">Cancels the wait for room in the queue.</param>
+    /// <exception cref="FormatException">The data holds no task and no event with a start that can be read.</exception>
+    public static Task AddIcalAsync(this PstExportSession session, string folderPath, byte[] ics, TimeZoneInfo? timeZone,
         CancellationToken cancellationToken = default)
     {
         if (session == null) throw new ArgumentNullException(nameof(session));
-        var content = IcalMapper.Parse(ics);
+        var content = IcalMapper.Parse(ics, timeZone);
         return content.Task != null
             ? session.AddTaskAsync(folderPath, content.Task, cancellationToken)
             : session.AddAppointmentAsync(folderPath, Appointment(content), cancellationToken);
     }
 
     /// <summary>Reads a .vcf file and adds the contact to this folder.</summary>
-    public static MessageItem AddVcardFile(this FolderItem folder, string path) =>
-        folder.AddVcard(File.ReadAllBytes(path));
+    public static MessageItem AddVcardFile(this FolderItem folder, string path)
+    {
+        if (folder == null) throw new ArgumentNullException(nameof(folder));
+        return folder.AddVcard(File.ReadAllBytes(path));
+    }
 
     /// <summary>Reads an .ics file and adds the item to this folder.</summary>
+    /// <param name="folder">The folder.</param>
+    /// <param name="path">The file.</param>
+    /// <param name="timeZone">The zone of the calendar, for dates and times that name none; null reads them as UTC.</param>
     /// <exception cref="FormatException">The file holds no task and no event with a start that can be read.</exception>
-    public static MessageItem AddIcalFile(this FolderItem folder, string path) =>
-        folder.AddIcal(File.ReadAllBytes(path));
+    public static MessageItem AddIcalFile(this FolderItem folder, string path, TimeZoneInfo? timeZone = null)
+    {
+        if (folder == null) throw new ArgumentNullException(nameof(folder));
+        return folder.AddIcal(File.ReadAllBytes(path), timeZone);
+    }
 }

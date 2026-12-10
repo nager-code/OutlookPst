@@ -10,9 +10,8 @@ namespace OutlookPst.Messaging;
 /// streams of the Name-to-ID map (MS-PST 2.4.7): the Entry stream (NAMEID records), the GUID stream,
 /// and the String stream. One registry per store; the same (set, id) always resolves to one NPID.
 /// </summary>
-public sealed class NamedPropertyRegistry
+internal sealed class NamedPropertyRegistry
 {
-    private const ushort FirstNpid = 0x8000;
 
     /// <summary>Recommended hash-bucket count (MS-PST 2.4.7.4); readers MUST read the stored value.</summary>
     public const int BucketCount = 251;
@@ -51,7 +50,7 @@ public sealed class NamedPropertyRegistry
         entries.Sort(static (a, b) => a.Key.CompareTo(b.Key));
         foreach (var (id, name) in entries)
         {
-            ushort index = (ushort)(id - FirstNpid);
+            ushort index = (ushort)(id - NamedPropertyMap.FirstId);
             if (name.IsString) registry.AddString(name.PropertySet, name.Name!, index);
             else registry.AddNumeric(name.PropertySet, name.Lid, index);
         }
@@ -64,6 +63,12 @@ public sealed class NamedPropertyRegistry
 
     /// <summary>True when names were added to those taken over with <see cref="From"/>, or to an empty registry.</summary>
     public bool HasNewNames => _entries.Count > _takenOver;
+
+    // At most what the name-to-ID map of these names takes in a file: its property context with the GUID, entry
+    // and string streams, an entry of 8 bytes in a bucket for each name, and the buckets, counted twice for the
+    // room a heap or a block may leave unused.
+    internal long EncodedBytes =>
+        16L * 1024 + 2 * (16L * _guids.Count + 16L * _entries.Count + _stringStream.Count + 32L * BucketCount);
 
     /// <summary>Resolves a named property to its NPID, assigning a new one on first use.</summary>
     public ushort Resolve(NamedProperty named)
@@ -86,14 +91,14 @@ public sealed class NamedPropertyRegistry
 
     private ushort NextIndex()
     {
-        if (_nextPropIdx >= FirstNpid)
+        if (_nextPropIdx >= NamedPropertyMap.FirstId)
             throw new NotSupportedException("The store has no property IDs left for another named property.");
         return (ushort)_nextPropIdx;
     }
 
     private ushort AddNumeric(Guid set, uint lid, ushort index)
     {
-        ushort npid = (ushort)(FirstNpid + index);
+        ushort npid = (ushort)(NamedPropertyMap.FirstId + index);
         _entries.Add(new Entry { DwPropertyId = lid, BucketKey = lid, GuidIndex = GuidIndex(set), IsString = false, PropIdx = index });
         _numericCache.TryAdd((set, lid), npid);
         _nextPropIdx = Math.Max(_nextPropIdx, index + 1);
@@ -108,7 +113,7 @@ public sealed class NamedPropertyRegistry
         _stringStream.AddRange(nameBytes);
         while (_stringStream.Count % 4 != 0) _stringStream.Add(0); // 4-byte alignment
 
-        ushort npid = (ushort)(FirstNpid + index);
+        ushort npid = (ushort)(NamedPropertyMap.FirstId + index);
         _entries.Add(new Entry
         {
             DwPropertyId = offset,                 // Entry stream points at the string

@@ -114,7 +114,7 @@ internal sealed class MessageChange
     public readonly List<NamedProperty> Named = new List<NamedProperty>();
 }
 
-/// <summary>What to change when a file is copied (see <see cref="StoreWriter.BeginCopy"/> and <see cref="PstExportSession.CreateCopy"/>).</summary>
+/// <summary>What to change when a file is copied (see <see cref="PstExportSession.CreateCopy"/>).</summary>
 public sealed class PstCopyOptions : PstChangeOptions
 {
     /// <summary>
@@ -138,6 +138,17 @@ public sealed class PstCopyOptions : PstChangeOptions
 /// </summary>
 public sealed class PstUpdateOptions : PstChangeOptions
 {
+    /// <summary>
+    /// Whether an item for a folder the file does not have makes that folder, as in a new file (the default). When
+    /// false, such an item is not written: it is listed in <see cref="PstExportSession.Failures"/> with an
+    /// <see cref="ArgumentException"/> (or stops the session, with <see cref="PstExportSession.StopOnItemError"/>).
+    /// So a path with a typo, or "Inbox" in a file whose Inbox is called "Posteingang", adds no folder to the file;
+    /// <see cref="FolderPath.FromSpecialFolder"/> finds such a folder by its role. Folders asked for by
+    /// <see cref="PstExportSession.EnsureFolder"/> and <see cref="PstExportSession.SetSpecialFolder"/> are made all
+    /// the same.
+    /// </summary>
+    public bool CreateMissingFolders { get; set; } = true;
+
     /// <summary>
     /// Counts the references to every block of the file before anything is written, and holds the counts the file
     /// keeps against them. Off by default.
@@ -211,14 +222,8 @@ internal sealed class CopiedFolder
     public readonly Dictionary<uint, MovedRow> FoldersMovedIn = new Dictionary<uint, MovedRow>();
 }
 
-public sealed partial class StoreWriter
+internal sealed partial class StoreWriter
 {
-    private static readonly Nid ReceiveFolderTableNid = new Nid(0x62B);
-    private static readonly Nid SearchActivityListNid = new Nid(0x201);
-    private static readonly Nid SearchDomainNid = new Nid(0x261);
-    private static readonly Nid SearchRootNid = new Nid(0x2223);
-    private const ushort ReceiveFolderColumn = 0x6605;
-    private const ushort ReceiveClassColumn = 0x001A;
     private const int ProgressNodes = 256;
 
     // The roles the root folder and the Inbox name (MS-OXOSFLD 2.2.3), and those the store itself names.
@@ -249,6 +254,25 @@ public sealed partial class StoreWriter
     private readonly Dictionary<uint, NodeEntry> _copyStoreNodes = new Dictionary<uint, NodeEntry>();
     // The roles as the copied file gives them.
     private readonly Dictionary<SpecialFolder, FolderState> _copyRoles = new Dictionary<SpecialFolder, FolderState>();
+
+    // The folders of the file copied or changed that items can go to, by their node IDs: the top of the folders and
+    // those below it, search folders left out.
+    private readonly Dictionary<uint, FolderState> _copiedFolders = new Dictionary<uint, FolderState>();
+
+    /// <summary>
+    /// Whether an item for a folder that does not exist makes it; false only for a file changed in place with
+    /// <see cref="PstUpdateOptions.CreateMissingFolders"/> off.
+    /// </summary>
+    internal bool CreatesMissingFolders { get; private set; } = true;
+
+    /// <summary>The paths of the folders of the file copied or changed (see <see cref="PathOf"/>), by node ID.</summary>
+    internal Dictionary<uint, string> CopiedFolderPaths()
+    {
+        var paths = new Dictionary<uint, string>();
+        foreach (var (nid, folder) in _copiedFolders)
+            if (PathOf(folder) is { } path) paths[nid] = path;
+        return paths;
+    }
     private readonly HashSet<uint> _leftOutFolders = new HashSet<uint>();
     // The properties that change, by message, and so the cells of the rows that show them; null takes one away.
     private readonly Dictionary<uint, Dictionary<ushort, Property?>> _cellChanges = new Dictionary<uint, Dictionary<ushort, Property?>>();
@@ -278,7 +302,7 @@ public sealed partial class StoreWriter
         if (source == null) throw new ArgumentNullException(nameof(source));
         BeginFrom(source, options ?? new PstCopyOptions(), () =>
         {
-            var writer = new NdbWriter(output);
+            var writer = new NdbWriter(output, RegionLimit);
             writer.ReserveNids(source.Header.Rgnid);
             _writer = writer;
             return (writer, new NodeCopier(source.Nodes, writer));
@@ -294,7 +318,9 @@ public sealed partial class StoreWriter
     {
         if (file == null) throw new ArgumentNullException(nameof(file));
         if (updater == null) throw new ArgumentNullException(nameof(updater));
-        BeginFrom(file, options ?? new PstUpdateOptions(), () =>
+        options ??= new PstUpdateOptions();
+        CreatesMissingFolders = options.CreateMissingFolders;
+        BeginFrom(file, options, () =>
         {
             _updater = updater;
             return (updater, new NodeKeeper(updater));
@@ -389,7 +415,10 @@ public sealed partial class StoreWriter
 
         foreach (var folder in folders.Values.OrderBy(f => f.Nid.Value))
             if (!leftFolders.Contains(folder.Nid.Value))
+            {
                 _allFolders.Add(folder);
+                if (_writer != null) _pendingFolderBytes += CopiedFolderBytes(source.Nodes, folder);
+            }
         _leftOutFolders.UnionWith(leftFolders);
         _topState = top;
         foreach (var (kind, folder) in roles)
@@ -418,7 +447,7 @@ public sealed partial class StoreWriter
             if (dropped.Contains(entry.Nid.Value))
                 continue;
             if (entry.Nid == Nid.MessageStore || entry.Nid == Nid.NameToIdMap
-                || entry.Nid == ReceiveFolderTableNid || entry.Nid == SearchActivityListNid || entry.Nid == SearchDomainNid)
+                || entry.Nid == Nid.ReceiveFolderTable || entry.Nid == Nid.SearchActivityList || entry.Nid == Nid.SearchDomain)
             {
                 _copyStoreNodes[entry.Nid.Value] = entry;
                 continue;
@@ -615,24 +644,9 @@ public sealed partial class StoreWriter
     /// <summary>The roles of the copied folders, as paths that <see cref="GetOrCreateFolder"/> takes.</summary>
     internal IEnumerable<(string Path, SpecialFolder Kind)> CopiedRolePaths()
     {
-        var byNid = new Dictionary<uint, FolderState>();
-        foreach (var folder in _allFolders) byNid.TryAdd(folder.Nid.Value, folder);
         foreach (var (kind, folder) in _copyRoles)
-        {
-            var names = new List<string>();
-            var seen = new HashSet<uint>();
-            FolderState? current = folder;
-            while (current != null && current != _topState && seen.Add(current.Nid.Value))
-            {
-                names.Add(current.Name);
-                current = byNid.TryGetValue(current.ParentNid.Value, out var parent) ? parent : null;
-            }
-            // A folder whose name a path cannot give, empty or with the separator of paths in it, keeps its role in
-            // the copy, but not in the parts after it.
-            if (current != _topState || names.Count == 0 || !names.TrueForAll(FolderPath.CanName)) continue;
-            names.Reverse();
-            yield return (FolderPath.FromNames(names.ToArray()), kind);
-        }
+            if (folder != _topState && PathOf(folder) is { } path)
+                yield return (path, kind);
     }
 
     // The 16-byte ID of the store, which the entry IDs of its folders and messages carry.
@@ -717,15 +731,15 @@ public sealed partial class StoreWriter
         FolderState root, FolderState top, Dictionary<SpecialFolder, FolderState> roles)
     {
         var needed = new List<FolderState> { root, top };
-        if (folders.TryGetValue(SearchRootNid.Value, out var searchRoot)) needed.Add(searchRoot);
+        if (folders.TryGetValue(Nid.SearchRoot.Value, out var searchRoot)) needed.Add(searchRoot);
         if (store.Properties.TryGetValue(PropertyTags.FinderEntryId, out var finder)
             && ValueReader.Binary(finder) is { } finderId && store.TryGetNid(finderId, out var finderNid)
             && folders.TryGetValue(finderNid.Value, out var finderFolder))
             needed.Add(finderFolder);
         needed.AddRange(roles.Values);
-        if (source.Nodes.TryGetNode(ReceiveFolderTableNid, out var receive))
+        if (source.Nodes.TryGetNode(Nid.ReceiveFolderTable, out var receive))
             foreach (var row in TableContext.Read(receive).Rows)
-                if (row.TryGetValue(ReceiveFolderColumn, out var target) && ValueReader.Int32(target) is { } nid
+                if (row.TryGetValue(PropertyTags.ReceiveFolderNid, out var target) && ValueReader.Int32(target) is { } nid
                     && folders.TryGetValue((uint)nid, out var folder))
                     needed.Add(folder);
 
@@ -904,6 +918,8 @@ public sealed partial class StoreWriter
     {
         var pending = new Stack<(FolderState Folder, string Key)>();
         var seen = new HashSet<uint> { top.Nid.Value };
+        top.Key = string.Empty;
+        _copiedFolders[top.Nid.Value] = top;
         pending.Push((top, string.Empty));
         while (pending.Count > 0)
         {
@@ -911,8 +927,11 @@ public sealed partial class StoreWriter
             foreach (var child in folder.Children)
             {
                 if (child.Source?.IsSearchFolder == true || !seen.Add(child.Nid.Value)) continue;
+                _copiedFolders[child.Nid.Value] = child;
+                // The second of two folders of the same name has no path of its own and is found by its node ID; the
+                // folders in it are found by the path, where the first has none of their name.
                 string childKey = FolderPath.Key(key, child.Name);
-                _folderByPath.TryAdd(childKey, child);
+                if (_folderByPath.TryAdd(childKey, child)) child.Key = childKey;
                 pending.Push((child, childKey));
             }
         }
@@ -947,18 +966,18 @@ public sealed partial class StoreWriter
             else _copier.CopyNode(storeNode);
         }
 
-        bool hasReceiveTable = _copyStoreNodes.TryGetValue(ReceiveFolderTableNid.Value, out var receive);
+        bool hasReceiveTable = _copyStoreNodes.TryGetValue(Nid.ReceiveFolderTable.Value, out var receive);
         if (inboxChanged) WriteReceiveFolderTable(hasReceiveTable ? receive : null, oldInbox, inbox);
         else if (hasReceiveTable) _copier.CopyNode(receive);
 
         // The search activity list names search folders, the search domain the folders searched (by their index).
         var leftOutIndexes = new HashSet<uint>(_leftOutFolders.Select(nid => new Nid(nid).Index));
-        if (_copyStoreNodes.TryGetValue(SearchActivityListNid.Value, out var searchList))
+        if (_copyStoreNodes.TryGetValue(Nid.SearchActivityList.Value, out var searchList))
         {
             if (_leftOutFolders.Count > 0) WriteFolderList(searchList, nid => _leftOutFolders.Contains(nid));
             else _copier.CopyNode(searchList);
         }
-        if (_copyStoreNodes.TryGetValue(SearchDomainNid.Value, out var searchDomain))
+        if (_copyStoreNodes.TryGetValue(Nid.SearchDomain.Value, out var searchDomain))
         {
             if (_leftOutFolders.Count > 0) WriteFolderList(searchDomain, nid => leftOutIndexes.Contains(new Nid(nid).Index));
             else _copier.CopyNode(searchDomain);
@@ -966,6 +985,37 @@ public sealed partial class StoreWriter
 
         if (_named.HasNewNames) BuildNameToIdMap();
         else if (_copyStoreNodes.TryGetValue(Nid.NameToIdMap.Value, out var map)) _copier.CopyNode(map);
+    }
+
+    // At most what writing the nodes of a copied folder again takes: what they take in the source, with the blocks
+    // their data and subnodes lie in, and a quarter more for a table built anew, which may be less compact. A
+    // folder whose nodes cannot be measured counts as many rows of CopiedRowBytes as it has messages.
+    private static long CopiedFolderBytes(NdbReader source, FolderState folder)
+    {
+        var copied = folder.Source!;
+        long bytes = 0, blocks = 0;
+        try
+        {
+            foreach (var node in copied.Nodes.Values)
+            {
+                var data = source.ReadData(node.DataBid);
+                bytes += data.Length;
+                blocks += data.BlockCount + 1;
+                foreach (var subnode in source.ReadSubnodeMap(node.SubnodeBid).Values)
+                {
+                    var subnodeData = source.ReadData(subnode.BidData);
+                    bytes += subnodeData.Length;
+                    blocks += subnodeData.BlockCount + 1;
+                }
+            }
+        }
+        catch (PstFormatException)
+        {
+            bytes = (long)copied.MessageCount * CopiedRowBytes;
+            blocks = 0;
+        }
+        return FolderBytes(folder.Name) + bytes + bytes / 4
+            + blocks * (PstConstants.BlockTrailerSize + PstConstants.BlockAlignment);
     }
 
     private static FolderState? RoleOf(Dictionary<SpecialFolder, FolderState> roles, SpecialFolder kind) =>
@@ -1281,9 +1331,9 @@ public sealed partial class StoreWriter
         var tc = new TableContextBuilder();
         TableContext? table = node is { } n ? TableContext.Read(_copy!.Nodes.OpenNode(n)) : null;
         if (table != null) AddColumnsOf(tc, table);
-        AddColumns(tc, new[] { (ReceiveClassColumn, PropertyType.String), (ReceiveFolderColumn, PropertyType.Integer32) });
+        AddColumns(tc, new[] { (PropertyTags.MessageClass, PropertyType.String), (PropertyTags.ReceiveFolderNid, PropertyType.Integer32) });
 
-        uint targetTag = Col(ReceiveFolderColumn, PropertyType.Integer32);
+        uint targetTag = Col(PropertyTags.ReceiveFolderNid, PropertyType.Integer32);
         var rowIds = new HashSet<uint>();
         bool deliversIpm = false;
         if (table != null)
@@ -1291,7 +1341,7 @@ public sealed partial class StoreWriter
             foreach (var row in table.Rows)
             {
                 var cells = CellsOf(row);
-                string? messageClass = row.TryGetValue(ReceiveClassColumn, out var value) ? ValueReader.String(value, null) : null;
+                string? messageClass = row.TryGetValue(PropertyTags.MessageClass, out var value) ? ValueReader.String(value, null) : null;
                 bool ipm = string.Equals(messageClass, "IPM", StringComparison.OrdinalIgnoreCase);
                 bool toOld = cells.TryGetValue(targetTag, out var target) && target.Length >= 4
                     && oldInbox != null && BitConverter.ToUInt32(target, 0) == oldInbox.Nid.Value;
@@ -1309,7 +1359,7 @@ public sealed partial class StoreWriter
         {
             tc.AddRow(_topState.Nid.Value, new Dictionary<uint, byte[]>
             {
-                [Col(ReceiveClassColumn, PropertyType.String)] = Utf16(string.Empty),
+                [Col(PropertyTags.MessageClass, PropertyType.String)] = Utf16(string.Empty),
                 [targetTag] = BitConverter.GetBytes(_topState.Nid.Value),
             });
             rowIds.Add(_topState.Nid.Value);
@@ -1320,13 +1370,13 @@ public sealed partial class StoreWriter
             while (!rowIds.Add(rowId)) rowId++;
             tc.AddRow(rowId, new Dictionary<uint, byte[]>
             {
-                [Col(ReceiveClassColumn, PropertyType.String)] = Utf16("IPM"),
+                [Col(PropertyTags.MessageClass, PropertyType.String)] = Utf16("IPM"),
                 [targetTag] = BitConverter.GetBytes(inbox.Nid.Value),
             });
         }
 
         var (bid, sub) = Stage(tc.Build());
-        _ndb.AddNode(ReceiveFolderTableNid, bid, sub, node?.ParentNid ?? NoNid);
+        _ndb.AddNode(Nid.ReceiveFolderTable, bid, sub, node?.ParentNid ?? NoNid);
     }
 
     // A node that lists folders by their NIDs, without the folders that were left out.

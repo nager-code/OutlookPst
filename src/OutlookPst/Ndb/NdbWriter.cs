@@ -11,7 +11,7 @@ namespace OutlookPst.Ndb;
 /// their fixed cadence (placeholder first, patched once the region's extent is known). <see cref="Finalize"/>
 /// packs and streams the NBT/BBT pages, patches the final AMap, and writes the header. Append-only.
 /// </summary>
-public sealed class NdbWriter : NdbOutput
+internal sealed class NdbWriter : NdbOutput
 {
     private const ulong FirstBlockBidRaw = 4; // advances by 4
     private const ulong FirstPageBid = 4;     // page counter advances by 1
@@ -25,13 +25,19 @@ public sealed class NdbWriter : NdbOutput
     private ulong _nextBlockBidRaw = FirstBlockBidRaw;
     private ulong _nextPageBid = FirstPageBid;
 
-    // AMap streaming state.
+    // AMap streaming state. The gaps are the padding in front of pages aligned to 512 bytes: inside the extent
+    // an AMap marks as used, but used by nothing, so it leaves them free.
+    private readonly List<(long Start, long End)> _gaps = new List<(long Start, long End)>();
     private long _regionStart;
     private long _curAMapOffset;
     private long _cbAMapFree;
     private long _lastAMapIb;
     private int _regionIndex;
     private bool _finalized;
+
+    // The regions the items may fill, and those the file may fill now: more once it is being completed.
+    private readonly int _itemRegions;
+    private int _regionLimit;
 
     // FMap patching state: each FMap page's file offset + the AMap region it starts covering, and the
     // per-region free-slot count (min(freeBytes/64, 255)) recorded as each AMap closes. FMap bytes are
@@ -40,9 +46,14 @@ public sealed class NdbWriter : NdbOutput
     private readonly List<int> _regionFreeSlots = new List<int>();
 
     /// <summary>Begins a streaming write: reserves the header and the first region's map pages.</summary>
-    public NdbWriter(PstOutputStream output)
+    public NdbWriter(PstOutputStream output) : this(output, PstConstants.MaxAMapRegions) { }
+
+    // With a limit of its own, which lets the tests reach it without writing gigabytes.
+    internal NdbWriter(PstOutputStream output, int itemRegions)
     {
         _output = output ?? throw new ArgumentNullException(nameof(output));
+        if (itemRegions < 1 || itemRegions > PstConstants.MaxAMapRegions) throw new ArgumentOutOfRangeException(nameof(itemRegions));
+        _itemRegions = _regionLimit = itemRegions;
         _output.ReserveHeader(PstConstants.HeaderSize);
         PadTo(PstConstants.FirstAMapOffset);          // 0x4400
         _regionIndex = 0;
@@ -56,12 +67,14 @@ public sealed class NdbWriter : NdbOutput
     // always PMap regions (128 and 496 are multiples of 8), so the order is AMap, PMap, FMap.
     private void StartRegion()
     {
-        if (_regionIndex >= PstConstants.MaxAMapRegions)
-            throw new NotSupportedException(
-                $"This PST reached the single-file limit of {PstConstants.MaxAMapRegions} AMap regions " +
-                "(~47 GB). PstExportSession writing to a file path rolls into numbered parts automatically " +
-                "before this; hitting it means either a caller-owned output stream (Create(PstOutputStream), " +
-                "which cannot roll) or a single item larger than one part.");
+        if (_regionIndex >= _regionLimit)
+            throw new PstFileFullException(_regionLimit > _itemRegions
+                ? $"Completing this PST would take more than the {_regionLimit:N0} allocation map regions " +
+                  $"({_regionLimit * PstConstants.AMapSpan:N0} bytes) a single file may have."
+                : $"This PST reached the {_itemRegions:N0} allocation map regions ({_itemRegions * PstConstants.AMapSpan:N0} bytes) " +
+                  "the items of a single file may fill. An export to a file path starts a new part before an item that " +
+                  "does not fit, so it gets here only with an item larger than a part may be; an export to an output " +
+                  "stream of the caller (Create(PstOutputStream)) cannot start a new part.");
 
         _curAMapOffset = _regionStart;
         _lastAMapIb = _regionStart;
@@ -115,6 +128,7 @@ public sealed class NdbWriter : NdbOutput
         _regionFreeSlots.RemoveRange(mark.FreeSlotCount, _regionFreeSlots.Count - mark.FreeSlotCount);
         _nextBlockBidRaw = mark.NextBlockBidRaw;
         _regionStart = mark.RegionStart;
+        _gaps.RemoveAll(gap => gap.Start >= mark.Position);
         _curAMapOffset = mark.CurAMapOffset;
         _cbAMapFree = mark.CbAMapFree;
         _lastAMapIb = mark.LastAMapIb;
@@ -156,10 +170,49 @@ public sealed class NdbWriter : NdbOutput
             _nidFloor[type] = Math.Max(_nidFloor[type], rgnid[type]);
     }
 
+    /// <summary>
+    /// Lets what completes the file (the folders, their tables, the B-trees) go past the regions the items may
+    /// fill, into the reserve kept for it (<see cref="PstConstants.CompletionReserveRegions"/>).
+    /// </summary>
+    internal void BeginCompletion() => _regionLimit = _itemRegions + _itemRegions / PstConstants.CompletionReserveDivisor;
+
+    /// <summary>
+    /// At most how many bytes the file grows by from here when blocks of <paramref name="dataBytes"/> bytes in all,
+    /// at most <paramref name="blocks"/> of them, and <paramref name="nodes"/> nodes are added and it is finalized:
+    /// the blocks with their trailers and alignment, the pages of the two B-trees over all blocks and nodes, and
+    /// the map pages of the regions this fills, with what a region leaves unused at its end, and the end of the
+    /// last region, which the file is filled up to.
+    /// </summary>
+    internal long BytesToFinish(long dataBytes, long blocks, long nodes)
+    {
+        long bytes = dataBytes + blocks * (PstConstants.BlockTrailerSize + PstConstants.BlockAlignment - 1)
+            + (BTreePages(_bbtEntries.Count + blocks, NdbFormat.BbtLeafMax)
+               + BTreePages(_nodes.Count + nodes, NdbFormat.NbtLeafMax) + 2) * PstConstants.PageSize;
+        // A region starts with up to four map pages (AMap, PMap, FMap, FPMap), and a block that does not fit in
+        // what is left of a region goes to the next one.
+        const long unused = 4 * PstConstants.PageSize + PstConstants.MaxBlockSize;
+        long regions = bytes / (PstConstants.AMapSpan - unused) + 1;
+        return bytes + regions * unused + PstConstants.AMapSpan;
+    }
+
+    // The pages of a B-tree over that many entries, packed as WriteBbt and WriteNbt pack them.
+    private static long BTreePages(long entries, int leafMax)
+    {
+        long level = Math.Max(1, (entries + leafMax - 1) / leafMax);
+        long pages = level;
+        while (level > 1)
+        {
+            level = (level + NdbFormat.IntermediateMax - 1) / NdbFormat.IntermediateMax;
+            pages += level;
+        }
+        return pages;
+    }
+
     /// <summary>Packs the NBT/BBT, streams their pages, patches the final AMap, and writes the header.</summary>
     public PstHeader Finalize()
     {
         if (_finalized) throw new InvalidOperationException("Finalize has already been called.");
+        BeginCompletion();
         _finalized = true;
 
         // The pages of the two trees are written as they are built: a file of millions of blocks has hundreds
@@ -226,6 +279,7 @@ public sealed class NdbWriter : NdbOutput
             StartRegion();
             aligned = AlignUp(_output.Position, alignment);
         }
+        if (aligned > _output.Position) _gaps.Add((_output.Position, aligned));
         PadTo(aligned);
         return aligned;
     }
@@ -237,11 +291,14 @@ public sealed class NdbWriter : NdbOutput
 
     private void PatchAMap(long offset, long allocatedEnd)
     {
-        _output.PatchAt(offset, AllocationMapBuilder.BuildAMapPage((ulong)offset, allocatedEnd));
+        var gaps = _gaps.FindAll(gap => gap.Start >= offset && gap.End <= allocatedEnd);
+        _output.PatchAt(offset, AllocationMapBuilder.BuildAMapPage((ulong)offset, allocatedEnd, gaps));
         long free = AllocationMapBuilder.FreeBytes((ulong)offset, allocatedEnd);
-        _cbAMapFree += free;
-        // Record this region's longest free run (capped to a byte) for the covering FMap page: everything up to the
-        // allocated end is marked as used, so the free units are one run at the end of the region.
+        long gapBytes = 0;
+        foreach (var (start, end) in gaps) gapBytes += end - start;
+        _cbAMapFree += free + gapBytes;
+        // Record this region's longest free run (capped to a byte) for the covering FMap page: the free units at
+        // the end of the region; a gap is shorter than a page.
         _regionFreeSlots.Add((int)Math.Min(free / PstConstants.BlockAlignment, 255));
     }
 

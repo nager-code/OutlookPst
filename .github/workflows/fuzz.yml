@@ -1,0 +1,87 @@
+name: Fuzzing
+
+# Coverage-guided fuzzing of the reader (tests/OutlookPst.Fuzz/Program.cs): libFuzzer changes PST files and keeps
+# the changes that reach new code, and the reader has to end each of them in PstFormatException or
+# PstValueTooLargeException, the report in nothing at all. Every week for an hour, and by hand for as long as asked.
+# What it finds is kept as the artifact "findings"; each file reproduces with
+#   dotnet run --project tests/OutlookPst.Fuzz -c Release -- <file>
+# The corpus it has built up is kept in the cache from one run to the next.
+on:
+  schedule:
+    - cron: '17 3 * * 1'
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: How long to fuzz, in minutes
+        default: '60'
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: 1
+  DOTNET_NOLOGO: 1
+  # The libFuzzer driver for SharpFuzz, built here from this commit.
+  LIBFUZZER_DOTNET_COMMIT: bd39d4e88d715ab460a929943645be2a186cde52
+  SHARPFUZZ_VERSION: 2.3.0
+
+jobs:
+  fuzz:
+    name: Fuzz the reader
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          global-json-file: global.json
+      - name: Build the libFuzzer driver
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q clang-18 libclang-rt-18-dev
+          git clone -q https://github.com/Metalnem/libfuzzer-dotnet .libfuzzer-dotnet
+          git -C .libfuzzer-dotnet checkout -q --detach "$LIBFUZZER_DOTNET_COMMIT"
+          clang-18 -Werror -O2 -fsanitize=fuzzer .libfuzzer-dotnet/libfuzzer-dotnet.cc -o libfuzzer-dotnet
+      - name: Restore the corpus
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: corpus
+          key: fuzz-corpus-${{ github.run_id }}
+          restore-keys: fuzz-corpus-
+      # The seeds are written before the library is instrumented. sharpfuzz then rewrites OutlookPst.dll so that it
+      # tells libFuzzer which branches each input takes.
+      - name: Build the target
+        run: |
+          dotnet publish tests/OutlookPst.Fuzz -c Release -o fuzz
+          fuzz/OutlookPst.Fuzz seeds corpus
+          dotnet tool install SharpFuzz.CommandLine --version "$SHARPFUZZ_VERSION" --tool-path .tools
+          .tools/sharpfuzz fuzz/OutlookPst.dll
+      - name: Fuzz
+        env:
+          MINUTES: ${{ inputs.minutes || '60' }}
+        run: |
+          [[ "$MINUTES" =~ ^[0-9]+$ ]] || { echo "::error::minutes must be a number."; exit 1; }
+          mkdir -p findings
+          ./libfuzzer-dotnet --target_path=fuzz/OutlookPst.Fuzz -max_total_time=$((MINUTES * 60)) -timeout=30 \
+            -rss_limit_mb=4096 -max_len=1048576 -artifact_prefix=findings/ -print_final_stats=1 corpus
+      - name: Keep what was found
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: findings
+          path: findings
+      # Only the inputs that reach something no other input reaches are kept.
+      - name: Shrink the corpus
+        if: always()
+        run: |
+          mkdir -p merged
+          ./libfuzzer-dotnet --target_path=fuzz/OutlookPst.Fuzz -merge=1 -timeout=30 -rss_limit_mb=4096 merged corpus
+          rm -rf corpus && mv merged corpus
+      - name: Save the corpus
+        if: always()
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: corpus
+          key: fuzz-corpus-${{ github.run_id }}

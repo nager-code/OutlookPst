@@ -1,0 +1,17 @@
+#nullable enable
+OutlookPst.Eml.EmlExtensions
+OutlookPst.Eml.EmlMapper
+const OutlookPst.Eml.EmlMapper.DefaultStreamThreshold = 65536 -> long
+const OutlookPst.Eml.EmlMapper.MaxAttachedMessageDepth = 32 -> int
+const OutlookPst.Eml.EmlMapper.MaxAttachments = 10000 -> int
+const OutlookPst.Eml.EmlMapper.MaxTnefBytes = 134217728 -> long
+const OutlookPst.Eml.EmlMapper.MaxRecipients = 10000 -> int
+static OutlookPst.Eml.EmlExtensions.AddEml(this OutlookPst.Messaging.FolderItem! folder, byte[]! eml, System.DateTime? receivedUtc = null, System.DateTime? sentUtc = null, int? flags = null) -> OutlookPst.Messaging.MessageItem!
+static OutlookPst.Eml.EmlExtensions.AddEml(this OutlookPst.Messaging.PstExportSession! session, string! folderPath, byte[]! eml, System.DateTime? receivedUtc = null, System.DateTime? sentUtc = null, int? flags = null) -> void
+static OutlookPst.Eml.EmlExtensions.AddEmlAsync(this OutlookPst.Messaging.PstExportSession! session, string! folderPath, byte[]! eml, System.DateTime? receivedUtc = null, System.DateTime? sentUtc = null, int? flags = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+static OutlookPst.Eml.EmlExtensions.AddEmlFile(this OutlookPst.Messaging.FolderItem! folder, string! path, System.DateTime? receivedUtc = null, System.DateTime? sentUtc = null, int? flags = null) -> OutlookPst.Messaging.MessageItem!
+static OutlookPst.Eml.EmlExtensions.AddEmlFile(this OutlookPst.Messaging.PstExportSession! session, string! folderPath, string! path, System.DateTime? receivedUtc = null, System.DateTime? sentUtc = null, int? flags = null) -> void
+static OutlookPst.Eml.EmlExtensions.AddEmlFileAsync(this OutlookPst.Messaging.PstExportSession! session, string! folderPath, string! path, System.DateTime? receivedUtc = null, System.DateTime? sentUtc = null, int? flags = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+static OutlookPst.Eml.EmlMapper.ToMessageItem(MimeKit.MimeMessage! mime, System.DateTime? receivedUtc = null, System.DateTime? sentUtc = null, int? flags = null) -> OutlookPst.Messaging.MessageItem!
+static OutlookPst.Eml.EmlMapper.ToMessageItem(byte[]! eml, System.DateTime? receivedUtc = null, System.DateTime? sentUtc = null, int? flags = null) -> OutlookPst.Messaging.MessageItem!
+static OutlookPst.Eml.EmlMapper.ToMessageItemFromFile(string! path, System.DateTime? receivedUtc, System.DateTime? sentUtc, int? flags, long streamAttachmentsOver) -> OutlookPst.Messaging.MessageItem!

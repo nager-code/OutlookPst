@@ -1,0 +1,81 @@
+using System.Text;
+using MimeKit;
+using MimeKit.Tnef;
+using OutlookPst.Eml;
+
+namespace OutlookPst.Tests;
+
+public sealed class ReviewTnefTests
+{
+    private static byte[] Build()
+    {
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+        using var stream = new MemoryStream();
+        using (var writer = new TnefWriter(stream, 1252, 0x1234, true))
+        {
+            writer.WriteAttribute(TnefAttributeTag.MessageClass, "IPM.Microsoft Mail.Note");
+            using (var p = writer.OpenPropertyWriter(TnefAttributeTag.MapiProperties))
+            {
+                p.WritePropertyTag(TnefPropertyTag.BodyHtmlB);
+                p.WriteValue(Encoding.ASCII.GetBytes("<html><body><p>Hello <img src=\"cid:logo@x\"></p></body></html>"));
+            }
+            var render = new byte[14];
+            BitConverter.GetBytes((ushort)1).CopyTo(render, 0);
+            BitConverter.GetBytes(-1).CopyTo(render, 2);
+
+            // 1: picture shown in the HTML body
+            writer.WriteAttribute(TnefAttributeTag.AttachRenderData, render);
+            using (var p = writer.OpenPropertyWriter(TnefAttributeTag.Attachment))
+            {
+                p.WritePropertyTag(TnefPropertyTag.AttachDataBin); p.WriteValue(new byte[] { 0x89, 0x50, 0x4E, 0x47 });
+                p.WritePropertyTag(TnefPropertyTag.AttachLongFilenameW); p.WriteValue("logo.png");
+                p.WritePropertyTag(TnefPropertyTag.AttachMethod); p.WriteValue(1);
+                p.WritePropertyTag(TnefPropertyTag.AttachMimeTagW); p.WriteValue("image/png");
+                p.WritePropertyTag(TnefPropertyTag.AttachContentIdW); p.WriteValue("logo@x");
+                p.WritePropertyTag(TnefPropertyTag.AttachFlags); p.WriteValue(4);
+            }
+            // 2: ordinary file
+            writer.WriteAttribute(TnefAttributeTag.AttachRenderData, render);
+            using (var p = writer.OpenPropertyWriter(TnefAttributeTag.Attachment))
+            {
+                p.WritePropertyTag(TnefPropertyTag.AttachDataBin); p.WriteValue("file"u8.ToArray());
+                p.WritePropertyTag(TnefPropertyTag.AttachLongFilenameW); p.WriteValue("file.txt");
+                p.WritePropertyTag(TnefPropertyTag.AttachMethod); p.WriteValue(1);
+            }
+            // 3: embedded message
+            writer.WriteAttribute(TnefAttributeTag.AttachRenderData, render);
+            using (var p = writer.OpenPropertyWriter(TnefAttributeTag.Attachment))
+            {
+                p.WritePropertyTag(TnefPropertyTag.AttachMethod); p.WriteValue(5);
+                p.WritePropertyTag(TnefPropertyTag.AttachDataObj);
+                using (var inner = p.OpenEmbeddedMessage())
+                {
+                    inner.WriteAttribute(TnefAttributeTag.MessageClass, "IPM.Microsoft Mail.Note");
+                    inner.WriteAttribute(TnefAttributeTag.Subject, "Inner subject");
+                    inner.WriteAttribute(TnefAttributeTag.Body, "Inner body");
+                    inner.Flush();
+                }
+            }
+            writer.Flush();
+        }
+        return stream.ToArray();
+    }
+
+    [Fact]
+    public void Tnef_inline_picture_and_embedded_message()
+    {
+        byte[] tnefBytes = Build();
+        var part = new TnefPart { Content = new MimeContent(new MemoryStream(tnefBytes)) };
+        foreach (bool convert in new[] { false, true })
+        {
+            using var msg = part.LoadTnefMessage(null, default);
+            using var result = msg.ConvertToMime(new TnefConversionOptions { ConvertEmbeddedMessages = convert }, default);
+            Console.WriteLine($"TNEF convertEmbedded={convert}: bodyParts=[{string.Join("; ", result.Message.BodyParts.Select(b => $"{b.GetType().Name} {b.ContentType.MimeType} disp={b.ContentDisposition?.Disposition ?? "none"} name={b.ContentDisposition?.FileName ?? b.ContentType.Name}"))}]");
+            Console.WriteLine($"TNEF convertEmbedded={convert}: Attachments=[{string.Join("; ", result.Message.Attachments.Select(b => $"{b.GetType().Name} {b.ContentType.MimeType}"))}] losses={result.Losses.Count}");
+        }
+
+        string b64 = Convert.ToBase64String(tnefBytes, Base64FormattingOptions.InsertLineBreaks);
+        var item = EmlMapper.ToMessageItem(Encoding.ASCII.GetBytes(("From: bob@example.com\nSubject: From Outlook\nMIME-Version: 1.0\nContent-Type: application/ms-tnef; name=\"winmail.dat\"\nContent-Disposition: attachment; filename=\"winmail.dat\"\nContent-Transfer-Encoding: base64\n\n" + b64 + "\n").ReplaceLineEndings("\r\n")));
+        Console.WriteLine($"TNEF mapped: html={(item.BodyHtml ?? "null").Length} chars, hasCid={item.BodyHtml?.Contains("cid:logo@x")}; attachments=[{string.Join("; ", item.Attachments.Select(a => $"{a.FileName} {a.MimeType} inline={a.IsInline} cid={a.ContentId} embedded={a.EmbeddedMessage != null} bytes={a.Content?.Length}"))}]");
+    }
+}

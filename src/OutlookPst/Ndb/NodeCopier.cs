@@ -20,7 +20,7 @@ namespace OutlookPst.Ndb;
 /// as damage. And the data a copier copies may add up to four times the size of the file it reads, and 64 MB more:
 /// real files share few blocks, and a copy of one reads less than the file holds.</para>
 /// </remarks>
-public sealed class NodeCopier : INodeCarrier
+internal sealed class NodeCopier : INodeCarrier
 {
     private readonly NdbReader _source;
     private readonly NdbOutput _target;

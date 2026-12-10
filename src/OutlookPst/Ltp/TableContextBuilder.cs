@@ -10,7 +10,7 @@ namespace OutlookPst.Ltp;
 /// Row ID BTH + a Row Matrix, all layered on a Heap-on-Node. The row matrix of a small table is a heap
 /// allocation (<c>hnidRows</c> = HID); a larger one goes to a subnode, in blocks of whole rows.
 /// </summary>
-public sealed class TableContextBuilder
+internal sealed class TableContextBuilder
 {
     /// <summary>PidTagLtpRowId property tag (Integer32) — the required first column / row key.</summary>
     public const uint TagLtpRowId = 0x67F20003;
@@ -114,16 +114,13 @@ public sealed class TableContextBuilder
 
     private sealed class Parts : TableContextWriter.ISink
     {
-        public readonly List<byte[]> HeapBlocks = new List<byte[]>();
+        private readonly SortedList<int, byte[]> _heap = new SortedList<int, byte[]>();
         public readonly List<byte[]> RowBlocks = new List<byte[]>();
         public readonly List<LtpSubnode> Subnodes = new List<LtpSubnode>();
 
-        // The first block comes last.
-        public void HeapBlock(int index, byte[] block)
-        {
-            if (index == 0) HeapBlocks.Insert(0, block);
-            else HeapBlocks.Add(block);
-        }
+        public IReadOnlyList<byte[]> HeapBlocks => _heap.Values.ToList();
+
+        public void HeapBlock(int index, byte[] block) => _heap.Add(index, block);
 
         public void RowBlock(byte[] rows, bool last) => RowBlocks.Add(rows);
 

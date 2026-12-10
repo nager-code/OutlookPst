@@ -8,7 +8,7 @@ namespace OutlookPst.Messaging;
 /// Builds PST EntryIDs (MS-PST 2.4.3.2). An EntryID is 24 bytes: 4 zero flag bytes, the 16-byte
 /// store provider UID (= PidTagRecordKey), then the 4-byte NID of the referenced object.
 /// </summary>
-public static class EntryId
+internal static class EntryId
 {
     // The provider id that marks an entry id as a "one-off": an address that stands on its own
     // instead of pointing into an address book (MS-OXCDATA 2.2.5.1).
@@ -31,7 +31,12 @@ public static class EntryId
         w.Write((ushort)0x9001);    // Unicode strings, no rich text, do not look the address up
         foreach (var text in new[] { displayName, addressType, emailAddress })
         {
-            w.Write(System.Text.Encoding.Unicode.GetBytes(text ?? string.Empty));
+            // A U+0000 inside a part would end its string early, since 0x0000 is the terminator, so the parts after
+            // it would be read as this one: a crafted display name could set its own address type and address, and
+            // the reply-to and address-book address would differ from the SMTP address that is shown. Drop any
+            // embedded NUL so each part stays itself and the terminators mark the real boundaries.
+            var clean = (text ?? string.Empty).Replace("\0", string.Empty);
+            w.Write(System.Text.Encoding.Unicode.GetBytes(clean));
             w.Write((ushort)0);
         }
         w.Flush();
@@ -64,9 +69,12 @@ public static class EntryId
         return ms.ToArray();
     }
 
-    /// <summary>The search key of an address: its type and the address in upper case, as bytes.</summary>
+    /// <summary>
+    /// The search key of an address: its type and the address in upper case, in UTF-8, so that addresses
+    /// that differ in a letter outside ASCII do not get the same key.
+    /// </summary>
     public static byte[] SearchKey(string addressType, string emailAddress) =>
-        System.Text.Encoding.ASCII.GetBytes(((addressType ?? string.Empty) + ":" + (emailAddress ?? string.Empty)).ToUpperInvariant() + "\0");
+        System.Text.Encoding.UTF8.GetBytes(((addressType ?? string.Empty) + ":" + (emailAddress ?? string.Empty)).ToUpperInvariant() + "\0");
 
     /// <summary>Size of an EntryID in bytes.</summary>
     public const int Size = 24;

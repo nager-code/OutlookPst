@@ -6,7 +6,7 @@ namespace OutlookPst.Ndb;
 /// Where the blocks and nodes of a store are written: a new file (<see cref="NdbWriter"/>), or a file changed in
 /// place (<see cref="NdbUpdater"/>). The builders of data trees, subnode trees and copied nodes write through it.
 /// </summary>
-public abstract class NdbOutput
+internal abstract class NdbOutput
 {
     private protected NdbOutput()
     {
@@ -29,7 +29,7 @@ public abstract class NdbOutput
 }
 
 /// <summary>A state of an <see cref="NdbOutput"/> to return to (see <see cref="NdbOutput.RollbackTo"/>).</summary>
-public readonly struct NdbMark
+internal readonly struct NdbMark
 {
     internal NdbMark(object state) => State = state;
 

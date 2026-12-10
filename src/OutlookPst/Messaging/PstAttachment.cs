@@ -87,9 +87,11 @@ public sealed class PstAttachment
     /// The length of the content in bytes (PidTagAttachDataBinary, or the data of an OLE object); 0 for an attachment
     /// without content.
     /// </summary>
-    /// <exception cref="InvalidOperationException">The attachment is a message, which has no content to measure: read it with <see cref="OpenMessage"/>.</exception>
+    /// <remarks>An attached message has no content of this kind: its length is 0, so that a list of the attachments
+    /// with their lengths needs no check of <see cref="IsMessage"/>.</remarks>
     /// <exception cref="PstFormatException">The attachment is damaged.</exception>
-    public long ContentLength => Content is { } content ? content.Type == PropertyType.Object ? ObjectData.Length : content.Length : 0;
+    public long ContentLength =>
+        !IsMessage && Content is { } content ? content.Type == PropertyType.Object ? ObjectData.Length : content.Length : 0;
 
     /// <summary>Opens a stream over the content, which is read as the stream is read.</summary>
     /// <exception cref="InvalidOperationException">The attachment is a message: read it with <see cref="OpenMessage"/>.</exception>
@@ -114,8 +116,8 @@ public sealed class PstAttachment
 
     /// <summary>Reads the attached message.</summary>
     /// <remarks>
-    /// Messages attached in one another are read up to 100 deep, deeper than any mail is and than
-    /// <see cref="StoreWriter.MaxAttachedMessageDepth"/>. A damaged file can attach a message in itself, which a walk
+    /// Messages attached in one another are read up to 100 deep, deeper than any mail is and than a PST this library
+    /// writes (64 levels). A damaged file can attach a message in itself, which a walk
     /// down the attached messages would follow without end.
     /// </remarks>
     /// <exception cref="InvalidOperationException">The attachment is not a message (<see cref="IsMessage"/>).</exception>

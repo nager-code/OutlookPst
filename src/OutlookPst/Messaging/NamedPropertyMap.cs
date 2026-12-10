@@ -1,6 +1,7 @@
 using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text;
 using OutlookPst.Foundation;
 using OutlookPst.Ltp;
@@ -66,11 +67,9 @@ public readonly struct PropertyName : IEquatable<PropertyName>
 /// </summary>
 public sealed class NamedPropertyMap
 {
-    private const ushort FirstId = 0x8000;
+    /// <summary>The first property ID that stands for a named property.</summary>
+    internal const ushort FirstId = 0x8000;
     private const int MaxIds = 0x8000;
-    private const ushort GuidStreamId = 0x0002;
-    private const ushort EntryStreamId = 0x0003;
-    private const ushort StringStreamId = 0x0004;
 
     private readonly Dictionary<ushort, PropertyName> _names;
     private readonly Dictionary<PropertyName, ushort> _ids;
@@ -85,7 +84,9 @@ public sealed class NamedPropertyMap
     public int Count => _names.Count;
 
     /// <summary>The property IDs and the names they stand for.</summary>
-    public IEnumerable<KeyValuePair<ushort, PropertyName>> Entries => _names;
+    // A projection, not the backing dictionary itself: a caller cannot cast it back and add, remove or replace a
+    // mapping that is then shared by everyone reading the same file.
+    public IEnumerable<KeyValuePair<ushort, PropertyName>> Entries => _names.Select(static entry => entry);
 
     /// <summary>A map without names, for a file that has none.</summary>
     public static NamedPropertyMap Empty { get; } =
@@ -95,9 +96,14 @@ public sealed class NamedPropertyMap
     public static NamedPropertyMap Read(PropertyContext map)
     {
         if (map == null) throw new ArgumentNullException(nameof(map));
-        byte[] guids = Stream(map, GuidStreamId);
-        byte[] entries = Stream(map, EntryStreamId);
-        byte[] strings = Stream(map, StringStreamId);
+        return Read(Stream(map, PropertyTags.NameidStreamGuid),
+            Stream(map, PropertyTags.NameidStreamEntry),
+            Stream(map, PropertyTags.NameidStreamString));
+    }
+
+    // The three streams of the map (MS-PST 2.4.7): the GUIDs, the NAMEID entries and the string names.
+    internal static NamedPropertyMap Read(byte[] guids, byte[] entries, byte[] strings)
+    {
         if (guids.Length % 16 != 0 || entries.Length % 8 != 0)
             throw new PstFormatException("The file is damaged: the streams of its name-to-ID map do not hold whole entries.");
 

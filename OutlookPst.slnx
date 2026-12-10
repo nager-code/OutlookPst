@@ -6,6 +6,7 @@
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/OutlookPst.AotSmoke/OutlookPst.AotSmoke.csproj" />
+    <Project Path="tests/OutlookPst.Fuzz/OutlookPst.Fuzz.csproj" />
     <Project Path="tests/OutlookPst.Tests/OutlookPst.Tests.csproj" />
   </Folder>
 </Solution>

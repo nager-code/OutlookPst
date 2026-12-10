@@ -6,7 +6,7 @@ namespace OutlookPst.Ndb;
 /// Fixed sizes and offsets for NDB-layer on-disk structures (Unicode). MS-PST 2.2.2.7–2.2.2.8.
 /// Centralized so the writers and tests agree on a single source of truth.
 /// </summary>
-public static class NdbFormat
+internal static class NdbFormat
 {
     // BTPAGE (512 bytes total).
     /// <summary>Bytes available for entries in a BTPAGE.</summary>

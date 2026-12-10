@@ -66,10 +66,6 @@ public sealed class TableContext
     internal const byte ValueTableSignature = 0xA5;
 
     private const int RowIdSize = 4;
-    private const int TcInfoSize = 22;
-    private const int ColumnSize = 8;
-    private const int WideInfoSize = 40;
-    private const int WideColumnSize = 16;
 
     private readonly HeapOnNode _heap;
     private readonly BTreeOnHeap _rowIndex;
@@ -87,7 +83,7 @@ public sealed class TableContext
         Node = node;
         _heap = heap;
         _rowIndex = rowIndex;
-        Columns = columns;
+        Columns = Array.AsReadOnly(columns); // read-only, so a caller cannot cast it to the array and overwrite a column
         RowSize = rowSize;
         _cebOffset = cebOffset;
         _heapRows = heapRows;
@@ -134,59 +130,16 @@ public sealed class TableContext
         if (heap.ClientSignature != ClientSignature && !wide)
             throw new PstFormatException($"The file is damaged: {node} holds no table context (heap type 0x{heap.ClientSignature:X2}).");
 
-        // TCINFO (MS-PST 2.3.4.1): bType, cCols, rgib[4], hidRowIndex, hnidRows, hidIndex, rgTCOLDESC. The header
-        // of a table of type 0xAC has the same fields up to hidIndex, then the number of columns (2 bytes) and a
-        // reference to their definitions (4 bytes), in 40 bytes.
-        var info = heap.GetItem(heap.UserRoot).Span;
-        if (info.Length < (wide ? WideInfoSize : TcInfoSize) || info[0] != heap.ClientSignature)
-            throw new PstFormatException($"The file is damaged: the table context of {node} has no TCINFO.");
-        int columnCount;
-        int definitionSize;
-        ReadOnlySpan<byte> definitions;
-        if (wide)
-        {
-            columnCount = BinaryPrimitives.ReadUInt16LittleEndian(info.Slice(22));
-            definitionSize = WideColumnSize;
-            definitions = columnCount == 0 ? default : ReadReference(heap, node, BinaryPrimitives.ReadUInt32LittleEndian(info.Slice(24)), "column definitions");
-        }
-        else
-        {
-            columnCount = info[1];
-            definitionSize = ColumnSize;
-            definitions = info.Slice(TcInfoSize);
-        }
-        if (definitions.Length < columnCount * definitionSize)
-            throw new PstFormatException($"The file is damaged: the column definitions of the table of {node} are too short for {columnCount} columns.");
+        var info = TableInfo.Read(heap.GetItem(heap.UserRoot).Span, wide, node,
+            hnid => ReadReference(heap, node, hnid, "column definitions"));
+        var columns = info.Columns;
+        int rowSize = info.RowSize;
 
-        int end4 = BinaryPrimitives.ReadUInt16LittleEndian(info.Slice(2));
-        int end2 = BinaryPrimitives.ReadUInt16LittleEndian(info.Slice(4));
-        int end1 = BinaryPrimitives.ReadUInt16LittleEndian(info.Slice(6));
-        int rowSize = BinaryPrimitives.ReadUInt16LittleEndian(info.Slice(8));
-        int cebSize = (columnCount + 7) / 8;
-        if (end4 > end2 || end2 > end1 || end1 + cebSize > rowSize)
-            throw new PstFormatException($"The file is damaged: the row layout of the table of {node} does not add up.");
-
-        var columns = new TableColumn[columnCount];
-        for (int i = 0; i < columnCount; i++)
-        {
-            // TCOLDESC: tag, ibData, cbData, iBit. In a table of type 0xAC: tag, offset, size and bit of 2 bytes
-            // each, 2 bytes unused, the NID of the subnode with the column's values.
-            var c = definitions.Slice(i * definitionSize);
-            var tag = new PropertyTag(BinaryPrimitives.ReadUInt32LittleEndian(c));
-            var column = wide
-                ? new TableColumn(tag, BinaryPrimitives.ReadUInt16LittleEndian(c.Slice(4)), BinaryPrimitives.ReadUInt16LittleEndian(c.Slice(6)),
-                    BinaryPrimitives.ReadUInt16LittleEndian(c.Slice(8)), new Nid(BinaryPrimitives.ReadUInt32LittleEndian(c.Slice(12))))
-                : new TableColumn(tag, BinaryPrimitives.ReadUInt16LittleEndian(c.Slice(4)), c[6], c[7]);
-            if (column.Size is not (1 or 2 or 4 or 8) || column.Offset + column.Size > end1 || column.Bit >= cebSize * 8)
-                throw new PstFormatException($"The file is damaged: column {column.Tag} of the table of {node} lies outside its rows.");
-            columns[i] = column;
-        }
-
-        var rowIndex = BTreeOnHeap.Read(heap, new Hid(BinaryPrimitives.ReadUInt32LittleEndian(info.Slice(10))));
+        var rowIndex = BTreeOnHeap.Read(heap, info.RowIndex);
         if (rowIndex.KeySize != 4 || rowIndex.DataSize is not (2 or 4))
             throw new PstFormatException($"The file is damaged: the row index of the table of {node} has records of {rowIndex.KeySize} + {rowIndex.DataSize} bytes.");
 
-        uint hnidRows = BinaryPrimitives.ReadUInt32LittleEndian(info.Slice(14));
+        uint hnidRows = info.HnidRows;
         var heapRows = ReadOnlyMemory<byte>.Empty;
         NodeData? rowData = null;
         int rowCount = 0;
@@ -231,7 +184,7 @@ public sealed class TableContext
         }
 
         Array.Sort(columns, static (a, b) => a.Tag.Value.CompareTo(b.Tag.Value));
-        return new TableContext(node, heap, rowIndex, columns, rowSize, end1, heapRows, rowData, rowCount, rowsPerBlock);
+        return new TableContext(node, heap, rowIndex, columns, rowSize, info.CebOffset, heapRows, rowData, rowCount, rowsPerBlock);
     }
 
     /// <summary>Gets the row at a position of the row matrix.</summary>

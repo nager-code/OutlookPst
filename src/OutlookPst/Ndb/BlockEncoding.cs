@@ -29,7 +29,7 @@ public enum BlockEncoding : byte
 /// Encodes and decodes the data of a block with a <see cref="BlockEncoding"/>. MS-PST 5.1 (permutation) and 5.2
 /// (cyclic). The tables are those of the specification (<c>mpbbCrypt</c>: mpbbR, mpbbS and mpbbI).
 /// </summary>
-public static class BlockCodec
+internal static class BlockCodec
 {
     /// <summary>Decodes <paramref name="data"/> in place, as read from the block with ID <paramref name="bid"/>.</summary>
     public static void Decode(Span<byte> data, BlockEncoding encoding, ulong bid)

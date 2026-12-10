@@ -50,6 +50,27 @@ public sealed class CopyTests : IDisposable
     }
 
     [Fact]
+    public void A_message_nested_as_deep_as_the_writer_goes_is_copied_and_read_to_the_bottom()
+    {
+        // Each message attached to a message takes two lists of subnodes, the attachment's and the message's.
+        var path = _dir.File("nested.pst");
+        Pst.Write(path, top => top.AddFolder("Inbox").AddMessage(StoreWriterTests.Nested(PstConstants.MaxAttachedMessageDepth)));
+        var copy = Copy(path);
+
+        using var source = PstFile.Open(path);
+        using var result = PstFile.Open(copy);
+        Assert.Empty(NodeComparison.Differences(source, result));
+        var current = result.Store.IpmSubtree!.GetFolders().Single(f => f.Name == "Inbox").EnumerateMessages().Single().Open();
+        for (int depth = 0; depth < PstConstants.MaxAttachedMessageDepth; depth++)
+        {
+            Assert.Equal($"Level {depth}", current.Subject);
+            current = Assert.Single(current.GetAttachments()).OpenMessage();
+        }
+        Assert.Equal("Innermost", current.GetBodyText());
+        Assert.Empty(current.GetAttachments());
+    }
+
+    [Fact]
     public void Messages_left_out_are_gone_and_only_their_folder_is_written_anew()
     {
         var path = Mixed();
@@ -134,7 +155,7 @@ public sealed class CopyTests : IDisposable
         var path = _dir.File("nested.pst");
         using (var session = Pst.Create(path))
         {
-            var innermost = StoreWriterTests.Nested(StoreWriter.MaxAttachedMessageDepth);
+            var innermost = StoreWriterTests.Nested(PstConstants.MaxAttachedMessageDepth);
             var deepest = innermost;
             while (deepest.Attachments.Count > 0) deepest = deepest.Attachments[0].EmbeddedMessage!;
             deepest.Attachments.Add(new AttachmentItem { FileName = "large.bin", Content = new byte[20_000] });
@@ -149,9 +170,9 @@ public sealed class CopyTests : IDisposable
 
         using var result = PstFile.Open(copy);
         var message = Assert.Single(Folder(result, "Inbox").EnumerateMessages()).Open();
-        for (int depth = 0; depth < StoreWriter.MaxAttachedMessageDepth; depth++)
+        for (int depth = 0; depth < PstConstants.MaxAttachedMessageDepth; depth++)
             message = Assert.Single(message.GetAttachments()).OpenMessage();
-        Assert.Equal($"Level {StoreWriter.MaxAttachedMessageDepth}", message.Subject);
+        Assert.Equal($"Level {PstConstants.MaxAttachedMessageDepth}", message.Subject);
         Assert.Equal(20_000, Assert.Single(message.GetAttachments()).GetContent().Length);
     }
 

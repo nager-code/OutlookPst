@@ -22,12 +22,19 @@ public static class EmlExtensions
         return message;
     }
 
-    /// <summary>Reads an .eml file from disk and adds it to this folder.</summary>
+    /// <summary>
+    /// Reads an .eml file from disk and adds it to this folder. A message without a Date header and without
+    /// Received headers gets the time the file was last written.
+    /// </summary>
     /// <exception cref="FormatException">The file is no message MimeKit can read, as when it holds no headers.</exception>
     public static MessageItem AddEmlFile(this FolderItem folder, string path,
         DateTime? receivedUtc = null, DateTime? sentUtc = null, int? flags = null)
     {
-        return folder.AddEml(File.ReadAllBytes(path), receivedUtc, sentUtc, flags);
+        if (folder == null) throw new ArgumentNullException(nameof(folder));
+        if (path == null) throw new ArgumentNullException(nameof(path));
+        var message = EmlMapper.ToMessageItem(File.ReadAllBytes(path), receivedUtc, sentUtc, flags, File.GetLastWriteTimeUtc(path));
+        folder.AddMessage(message);
+        return message;
     }
 
     /// <summary>
@@ -50,7 +57,7 @@ public static class EmlExtensions
     /// </summary>
     /// <exception cref="FormatException">The file is no message MimeKit can read, as when it holds no headers.</exception>
     public static void AddEmlFile(this PstExportSession session, string folderPath, string path,
-        DateTime? receivedUtc, DateTime? sentUtc, int? flags)
+        DateTime? receivedUtc = null, DateTime? sentUtc = null, int? flags = null)
     {
         if (session == null) throw new ArgumentNullException(nameof(session));
         session.AddMessage(folderPath, EmlMapper.ToMessageItemFromFile(path, receivedUtc, sentUtc, flags, EmlMapper.DefaultStreamThreshold));
@@ -62,7 +69,8 @@ public static class EmlExtensions
     /// </summary>
     /// <exception cref="FormatException">The file is no message MimeKit can read, as when it holds no headers.</exception>
     public static Task AddEmlFileAsync(this PstExportSession session, string folderPath, string path,
-        DateTime? receivedUtc, DateTime? sentUtc, int? flags, CancellationToken cancellationToken)
+        DateTime? receivedUtc = null, DateTime? sentUtc = null, int? flags = null,
+        CancellationToken cancellationToken = default)
     {
         if (session == null) throw new ArgumentNullException(nameof(session));
         return session.AddMessageAsync(folderPath, EmlMapper.ToMessageItemFromFile(path, receivedUtc, sentUtc, flags, EmlMapper.DefaultStreamThreshold),

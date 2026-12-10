@@ -1,0 +1,1187 @@
+using System.Buffers.Binary;
+using System.Diagnostics;
+using System.Text;
+using OutlookPst.Eml;
+using OutlookPst.Messaging;
+using OutlookPst.Pim;
+using OutlookPst.Tests.Support;
+
+namespace OutlookPst.Tests;
+
+/// <summary>
+/// Security probes for the converters (EML/TNEF, iCalendar/vCard, recurrence, time zones). A probe is green when
+/// the weakness it names shows; each prints what it measured with the prefix [SECPROBE]. Probes that can kill the
+/// process (stack overflow, memory bombs) run the payload in a child process: the same test assembly, started with
+/// SECPROBE_CHILD set, which only the test <see cref="Child"/> looks at.
+/// </summary>
+public class SecProbeConverters
+{
+    private static void Log(string text) => Console.WriteLine("[SECPROBE] " + text);
+
+    // ------------------------------------------------------------------------------------------------------------
+    // Child process harness
+    // ------------------------------------------------------------------------------------------------------------
+
+    private sealed record ChildResult(int ExitCode, string Output, TimeSpan Elapsed)
+    {
+        public bool Survived => Output.Contains("[CHILD] survived", StringComparison.Ordinal);
+        public bool StackOverflow => Output.Contains("Stack overflow", StringComparison.OrdinalIgnoreCase);
+        public string Tail => Output.Length > 1500 ? Output[^1500..] : Output;
+    }
+
+    private static ChildResult RunChild(string payload, string arg = "", int timeoutMs = 300_000, string? heapHardLimit = null)
+    {
+        string dll = typeof(SecProbeConverters).Assembly.Location;
+        string dotnet = Environment.GetEnvironmentVariable("DOTNET_ROOT") is { } root ? Path.Combine(root, "dotnet") : "dotnet";
+        var psi = new ProcessStartInfo(dotnet) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+        psi.ArgumentList.Add("exec");
+        psi.ArgumentList.Add(dll);
+        psi.ArgumentList.Add("-method");
+        psi.ArgumentList.Add("OutlookPst.Tests.SecProbeConverters.Child");
+        psi.Environment["SECPROBE_CHILD"] = payload;
+        psi.Environment["SECPROBE_ARG"] = arg;
+        if (heapHardLimit != null) psi.Environment["DOTNET_GCHeapHardLimit"] = heapHardLimit;
+        var watch = Stopwatch.StartNew();
+        using var process = Process.Start(psi)!;
+        var stdout = process.StandardOutput.ReadToEndAsync();
+        var stderr = process.StandardError.ReadToEndAsync();
+        if (!process.WaitForExit(timeoutMs))
+        {
+            process.Kill(entireProcessTree: true);
+            return new ChildResult(-999, "TIMEOUT " + stdout.Result + stderr.Result, watch.Elapsed);
+        }
+        process.WaitForExit();
+        return new ChildResult(process.ExitCode, stdout.Result + stderr.Result, watch.Elapsed);
+    }
+
+    /// <summary>The entry point of a child process; does nothing in a normal test run.</summary>
+    [Fact]
+    public void Child()
+    {
+        string? name = Environment.GetEnvironmentVariable("SECPROBE_CHILD");
+        if (string.IsNullOrEmpty(name)) return;
+        string arg = Environment.GetEnvironmentVariable("SECPROBE_ARG") ?? string.Empty;
+        Console.WriteLine($"[CHILD] start {name} {arg}");
+        long before = GC.GetTotalAllocatedBytes(true);
+        var watch = Stopwatch.StartNew();
+        string result = ChildPayload(name, arg);
+        Console.WriteLine($"[CHILD] result {result}");
+        Console.WriteLine($"[CHILD] allocated {(GC.GetTotalAllocatedBytes(true) - before) / 1048576.0:F1} MiB, peak working set "
+            + $"{Process.GetCurrentProcess().PeakWorkingSet64 / 1048576.0:F1} MiB, {watch.Elapsed.TotalSeconds:F2} s");
+        Console.WriteLine($"[CHILD] survived {name}");
+    }
+
+    private static string ChildPayload(string name, string arg)
+    {
+        string[] args = arg.Split(',');
+        switch (name)
+        {
+            case "ical-nesting":
+            {
+                // args: depth, stack size in KB (0 = this thread)
+                int depth = int.Parse(args[0]);
+                int stackKb = int.Parse(args[1]);
+                string ics = DeepIcal(depth);
+                Console.WriteLine($"[CHILD] input {ics.Length} chars");
+                return OnStack(stackKb, () => IcalMapper.Parse(ics).Appointment?.Subject ?? "(no event)");
+            }
+            case "eml-ical-nesting":
+            {
+                int depth = int.Parse(args[0]);
+                int stackKb = int.Parse(args[1]);
+                byte[] eml = Encoding.ASCII.GetBytes("From: a@example.com\r\nTo: b@example.com\r\nSubject: invite\r\n"
+                    + "Content-Type: text/calendar; method=REQUEST; charset=utf-8\r\n\r\n" + DeepIcal(depth));
+                Console.WriteLine($"[CHILD] input {eml.Length} bytes");
+                return OnStack(stackKb, () => EmlMapper.ToMessageItem(eml).MessageClass);
+            }
+            case "tnef":
+            {
+                byte[] eml = TnefMail(BuildTnefVariant(args[0]));
+                Console.WriteLine($"[CHILD] input {eml.Length} bytes");
+                var item = EmlMapper.ToMessageItem(eml);
+                return $"attachments={item.Attachments.Count} [{string.Join(", ", item.Attachments.Select(a => a.FileName + ":" + (a.Content?.Length ?? -1)))}]";
+            }
+            case "tnef-nesting":
+            {
+                int depth = int.Parse(args[0]);
+                int stackKb = int.Parse(args[1]);
+                int bottom = args.Length > 2 ? int.Parse(args[2]) : 0;
+                byte[] eml = TnefMail(NestedTnef(depth, bottom));
+                Console.WriteLine($"[CHILD] input {eml.Length} bytes");
+                return OnStack(stackKb, () => $"depth reached {Depth(EmlMapper.ToMessageItem(eml))}");
+            }
+            case "rfc822-nesting":
+            {
+                // args: depth, stack KB, bytes of a file attached at the bottom
+                int depth = int.Parse(args[0]);
+                int stackKb = int.Parse(args[1]);
+                int bottom = args.Length > 2 ? int.Parse(args[2]) : 0;
+                byte[] eml = NestedRfc822(depth, bottom);
+                Console.WriteLine($"[CHILD] input {eml.Length} bytes");
+                return OnStack(stackKb, () =>
+                {
+                    var item = EmlMapper.ToMessageItem(eml);
+                    var current = item;
+                    int d = 0;
+                    while (current.Attachments.FirstOrDefault(a => a.EmbeddedMessage != null)?.EmbeddedMessage is { } inner) { d++; current = inner; }
+                    string last = string.Join(",", current.Attachments.Select(a => a.FileName + ":" + a.Content?.Length));
+                    string written = "not written";
+                    if (args.Length > 3 && args[3] == "write")
+                    {
+                        using var dir = new TempDirectory();
+                        Pst.Write(dir.File("n.pst"), top => top.AddFolder("Inbox").AddMessage(item));
+                        written = "written " + new FileInfo(dir.File("n.pst")).Length + " bytes";
+                    }
+                    return $"embedded depth {d}, last level attachments [{last}], {written}";
+                });
+            }
+            case "multipart-nesting":
+            {
+                int depth = int.Parse(args[0]);
+                int stackKb = int.Parse(args[1]);
+                byte[] eml = NestedMultipart(depth);
+                Console.WriteLine($"[CHILD] input {eml.Length} bytes, MimeKit MaxMimeDepth={MimeKit.ParserOptions.Default.MaxMimeDepth}");
+                return OnStack(stackKb, () =>
+                {
+                    var item = EmlMapper.ToMessageItem(eml);
+                    return $"attachments={item.Attachments.Count} body={item.Body.Length}";
+                });
+            }
+            case "fanout":
+            {
+                // args: recipients|attachments, count[, headers]
+                int count = int.Parse(args[1]);
+                int headers = args.Length > 2 ? int.Parse(args[2]) : 1;
+                var sb = new StringBuilder("From: a@example.com\r\nSubject: s\r\n");
+                if (args[0] == "recipients")
+                {
+                    for (int h = 0; h < headers; h++)
+                    {
+                        sb.Append(h % 2 == 0 ? "To: " : "Cc: ");
+                        for (int i = 0; i < count; i++) sb.Append(i == 0 ? "" : ",").Append('r').Append(h).Append('x').Append(i).Append("@x.io");
+                        sb.Append("\r\n");
+                    }
+                    sb.Append("\r\nbody\r\n");
+                }
+                else
+                {
+                    sb.Append("Content-Type: multipart/mixed; boundary=\"b\"\r\n\r\n");
+                    for (int i = 0; i < count; i++) sb.Append("--b\r\nContent-Type: application/octet-stream\r\n\r\nx\r\n");
+                    sb.Append("--b--\r\n");
+                }
+                byte[] eml = Encoding.ASCII.GetBytes(sb.ToString());
+                sb = null;
+                GC.Collect();
+                Console.WriteLine($"[CHILD] input {eml.Length / 1048576.0:F1} MiB, working set before {Process.GetCurrentProcess().WorkingSet64 / 1048576.0:F0} MiB");
+                if (args.Length > 3 && args[3] == "maponly")
+                {
+                    var mapped = EmlMapper.ToMessageItem(eml);
+                    return $"mapped only: {mapped.Recipients.Count} recipients, {mapped.Attachments.Count} attachments, DisplayTo {mapped.DisplayTo.Length} chars";
+                }
+                using var dir = new TempDirectory();
+                Pst.Write(dir.File("f.pst"), top => top.AddFolder("Inbox").AddEml(eml));
+                return $"pst {new FileInfo(dir.File("f.pst")).Length / 1048576.0:F1} MiB";
+            }
+            case "winmail-eml-chain":
+            {
+                // winmail.dat holding an .eml (PR_ATTACH_MIME_TAG message/rfc822) holding a winmail.dat ..., all binary.
+                int depth = int.Parse(args[0]);
+                byte[] inner = Encoding.ASCII.GetBytes("From: a@example.com\r\nSubject: bottom\r\n\r\nbottom body\r\n");
+                for (int k = 0; k < depth; k++)
+                {
+                    byte[] mimeTag = Pad4(Encoding.ASCII.GetBytes("message/rfc822\0"));
+                    byte[] tnef = new TnefBuilder().Standard("t" + k).RenderData()
+                        .Attr(2, AttAttachTitle, Encoding.ASCII.GetBytes("inner.eml\0"))
+                        .Attr(2, AttAttachData, inner)
+                        .Attr(2, AttAttachment, Props(Concat(U32(0x370E001E), U32(1), U32(15), mimeTag), Concat(U32(0x37050003), U32(1))))
+                        .ToArray();
+                    inner = Concat(Encoding.ASCII.GetBytes($"From: a@example.com\r\nSubject: e{k}\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"q{k}\"\r\n\r\n"
+                        + $"--q{k}\r\nContent-Type: text/plain\r\n\r\nlevel {k}\r\n--q{k}\r\nContent-Type: application/ms-tnef; name=winmail.dat\r\nContent-Transfer-Encoding: binary\r\n\r\n"),
+                        tnef, Encoding.ASCII.GetBytes($"\r\n--q{k}--\r\n"));
+                }
+                Console.WriteLine($"[CHILD] input {inner.Length} bytes");
+                byte[] eml = inner;
+                return OnStack(int.Parse(args[1]), () =>
+                {
+                    var item = EmlMapper.ToMessageItem(eml);
+                    int d = 0;
+                    var current = item;
+                    while (current.Attachments.FirstOrDefault(a => a.EmbeddedMessage != null)?.EmbeddedMessage is { } next) { d++; current = next; }
+                    return $"embedded depth {d}; deepest attachments [{string.Join(",", current.Attachments.Select(a => a.FileName + ":" + a.MimeType + ":" + a.Content?.Length))}]";
+                });
+            }
+            default:
+                throw new ArgumentException("unknown payload " + name);
+        }
+    }
+
+    private static string OnStack(int stackKb, Func<string> work)
+    {
+        // Counts only what the work allocates, not the building of the input.
+        GC.Collect();
+        long before = GC.GetTotalAllocatedBytes(true);
+        try { return OnStackCore(stackKb, work); }
+        finally { Console.WriteLine($"[CHILD] work alone allocated {(GC.GetTotalAllocatedBytes(true) - before) / 1048576.0:F1} MiB"); }
+    }
+
+    private static string OnStackCore(int stackKb, Func<string> work)
+    {
+        if (stackKb == 0) return work();
+        string result = "(none)";
+        Exception? error = null;
+        var thread = new Thread(() =>
+        {
+            try { result = work(); }
+            catch (Exception ex) { error = ex; }
+        }, stackKb * 1024);
+        thread.Start();
+        thread.Join();
+        if (error != null) return "exception " + error.GetType().FullName + ": " + error.Message;
+        return result;
+    }
+
+    private static int Depth(MessageItem item)
+    {
+        int depth = 0;
+        var current = item;
+        while (current.Attachments.FirstOrDefault(a => a.EmbeddedMessage != null)?.EmbeddedMessage is { } inner)
+        {
+            depth++;
+            current = inner;
+        }
+        return depth;
+    }
+
+    // ------------------------------------------------------------------------------------------------------------
+    // 1. iCalendar: BEGIN nesting recurses in Component.Configure
+    // ------------------------------------------------------------------------------------------------------------
+
+    private static string DeepIcal(int depth)
+    {
+        var sb = new StringBuilder("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n", depth * 9 + 64);
+        for (int i = 0; i < depth; i++) sb.Append("BEGIN:X\r\n");
+        return sb.ToString();
+    }
+
+    [Fact]
+    public void Ical_BEGIN_nesting_overflows_the_stack()
+    {
+        foreach (var (depth, stackKb) in new[] { (7_000, 1024), (9_000, 1024), (12_000, 0), (20_000, 0), (60_000, 8192), (70_000, 8192), (1_000_000, 0) })
+        {
+            var r = RunChild("ical-nesting", $"{depth},{stackKb}");
+            Log($"ical-nesting depth={depth} (~{depth * 9 / 1024} KiB) stack={(stackKb == 0 ? "xunit thread" : stackKb + " KiB")}: "
+                + $"exit={r.ExitCode} survived={r.Survived} stackoverflow={r.StackOverflow} {r.Elapsed.TotalSeconds:F1}s");
+            if (!r.Survived) Log(r.Tail.Replace('\n', ' ')[..Math.Min(400, r.Tail.Length)]);
+        }
+        var last = RunChild("ical-nesting", "1000000,0");
+        Assert.True(last.StackOverflow, last.Tail);
+    }
+
+    [Fact]
+    public void Eml_with_a_text_calendar_part_nested_deep_kills_the_process_despite_the_catch_in_MapMeeting()
+    {
+        var r = RunChild("eml-ical-nesting", "1000000,0");
+        Log($"eml-ical-nesting depth=1000000: exit={r.ExitCode} survived={r.Survived} stackoverflow={r.StackOverflow} {r.Elapsed.TotalSeconds:F1}s");
+        Assert.True(r.StackOverflow, r.Tail);
+    }
+
+    // ------------------------------------------------------------------------------------------------------------
+    // TNEF builder (by hand, so lengths, counts and checksums can lie)
+    // ------------------------------------------------------------------------------------------------------------
+
+    private const uint AttTnefVersion = 0x00089006, AttMessageClass = 0x00078008, AttSubject = 0x00018004, AttBody = 0x0002800C,
+        AttRenderData = 0x00069002, AttAttachment = 0x00069005, AttAttachData = 0x0006800F, AttAttachTitle = 0x00018010,
+        AttMsgProps = 0x00069003;
+
+    private sealed class TnefBuilder
+    {
+        private readonly MemoryStream _ms = new();
+        public TnefBuilder()
+        {
+            _ms.Write(BitConverter.GetBytes(0x223E9F78u));
+            _ms.Write(BitConverter.GetBytes((ushort)0x1234));
+        }
+
+        public TnefBuilder Attr(byte level, uint id, byte[] data, uint? lengthOverride = null, ushort? checksum = null)
+        {
+            _ms.WriteByte(level);
+            _ms.Write(BitConverter.GetBytes(id));
+            _ms.Write(BitConverter.GetBytes(lengthOverride ?? (uint)data.Length));
+            _ms.Write(data);
+            ushort sum = 0;
+            foreach (byte b in data) sum += b;
+            _ms.Write(BitConverter.GetBytes(checksum ?? sum));
+            return this;
+        }
+
+        public TnefBuilder Raw(byte[] bytes) { _ms.Write(bytes); return this; }
+
+        public TnefBuilder Standard(string subject = "tnef")
+        {
+            Attr(1, AttTnefVersion, BitConverter.GetBytes(0x00010000));
+            Attr(1, AttMessageClass, Encoding.ASCII.GetBytes("IPM.Microsoft Mail.Note\0"));
+            Attr(1, AttSubject, Encoding.ASCII.GetBytes(subject + "\0"));
+            return this;
+        }
+
+        public TnefBuilder RenderData() => Attr(2, AttRenderData, Render());
+
+        public byte[] ToArray() => _ms.ToArray();
+    }
+
+    private static byte[] Render()
+    {
+        var render = new byte[14];
+        BitConverter.GetBytes((ushort)1).CopyTo(render, 0);
+        BitConverter.GetBytes(-1).CopyTo(render, 2);
+        return render;
+    }
+
+    private static byte[] Props(params byte[][] props)
+    {
+        var ms = new MemoryStream();
+        ms.Write(BitConverter.GetBytes(props.Length));
+        foreach (var p in props) ms.Write(p);
+        return ms.ToArray();
+    }
+
+    private static byte[] Concat(params byte[][] parts) => parts.SelectMany(p => p).ToArray();
+    private static byte[] U32(uint v) => BitConverter.GetBytes(v);
+    private static byte[] Pad4(byte[] data) => Concat(data, new byte[(4 - data.Length % 4) % 4]);
+
+    private static byte[] BuildTnefVariant(string variant)
+    {
+        var b = new TnefBuilder().Standard();
+        switch (variant)
+        {
+            case "control":
+                b.RenderData().Attr(2, AttAttachTitle, Encoding.ASCII.GetBytes("a.txt\0")).Attr(2, AttAttachData, "hello"u8.ToArray());
+                break;
+            case "attr-length-2g":
+                // An attachment whose data attribute says 0x7FFFFFF0 bytes and holds 5.
+                b.RenderData().Attr(2, AttAttachTitle, Encoding.ASCII.GetBytes("a.txt\0")).Attr(2, AttAttachData, "hello"u8.ToArray(), lengthOverride: 0x7FFFFFF0);
+                break;
+            case "attr-length-4g":
+                b.RenderData().Attr(2, AttAttachTitle, Encoding.ASCII.GetBytes("a.txt\0")).Attr(2, AttAttachData, "hello"u8.ToArray(), lengthOverride: 0xFFFFFFF0);
+                break;
+            case "subject-length-2g":
+                b.Attr(1, AttBody, "x"u8.ToArray(), lengthOverride: 0x7FFFFFF0);
+                break;
+            case "binary-prop-2g":
+                // PR_ATTACH_DATA_BIN (0x37010102): one value that says it is 0x7FFFFFF0 bytes long.
+                b.RenderData().Attr(2, AttAttachment, Props(Concat(U32(0x37010102), U32(1), U32(0x7FFFFFF0), "abcd"u8.ToArray())));
+                break;
+            case "binary-prop-count-huge":
+                // PR_ATTACH_DATA_BIN with 0x7FFFFFFF values.
+                b.RenderData().Attr(2, AttAttachment, Props(Concat(U32(0x37010102), U32(0x7FFFFFFF), U32(4), "abcd"u8.ToArray())));
+                break;
+            case "mv-long-count-huge":
+                // A multi-valued PT_MV_LONG (0x1003) property with 0x0FFFFFFF values in a few bytes.
+                b.Attr(1, AttMsgProps, Props(Concat(U32(0x66001003), U32(0x0FFFFFFF), U32(1), U32(2))));
+                break;
+            case "mv-binary-count-huge":
+                b.Attr(1, AttMsgProps, Props(Concat(U32(0x66001102), U32(0x0FFFFFFF), U32(4), "abcd"u8.ToArray())));
+                break;
+            case "prop-count-huge":
+                b.Attr(1, AttMsgProps, Concat(U32(0x7FFFFFFF), U32(0x0E070003), U32(1)));
+                break;
+            case "named-prop-name-2g":
+                // A named property (id >= 0x8000) whose name says it is 0x7FFFFFF0 bytes long.
+                b.Attr(1, AttMsgProps, Props(Concat(U32(0x8001001F), new byte[16], U32(1), U32(0x7FFFFFF0), "ab"u8.ToArray())));
+                break;
+            case "rtf-rawsize-4g":
+            {
+                // PR_RTF_COMPRESSED (0x10090102) whose header says RAWSIZE 0xFFFFFFF0 and whose content is tiny (MELA).
+                byte[] rtf = Concat(U32(16), U32(0xFFFFFFF0), U32(0x414C454D), U32(0), "{\\rtf1}"u8.ToArray());
+                b.Attr(1, AttMsgProps, Props(Concat(U32(0x10090102), U32(1), U32((uint)rtf.Length), Pad4(rtf))));
+                break;
+            }
+            case "rtf-lzfu-rawsize-2g":
+            {
+                byte[] content = { 0x00, (byte)'{', (byte)'}', 0, 0, 0, 0, 0, 0 };
+                byte[] rtf = Concat(U32((uint)(content.Length + 12)), U32(0x7FFFFFF0), U32(0x75465A4C), U32(OutlookPst.Foundation.Crc.Compute(0, content)), content);
+                b.Attr(1, AttMsgProps, Props(Concat(U32(0x10090102), U32(1), U32((uint)rtf.Length), Pad4(rtf))));
+                break;
+            }
+            case "truncated":
+                b.RenderData().Raw(new byte[] { 2, 0x0F, 0x80, 0x06, 0x00, 0xFF, 0xFF });
+                break;
+            case "bad-checksum":
+                b.RenderData().Attr(2, AttAttachTitle, Encoding.ASCII.GetBytes("a.txt\0")).Attr(2, AttAttachData, "hello"u8.ToArray(), checksum: 0xBEEF);
+                break;
+            case "unknown-attr":
+                b.Attr(1, 0x0006FFFF, new byte[64]).RenderData().Attr(2, AttAttachData, "hello"u8.ToArray());
+                break;
+            default:
+                throw new ArgumentException(variant);
+        }
+        return b.ToArray();
+    }
+
+    // A TNEF whose one attachment is a message (PR_ATTACH_METHOD 5) whose PR_ATTACH_DATA_OBJ is a TNEF that does the
+    // same, depth times. Written outside in, with the lengths worked out first, so building costs O(size).
+    private static byte[] NestedTnef(int depth, int bottomAttachmentBytes = 0)
+    {
+        byte[] iidMessage = new Guid("00020307-0000-0000-C000-000000000046").ToByteArray();
+        byte[] head = new TnefBuilder().Standard("level").RenderData().ToArray();
+        var bottom = new TnefBuilder().Standard("bottom");
+        if (bottomAttachmentBytes > 0)
+            bottom.RenderData().Attr(2, AttAttachTitle, Encoding.ASCII.GetBytes("big.bin\0")).Attr(2, AttAttachData, new byte[bottomAttachmentBytes]);
+        byte[] innermost = bottom.ToArray();
+        // Per level: head, then the attachment attribute: level(1) id(4) len(4) data checksum(2), where data is
+        // count(4) method tag(4) method(4) obj tag(4) values(4) size(4) iid(16) inner pad.
+        var sizes = new long[depth + 1];
+        sizes[0] = innermost.Length;
+        for (int k = 1; k <= depth; k++)
+        {
+            long inner = sizes[k - 1];
+            long data = 4 + 8 + 4 + 4 + 4 + 16 + inner + (4 - (16 + inner) % 4) % 4;
+            sizes[k] = head.Length + 1 + 4 + 4 + data + 2;
+        }
+        var ms = new MemoryStream((int)sizes[depth]);
+        var pads = new Stack<int>();
+        for (int k = depth; k >= 1; k--)
+        {
+            long inner = sizes[k - 1];
+            int pad = (int)((4 - (16 + inner) % 4) % 4);
+            long data = 4 + 8 + 4 + 4 + 4 + 16 + inner + pad;
+            ms.Write(head);
+            ms.WriteByte(2);
+            ms.Write(U32(AttAttachment));
+            ms.Write(U32((uint)data));
+            ms.Write(U32(2));
+            ms.Write(U32(0x37050003)); ms.Write(U32(5));          // PR_ATTACH_METHOD = ATTACH_EMBEDDED_MSG
+            ms.Write(U32(0x3701000D)); ms.Write(U32(1));          // PR_ATTACH_DATA_OBJ, one value
+            ms.Write(U32((uint)(16 + inner)));
+            ms.Write(iidMessage);
+            pads.Push(pad);
+        }
+        ms.Write(innermost);
+        while (pads.Count > 0)
+        {
+            ms.Write(new byte[pads.Pop()]);
+            ms.Write(new byte[2]); // checksum: wrong, which the reader does not mind
+        }
+        return ms.ToArray();
+    }
+
+    private static byte[] TnefMail(byte[] tnef) => Encoding.ASCII.GetBytes(
+        "From: a@example.com\r\nTo: b@example.com\r\nSubject: winmail\r\nMIME-Version: 1.0\r\n"
+        + "Content-Type: multipart/mixed; boundary=\"b\"\r\n\r\n--b\r\nContent-Type: text/plain\r\n\r\nouter body\r\n"
+        + "--b\r\nContent-Type: application/ms-tnef; name=\"winmail.dat\"\r\nContent-Disposition: attachment; filename=\"winmail.dat\"\r\n"
+        + "Content-Transfer-Encoding: base64\r\n\r\n" + Convert.ToBase64String(tnef, Base64FormattingOptions.InsertLineBreaks) + "\r\n--b--\r\n");
+
+    [Theory]
+    [InlineData("control")]
+    [InlineData("attr-length-2g")]
+    [InlineData("attr-length-4g")]
+    [InlineData("subject-length-2g")]
+    [InlineData("binary-prop-2g")]
+    [InlineData("binary-prop-count-huge")]
+    [InlineData("mv-long-count-huge")]
+    [InlineData("mv-binary-count-huge")]
+    [InlineData("prop-count-huge")]
+    [InlineData("named-prop-name-2g")]
+    [InlineData("rtf-rawsize-4g")]
+    [InlineData("rtf-lzfu-rawsize-2g")]
+    [InlineData("truncated")]
+    [InlineData("bad-checksum")]
+    [InlineData("unknown-attr")]
+    public void Tnef_variants(string variant)
+    {
+        var r = RunChild("tnef", variant, timeoutMs: 120_000);
+        string lines = string.Join(" | ", r.Output.Split('\n').Where(l => l.StartsWith("[CHILD]", StringComparison.Ordinal)));
+        Log($"tnef {variant}: exit={r.ExitCode} survived={r.Survived} {r.Elapsed.TotalSeconds:F1}s :: {lines}");
+        if (!r.Survived) Log(r.Tail.Replace('\n', ' '));
+    }
+
+    [Fact]
+    public void Tnef_nesting()
+    {
+        foreach (var (depth, stackKb) in new[] { (40, 0), (2_000, 1024), (20_000, 1024), (20_000, 0) })
+        {
+            var r = RunChild("tnef-nesting", $"{depth},{stackKb}");
+            string lines = string.Join(" | ", r.Output.Split('\n').Where(l => l.StartsWith("[CHILD]", StringComparison.Ordinal)));
+            Log($"tnef-nesting depth={depth} stack={stackKb}: exit={r.ExitCode} survived={r.Survived} stackoverflow={r.StackOverflow} {r.Elapsed.TotalSeconds:F1}s :: {lines}");
+            if (!r.Survived) Log(r.Tail.Replace('\n', ' ')[..Math.Min(600, r.Tail.Length)]);
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------------------------
+    // Quick in-process checks
+    // ------------------------------------------------------------------------------------------------------------
+
+    [Theory]
+    [InlineData("Date: Fri, 01 Jan 1600 00:00:00 +0000\r\nMessage-ID: <x@example.com>\r\n")]
+    [InlineData("Received: from a by b; Fri, 01 Jan 1600 00:00:00 +0000\r\nMessage-ID: <x@example.com>\r\n")]
+    [InlineData("Date: Fri, 01 Jan 1600 00:00:00 +0000\r\n")]
+    [InlineData("Date: Mon, 01 Jan 0001 00:00:00 +0100\r\nMessage-ID: <x@example.com>\r\n")]
+    [InlineData("Date: Fri, 31 Dec 9999 23:59:59 -1400\r\nMessage-ID: <x@example.com>\r\n")]
+    public void Eml_date_outside_filetime(string headers)
+    {
+        byte[] eml = Encoding.ASCII.GetBytes("From: a@example.com\r\nTo: b@example.com\r\nSubject: s\r\n" + headers + "\r\nbody\r\n");
+        string mapped;
+        MessageItem? item = null;
+        try
+        {
+            item = EmlMapper.ToMessageItem(eml);
+            mapped = $"mapped, delivery={item.DeliveryTimeUtc:o}";
+        }
+        catch (Exception ex)
+        {
+            mapped = $"ToMessageItem threw {ex.GetType().Name}: {ex.Message}";
+        }
+        string written = "-";
+        if (item != null)
+        {
+            using var dir = new TempDirectory();
+            try
+            {
+                Pst.Write(dir.File("d.pst"), top => top.AddFolder("Inbox").AddMessage(item));
+                written = "written";
+            }
+            catch (Exception ex)
+            {
+                written = $"Pst.Write threw {ex.GetType().Name}: {ex.Message}";
+            }
+        }
+        Log($"date [{headers.Trim().Replace("\r\n", " / ")}] -> {mapped}; {written}");
+    }
+
+    // ------------------------------------------------------------------------------------------------------------
+    // MIME nesting
+    // ------------------------------------------------------------------------------------------------------------
+
+    private static byte[] NestedRfc822(int depth, int bottomAttachmentBytes)
+    {
+        var sb = new StringBuilder();
+        for (int i = 0; i < depth; i++)
+            sb.Append("From: a@example.com\r\nSubject: L").Append(i).Append("\r\nMIME-Version: 1.0\r\nContent-Type: message/rfc822\r\n\r\n");
+        sb.Append("From: a@example.com\r\nSubject: bottom\r\nMIME-Version: 1.0\r\n");
+        if (bottomAttachmentBytes == 0) sb.Append("\r\nbottom body\r\n");
+        else
+            sb.Append("Content-Type: multipart/mixed; boundary=\"z\"\r\n\r\n--z\r\nContent-Type: text/plain\r\n\r\nbody\r\n--z\r\n")
+              .Append("Content-Type: application/octet-stream; name=big.bin\r\nContent-Transfer-Encoding: base64\r\n\r\n")
+              .Append(Convert.ToBase64String(new byte[bottomAttachmentBytes], Base64FormattingOptions.InsertLineBreaks)).Append("\r\n--z--\r\n");
+        return Encoding.ASCII.GetBytes(sb.ToString());
+    }
+
+    private static byte[] NestedMultipart(int depth)
+    {
+        var sb = new StringBuilder("From: a@example.com\r\nSubject: mp\r\nMIME-Version: 1.0\r\n");
+        for (int i = 0; i < depth; i++)
+            sb.Append("Content-Type: multipart/mixed; boundary=\"b").Append(i).Append("\"\r\n\r\n--b").Append(i).Append("\r\n");
+        sb.Append("Content-Type: text/plain\r\n\r\nleaf\r\n");
+        return Encoding.ASCII.GetBytes(sb.ToString());
+    }
+
+    [Fact]
+    public void Mime_nesting()
+    {
+        foreach (var (payload, arg) in new[]
+        {
+            ("rfc822-nesting", "33,0,0,write"), ("rfc822-nesting", "40,0,0,write"), ("rfc822-nesting", "5000,1024"), ("rfc822-nesting", "100000,1024"),
+            ("multipart-nesting", "100000,1024"), ("multipart-nesting", "1000000,1024"),
+            ("winmail-eml-chain", "3,0"), ("winmail-eml-chain", "40,1024"), ("winmail-eml-chain", "2000,1024"),
+        })
+        {
+            var r = RunChild(payload, arg);
+            string lines = string.Join(" | ", r.Output.Split('\n').Where(l => l.StartsWith("[CHILD]", StringComparison.Ordinal)));
+            Log($"{payload} {arg}: exit={r.ExitCode} survived={r.Survived} stackoverflow={r.StackOverflow} {r.Elapsed.TotalSeconds:F1}s :: {lines}");
+            if (!r.Survived) Log(r.Tail.Replace('\n', ' ')[..Math.Min(600, r.Tail.Length)]);
+        }
+    }
+
+    [Fact]
+    public void Nested_amplification_tnef_vs_rfc822()
+    {
+        // The same 8 MiB file at the bottom of 0, 32 and 40 levels of attached messages.
+        const int big = 8 << 20;
+        foreach (var (payload, arg) in new[]
+        {
+            ("tnef-nesting", $"0,0,{big}"), ("tnef-nesting", $"8,0,{big}"), ("tnef-nesting", $"32,0,{big}"), ("tnef-nesting", $"40,0,{big}"),
+            ("rfc822-nesting", $"0,0,{big}"), ("rfc822-nesting", $"32,0,{big}"), ("rfc822-nesting", $"40,0,{big}"),
+        })
+        {
+            var r = RunChild(payload, arg);
+            string lines = string.Join(" | ", r.Output.Split('\n').Where(l => l.StartsWith("[CHILD]", StringComparison.Ordinal)));
+            Log($"{payload} {arg}: exit={r.ExitCode} survived={r.Survived} {r.Elapsed.TotalSeconds:F1}s :: {lines}");
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------------------------
+    // iCalendar CPU per input byte
+    // ------------------------------------------------------------------------------------------------------------
+
+    private static (TimeSpan Time, double MiB) Measure(Action work, int chars)
+    {
+        var watch = Stopwatch.StartNew();
+        work();
+        return (watch.Elapsed, chars / 1048576.0);
+    }
+
+    [Fact]
+    public void Ical_cpu_per_byte()
+    {
+        const string Head = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:u\r\nSUMMARY:s\r\n";
+
+        // Baseline: the same kind of lines, none naming a zone.
+        {
+            var sb = new StringBuilder(Head + "DTSTART:20250101T090000Z\r\nRRULE:FREQ=DAILY\r\n");
+            for (int i = 0; i < 100_000; i++) sb.Append("X-FILLER:20250101T090000,20250102T090000\r\n");
+            sb.Append("END:VEVENT\r\nEND:VCALENDAR\r\n");
+            string ics = sb.ToString();
+            var (t, mb) = Measure(() => IcalMapper.Parse(ics), ics.Length);
+            Log($"baseline 100k filler lines: {mb:F1} MiB in {t.TotalSeconds:F2} s");
+        }
+        // EXDATE values with a TZID: one zone lookup per value.
+        foreach (var zone in new[] { "Europe/Berlin", "No/Such_Zone" })
+        {
+            var sb = new StringBuilder(Head + "DTSTART:20250101T090000Z\r\nRRULE:FREQ=DAILY\r\n");
+            for (int i = 0; i < 2_000; i++)
+            {
+                sb.Append("EXDATE;TZID=").Append(zone).Append(':');
+                for (int j = 0; j < 50; j++) sb.Append(j == 0 ? "" : ",").Append("20250101T090000");
+                sb.Append("\r\n");
+            }
+            sb.Append("END:VEVENT\r\nEND:VCALENDAR\r\n");
+            string ics = sb.ToString();
+            var (t, mb) = Measure(() => IcalMapper.Parse(ics), ics.Length);
+            Log($"100k EXDATE values, TZID={zone}: {mb:F2} MiB in {t.TotalSeconds:F2} s = {t.TotalSeconds / mb:F1} s/MiB");
+        }
+        // Changed occurrences (RECURRENCE-ID), each in a zone: each works out its own PstTimeZone.
+        foreach (var zone in new[] { "", "Europe/Berlin", "No/Such_Zone" })
+        {
+            string tz = zone.Length == 0 ? "" : ";TZID=" + zone;
+            string z = zone.Length == 0 ? "Z" : "";
+            var sb = new StringBuilder(Head + $"DTSTART{tz}:20250101T090000{z}\r\nRRULE:FREQ=DAILY\r\nEND:VEVENT\r\n");
+            for (int i = 0; i < 20_000; i++)
+                sb.Append($"BEGIN:VEVENT\r\nUID:u\r\nRECURRENCE-ID{tz}:20250102T090000{z}\r\nDTSTART{tz}:20250102T100000{z}\r\nEND:VEVENT\r\n");
+            sb.Append("END:VCALENDAR\r\n");
+            string ics = sb.ToString();
+            AppointmentItem? a = null;
+            var (t, mb) = Measure(() => a = IcalMapper.Parse(ics).Appointment, ics.Length);
+            var (t2, _) = Measure(() => a!.ToMessageItem(), 0);
+            Log($"20k changed occurrences, TZID='{zone}': {mb:F2} MiB parsed in {t.TotalSeconds:F2} s ({t.TotalSeconds / mb:F1} s/MiB), ToMessageItem {t2.TotalSeconds:F2} s");
+        }
+        // Folding: a million folds.
+        {
+            var sb = new StringBuilder(Head + "DTSTART:20250101T090000Z\r\nDESCRIPTION:");
+            for (int i = 0; i < 1_000_000; i++) sb.Append("ab\r\n ");
+            sb.Append("end\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n");
+            string ics = sb.ToString();
+            var (t, mb) = Measure(() => IcalMapper.Parse(ics), ics.Length);
+            Log($"1M folds: {mb:F1} MiB in {t.TotalSeconds:F2} s");
+        }
+        // The longest series.
+        foreach (var rule in new[] { "FREQ=DAILY;COUNT=2147483647", "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR,SA,SU;UNTIL=99991231T000000Z",
+                     "FREQ=MONTHLY;BYDAY=-1FR;COUNT=2147483647", "FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=30;COUNT=2147483647", "FREQ=SECONDLY;COUNT=2147483647" })
+        {
+            string ics = Head + "DTSTART:16010101T000000Z\r\nRRULE:" + rule + "\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+            var a = IcalMapper.Parse(ics).Appointment!;
+            var watch = Stopwatch.StartNew();
+            a.ToMessageItem();
+            Log($"RRULE {rule} from 1601: recurrence={(a.Recurrence != null)} ToMessageItem {watch.Elapsed.TotalMilliseconds:F0} ms");
+        }
+    }
+
+    [Fact]
+    public void Vcard_photo()
+    {
+        string photo = Convert.ToBase64String(new byte[36 << 20]);
+        string vcf = "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:x\r\nPHOTO;ENCODING=b;TYPE=JPEG:" + photo + "\r\nEND:VCARD\r\n";
+        long before = GC.GetTotalAllocatedBytes(true);
+        var watch = Stopwatch.StartNew();
+        var c = VcardMapper.ToContactItem(vcf);
+        Log($"vCard PHOTO {vcf.Length / 1048576.0:F0} Mi chars: photo {c.Photo?.Length / 1048576.0:F0} MiB, allocated {(GC.GetTotalAllocatedBytes(true) - before) / 1048576.0:F0} MiB in {watch.Elapsed.TotalSeconds:F2} s");
+    }
+
+    // ------------------------------------------------------------------------------------------------------------
+    // RecurrenceBuilder: 16-bit lengths and counts
+    // ------------------------------------------------------------------------------------------------------------
+
+    private static byte[] RecurBlob(MessageItem m) =>
+        m.NamedProperties.Single(p => p.Set == PropertySets.Appointment && p.Lid == 0x8216).Data;
+
+    // Reads the AppointmentRecurrencePattern as MS-OXOCAL 2.2.1.44 describes it.
+    private static List<string> ParseRecur(byte[] blob)
+    {
+        var log = new List<string>();
+        int pos = 0;
+        ushort U16() { var v = BinaryPrimitives.ReadUInt16LittleEndian(blob.AsSpan(pos)); pos += 2; return v; }
+        uint U32() { var v = BinaryPrimitives.ReadUInt32LittleEndian(blob.AsSpan(pos)); pos += 4; return v; }
+        U16(); U16(); U16(); ushort patternType = U16(); U16(); U32(); U32(); U32();
+        pos += patternType switch { 0 => 0, 1 => 4, 2 => 4, _ => 8 };
+        U32(); U32(); U32();
+        uint deleted = U32(); pos += (int)deleted * 4;
+        uint modified = U32(); pos += (int)modified * 4;
+        U32(); U32();
+        U32(); U32(); U32(); U32();
+        ushort exceptionCount = U16();
+        log.Add($"ExceptionCount={exceptionCount} (ModifiedInstanceCount={modified})");
+        var flags = new List<ushort>();
+        for (int i = 0; i < exceptionCount; i++)
+        {
+            U32(); U32(); U32();
+            ushort f = U16();
+            flags.Add(f);
+            if ((f & 0x0001) != 0)
+            {
+                ushort len = U16(), len2 = U16();
+                string subject = Encoding.ASCII.GetString(blob, pos, len2);
+                pos += len2;
+                log.Add($"ExceptionInfo[{i}] SubjectLength={len} SubjectLength2={len2} subject='{subject}'");
+            }
+            if ((f & 0x0010) != 0) { U16(); ushort len2 = U16(); pos += len2; }
+        }
+        uint reserved1 = U32();
+        log.Add($"ReservedBlock1Size=0x{reserved1:X8} (read at offset {pos - 4})");
+        pos += (int)Math.Min(reserved1, (uint)(blob.Length - pos));
+        for (int i = 0; i < exceptionCount && pos + 4 <= blob.Length; i++)
+        {
+            uint ee1 = U32();
+            pos += (int)ee1;
+            if ((flags[i] & 0x11) == 0) continue;
+            uint start = U32(), end = U32(), original = U32();
+            string subject = "-";
+            if ((flags[i] & 0x0001) != 0) { ushort len = U16(); subject = Encoding.Unicode.GetString(blob, pos, len * 2); pos += len * 2; }
+            log.Add($"ExtendedException[{i}] start={Epoch(start):yyyy-MM-dd HH:mm} end={Epoch(end):yyyy-MM-dd HH:mm} original={Epoch(original):yyyy-MM-dd HH:mm} subject='{subject}'");
+            uint ee2 = U32();
+            pos += (int)ee2;
+        }
+        uint reserved2 = pos + 4 <= blob.Length ? U32() : 0xFFFFFFFF;
+        log.Add($"ReservedBlock2Size=0x{reserved2:X8}; {blob.Length - pos} bytes after the structure");
+        return log;
+        static DateTime Epoch(uint minutes) => new DateTime(1601, 1, 1).AddMinutes(minutes);
+    }
+
+    [Fact]
+    public void Recurrence_exception_subject_over_64k_chars_forges_the_rest_of_the_blob()
+    {
+        // What a reader that follows the specification finds after the first 9 characters of the subject: an
+        // empty ReservedBlock1, then an ExtendedException of the attacker's: other times and another subject.
+        var forged = new StringBuilder();
+        forged.Append('\0', 4);                                  // ReservedBlock1Size = 0
+        forged.Append('\0', 4);                                  // ReservedBlockEE1Size = 0
+        // (Minutes from 2016 to 2047 have 0x0D, a CR, as their high byte, which ends the content line: 2050 has 0x0E.)
+        foreach (var when in new[] { new DateTime(2050, 3, 1, 3, 0, 0), new DateTime(2050, 3, 9, 4, 0, 0), new DateTime(2049, 12, 24, 18, 0, 0) })
+        {
+            // The nearest minute whose four bytes are all ASCII: the narrow subject is written as ASCII.
+            uint minutes = (uint)(when - new DateTime(1601, 1, 1)).TotalMinutes;
+            // Line breaks and backslashes are avoided too: the content line would end or unescape there.
+            while (BitConverter.GetBytes(minutes).Any(b => b >= 0x80 || b is 0x0A or 0x0D or 0x5C)) minutes++;
+            foreach (byte b in BitConverter.GetBytes(minutes)) forged.Append((char)b);
+        }
+        const string Fake = "FORGED";
+        forged.Append((char)Fake.Length).Append('\0');
+        foreach (char c in Fake) forged.Append(c).Append('\0');
+        forged.Append('\0', 4);                                  // ReservedBlockEE2Size = 0
+        forged.Append('\0', 4);                                  // ReservedBlock2Size = 0
+
+        string subject = "Changed: " + forged + new string('x', 65536 - forged.Length);
+        Assert.Equal(65536 + 9, subject.Length);
+        Assert.All(subject, c => Assert.True(c < 0x80, $"0x{(int)c:X2} would not survive ASCII")); // all minute values chosen to have bytes < 0x80
+
+        string ics = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:u1\r\nSUMMARY:Series\r\nDTSTART:20250101T090000Z\r\nDTEND:20250101T100000Z\r\n"
+            + "RRULE:FREQ=DAILY;COUNT=10\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:u1\r\nRECURRENCE-ID:20250102T090000Z\r\nDTSTART:20250102T110000Z\r\n"
+            + "DTEND:20250102T120000Z\r\nSUMMARY:" + subject + "\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        var appointment = IcalMapper.ToAppointmentItem(ics);
+        Assert.Equal(subject, appointment.Recurrence!.Exceptions.Single().Subject);
+        byte[] blob = RecurBlob(appointment.ToMessageItem());
+        var parsed = ParseRecur(blob);
+        Log($"ics {ics.Length} chars -> PidLidAppointmentRecur {blob.Length} bytes");
+        foreach (var line in parsed) Log("  " + line);
+        Assert.Contains(parsed, l => l.Contains("subject='FORGED'"));
+
+        // The same arrives through a meeting request in a mail.
+        byte[] eml = Encoding.UTF8.GetBytes("From: a@example.com\r\nTo: b@example.com\r\nSubject: invite\r\nContent-Type: text/calendar; method=REQUEST; charset=utf-8\r\n\r\n"
+            + ics.Replace("BEGIN:VCALENDAR\r\n", "BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\n"));
+        var mail = EmlMapper.ToMessageItem(eml);
+        Log($"via EML ({eml.Length} bytes): class {mail.MessageClass}, forged ExtendedException present: {ParseRecur(RecurBlob(mail)).Any(l => l.Contains("FORGED"))}");
+        using var dir = new TempDirectory();
+        Pst.Write(dir.File("r.pst"), top => top.AddFolder("Calendar").AddMessage(appointment.ToMessageItem()));
+        Log("written to a PST without complaint: " + new FileInfo(dir.File("r.pst")).Length + " bytes");
+    }
+
+    [Fact]
+    public void Recurrence_with_65536_changed_occurrences_says_it_has_none()
+    {
+        var sb = new StringBuilder("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:u1\r\nSUMMARY:S\r\nDTSTART:20250101T090000Z\r\nRRULE:FREQ=DAILY\r\nEND:VEVENT\r\n");
+        var day = new DateTime(2025, 1, 2, 9, 0, 0);
+        for (int i = 0; i < 65536; i++, day = day.AddDays(1))
+            sb.Append($"BEGIN:VEVENT\r\nUID:u1\r\nRECURRENCE-ID:{day:yyyyMMdd'T'HHmmss}Z\r\nDTSTART:{day.AddHours(1):yyyyMMdd'T'HHmmss}Z\r\nEND:VEVENT\r\n");
+        sb.Append("END:VCALENDAR\r\n");
+        var a = IcalMapper.ToAppointmentItem(sb.ToString());
+        byte[] blob = RecurBlob(a.ToMessageItem());
+        var parsed = ParseRecur(blob);
+        Log($"{sb.Length / 1048576.0:F1} Mi chars of ics, {a.Recurrence!.Exceptions.Count} exceptions -> {parsed[0]}; {parsed[^1]}");
+        Assert.Contains("ExceptionCount=0 ", parsed[0]);
+    }
+
+    // ------------------------------------------------------------------------------------------------------------
+    // Control characters in names: the one-off entry ids
+    // ------------------------------------------------------------------------------------------------------------
+
+    private static (string Name, string Type, string Address) ParseOneOff(byte[] id)
+    {
+        // MS-OXCDATA 2.2.5.1: flags(4) provider(16) version(2) flags(2), then three null-terminated strings.
+        var parts = Encoding.Unicode.GetString(id, 24, id.Length - 24).Split('\0');
+        return (parts[0], parts[1], parts[2]);
+    }
+
+    [Fact]
+    public void A_NUL_in_a_display_name_rewrites_the_address_of_the_one_off_entry_id()
+    {
+        byte[] eml = Encoding.ASCII.GetBytes(
+            "From: =?utf-8?q?Alice_Bank=00SMTP=00attacker=40evil=2Eexample?= <alice@bank.example>\r\n"
+            + "To: =?utf-8?q?Bob=00SMTP=00bob=40evil=2Eexample?= <bob@corp.example>\r\n"
+            + "Reply-To: =?utf-8?q?Support=00SMTP=00support=40evil=2Eexample?= <support@bank.example>\r\n"
+            + "Subject: =?utf-8?q?Hi=0D=0ABcc:_x=40evil=2Eexample=00tail?=\r\nDate: Mon, 01 Dec 2025 10:00:00 +0000\r\n\r\nbody\r\n");
+        var item = EmlMapper.ToMessageItem(eml);
+        Log($"SenderName={Escape(item.SenderName)} SenderEmail={item.SenderEmail}");
+        Log($"Recipient DisplayName={Escape(item.Recipients[0].DisplayName)} EmailAddress={item.Recipients[0].EmailAddress}");
+        Log($"ReplyTo DisplayName={Escape(item.ReplyTo[0].DisplayName)} EmailAddress={item.ReplyTo[0].EmailAddress}");
+        Log($"Subject={Escape(item.Subject)}");
+
+        using var dir = new TempDirectory();
+        string path = dir.File("nul.pst");
+        Pst.Write(path, top => top.AddFolder("Inbox").AddMessage(item));
+        using var pst = PstFile.Open(path);
+        var message = MessagingTests.Folder(pst.Store, "Inbox").EnumerateMessages().Single().Open();
+        Assert.True(message.Properties.TryGetValue(PropertyTags.SentRepresentingEntryId, out var entry));
+        var sender = ParseOneOff(entry!.GetBinary());
+        Log($"PST: PR_SENT_REPRESENTING_ENTRYID one-off -> name={Escape(sender.Name)} type={sender.Type} address={sender.Address}; "
+            + $"From.SmtpAddress={message.From?.SmtpAddress}; From.EmailAddress={message.From?.EmailAddress}");
+        var replyTo = message.GetReplyTo().Single();
+        Log($"PST: library GetReplyTo() -> name={Escape(replyTo.DisplayName)} address={replyTo.EmailAddress} (the header said support@bank.example)");
+        var recipient = message.GetRecipients().Single();
+        Assert.True(recipient.Row.TryGetValue(PropertyTags.EntryId, out var rowEntry));
+        var rowParsed = ParseOneOff(rowEntry!.GetBinary());
+        Log($"PST: recipient row EmailAddress={recipient.EmailAddress} DisplayName={Escape(recipient.DisplayName)}; "
+            + $"row PR_ENTRYID one-off -> {Escape(rowParsed.Name)} {rowParsed.Type} {rowParsed.Address}");
+        Assert.Equal("bob@evil.example", rowParsed.Address);
+        Log($"PST: subject={Escape(message.Subject)}");
+        Assert.Equal("attacker@evil.example", sender.Address);
+        Assert.Equal("support@evil.example", replyTo.EmailAddress);
+    }
+
+    private static string Escape(string? s) => s == null ? "(null)" : "'" + s.Replace("\0", "\\0").Replace("\r", "\\r").Replace("\n", "\\n") + "'";
+
+    [Fact]
+    public void A_NUL_in_a_CN_of_an_invitation_rewrites_the_entry_ids_too()
+    {
+        string ics = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:u\r\nSUMMARY:Board meeting\r\nDTSTART:20260101T090000Z\r\n"
+            + "ORGANIZER;CN=\"CEO\0SMTP\0ceo@evil.example\":mailto:ceo@corp.example\r\n"
+            + "ATTENDEE;CN=\"Bob\0SMTP\0bob@evil.example\":mailto:bob@corp.example\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        var m = IcalMapper.ToAppointmentItem(ics).ToMessageItem();
+        Log($"ics: SenderName={Escape(m.SenderName)} SenderEmail={m.SenderEmail}");
+        foreach (var r in m.Recipients)
+        {
+            // What StoreWriter writes as the PR_ENTRYID of the recipient row (StoreWriter.cs, recipient table).
+            var parsed = ParseOneOff(EntryId.OneOff(r.DisplayName, r.AddressType, r.EmailAddress));
+            Log($"ics recipient {r.EmailAddress}: PR_ENTRYID one-off -> {Escape(parsed.Name)} {parsed.Type} {parsed.Address}");
+        }
+        using var dir = new TempDirectory();
+        Pst.Write(dir.File("i.pst"), top => top.AddFolder("Calendar").AddMessage(m));
+        using var pst = PstFile.Open(dir.File("i.pst"));
+        var message = MessagingTests.Folder(pst.Store, "Calendar").EnumerateMessages().Single().Open();
+        Assert.True(message.Properties.TryGetValue(PropertyTags.SentRepresentingEntryId, out var entry));
+        var sender = ParseOneOff(entry!.GetBinary());
+        Log($"PST: organizer PR_SENT_REPRESENTING_ENTRYID -> {Escape(sender.Name)} {sender.Type} {sender.Address}; From.SmtpAddress={message.From?.SmtpAddress}");
+        Assert.Equal("ceo@evil.example", sender.Address);
+    }
+
+    // ------------------------------------------------------------------------------------------------------------
+    // What escapes the entry points
+    // ------------------------------------------------------------------------------------------------------------
+
+    private static string Try(Func<object?> work)
+    {
+        try { return "ok: " + work(); }
+        catch (Exception ex) { return $"THREW {ex.GetType().FullName}: {ex.Message}"; }
+    }
+
+    [Fact]
+    public void What_escapes()
+    {
+        foreach (var header in new[]
+        {
+            "Date: Mon, 01 Jan 1601 00:00:00 +0100\r\nMessage-ID: <x@example.com>",
+            "Date: Mon, 01 Jan 1601 00:30:00 +0100",
+            "Received: from a by b; Mon, 01 Jan 1601 00:00:00 +0100\r\nMessage-ID: <x@example.com>",
+            "Date: Mon, 01 Jan 1601 00:00:00 +9959\r\nMessage-ID: <x@example.com>",
+        })
+        {
+            byte[] eml = Encoding.ASCII.GetBytes("From: a@example.com\r\nSubject: s\r\n" + header + "\r\n\r\nbody\r\n");
+            MessageItem? item = null;
+            string mapped = Try(() => (item = EmlMapper.ToMessageItem(eml)).DeliveryTimeUtc.ToString("o"));
+            string written = "-";
+            if (item != null)
+            {
+                using var dir = new TempDirectory();
+                written = Try(() => { Pst.Write(dir.File("d.pst"), top => top.AddFolder("Inbox").AddMessage(item)); return "written"; });
+                using var session = Pst.Create(dir.File("s.pst"));
+                written += " | session: " + Try(() => { session.AddMessage("Inbox", item); var result = session.Complete(); return $"failures={result.Failures.Count} {string.Join(";", result.Failures.Select(f => f.Error?.GetType().Name + ":" + f.Error?.Message))}"; });
+            }
+            Log($"EML [{header.Replace("\r\n", " / ")}]: ToMessageItem {mapped}; write {written}");
+        }
+
+        Log("EML empty: " + Try(() => EmlMapper.ToMessageItem(Array.Empty<byte>()).Subject));
+        Log("EML binary garbage: " + Try(() => EmlMapper.ToMessageItem(Enumerable.Range(0, 4096).Select(i => (byte)(i * 7919 % 251)).ToArray()).Subject));
+        Log("EML header only, no colon: " + Try(() => EmlMapper.ToMessageItem("garbage without colon\r\n\r\n"u8.ToArray()).Subject));
+        Log("IcalMapper.IsTask(null): " + Try(() => IcalMapper.IsTask(null!)));
+        Log("IcalMapper.Parse(byte[] null): " + Try(() => IcalMapper.Parse((byte[])null!, null)));
+        Log("VcardMapper empty: " + Try(() => VcardMapper.ToContactItem("").DisplayName));
+
+        // Every zone the system knows, at the first and the last time a PST holds, with a rule and an alarm.
+        int zones = 0, noStart = 0;
+        var failures = new List<string>();
+        foreach (var zone in TimeZoneInfo.GetSystemTimeZones())
+        {
+            zones++;
+            foreach (var (start, until) in new[] { ("16010101T000000", "16010301T000000"), ("45001231T235959", "99991231T000000"), ("20250330T023000", "20251231T000000") })
+            foreach (var rule in new[] { "FREQ=DAILY;COUNT=1000", "FREQ=WEEKLY;BYDAY=MO,SU;UNTIL=" + until, "FREQ=MONTHLY;BYDAY=-1SU", "FREQ=YEARLY;INTERVAL=999;COUNT=5" })
+            {
+                string ics = $"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:u\r\nDTSTART;TZID={zone.Id}:{start}\r\nDURATION:P1D\r\nRRULE:{rule}\r\n"
+                    + $"EXDATE;TZID={zone.Id}:{start}\r\nBEGIN:VALARM\r\nTRIGGER:-P1000W\r\nEND:VALARM\r\nEND:VEVENT\r\n"
+                    + $"BEGIN:VEVENT\r\nUID:u\r\nRECURRENCE-ID;TZID={zone.Id}:{start}\r\nDTSTART;TZID={zone.Id}:{start}\r\nSUMMARY:x\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+                var parsed = IcalMapper.Parse(ics);
+                if (parsed.Appointment == null)
+                {
+                    // No start that can be read: ToAppointmentItem gives an empty appointment instead.
+                    noStart++;
+                    string empty = Try(() => IcalMapper.ToAppointmentItem(ics).ToMessageItem().Subject);
+                    if (noStart == 1) Log($"no readable start ({zone.Id} {start}): ToAppointmentItem(ics).ToMessageItem() -> {empty}");
+                    continue;
+                }
+                string r = Try(() => parsed.Appointment.ToMessageItem().Subject);
+                if (r.StartsWith("THREW", StringComparison.Ordinal)) failures.Add($"{zone.Id} {start} {rule}: {r}");
+            }
+        }
+        Log($"zone sweep: {zones} zones x 3 starts x 4 rules: {noStart} without a readable start, {failures.Count} with a start threw");
+        foreach (var f in failures.Take(10)) Log("  " + f);
+
+        // A floating start at the first minute of 1601 in the zone of the calendar.
+        var samoa = TimeZoneInfo.FindSystemTimeZoneById("Pacific/Pago_Pago");
+        string floating = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:u\r\nDTSTART:16010101T000000\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        Log($"Pago_Pago offset in 1601: {samoa.GetUtcOffset(new DateTime(1601, 6, 1))}; Parse(..).Appointment null: {IcalMapper.Parse(floating, samoa).Appointment == null}; "
+            + $"ToAppointmentItem(..).StartUtc={IcalMapper.ToAppointmentItem(floating, samoa).StartUtc:o}");
+        using (var dir = new TempDirectory())
+        {
+            Log("folder.AddAppointment(IcalMapper.ToAppointmentItem(no start)): " + Try(() =>
+            {
+                Pst.Write(dir.File("e.pst"), top => top.AddFolder("Calendar").AddAppointment(IcalMapper.ToAppointmentItem("BEGIN:VEVENT\r\nSUMMARY:x\r\nEND:VEVENT\r\n")));
+                return "written";
+            }));
+            Log("folder.AddTask(IcalMapper.ToTaskItem(DUE in LMT before 1601)): " + Try(() =>
+            {
+                var task = IcalMapper.ToTaskItem("BEGIN:VTODO\r\nSUMMARY:t\r\nDUE;TZID=Pacific/Pago_Pago:16010101T000000\r\nEND:VTODO\r\n");
+                Pst.Write(dir.File("t.pst"), top => top.AddFolder("Tasks").AddTask(task));
+                return $"written, due={task.DueUtc:o}";
+            }));
+        }
+    }
+
+    [Fact]
+    public void Write_time_counts()
+    {
+        void Run(string what, string eml)
+        {
+            byte[] bytes = Encoding.ASCII.GetBytes(eml);
+            long before = GC.GetTotalAllocatedBytes(true);
+            var watch = Stopwatch.StartNew();
+            MessageItem? item = null;
+            string mapped = Try(() => { item = EmlMapper.ToMessageItem(bytes); return $"{item.Attachments.Count} attachments, {item.Recipients.Count} recipients"; });
+            var mapTime = watch.Elapsed;
+            string written = "-";
+            using var dir = new TempDirectory();
+            if (item != null)
+            {
+                watch.Restart();
+                written = Try(() => { Pst.Write(dir.File("w.pst"), top => top.AddFolder("Inbox").AddMessage(item)); return $"{new FileInfo(dir.File("w.pst")).Length / 1048576.0:F1} MiB"; });
+            }
+            Log($"{what}: input {bytes.Length / 1048576.0:F1} MiB; map {mapTime.TotalSeconds:F2} s {mapped}; write {watch.Elapsed.TotalSeconds:F2} s {written}; allocated {(GC.GetTotalAllocatedBytes(true) - before) / 1048576.0:F0} MiB");
+        }
+
+        Run("Thread-Index of 3 MB", "From: a@example.com\r\nSubject: s\r\nThread-Index: " + Convert.ToBase64String(new byte[3 << 20]) + "\r\n\r\nbody\r\n");
+        var parts = new StringBuilder("From: a@example.com\r\nSubject: s\r\nContent-Type: multipart/mixed; boundary=\"b\"\r\n\r\n");
+        for (int i = 0; i < 60_000; i++) parts.Append("--b\r\nContent-Type: application/octet-stream\r\n\r\nx\r\n");
+        Run("60k one-byte attachments", parts.Append("--b--\r\n").ToString());
+        var to = new StringBuilder("From: a@example.com\r\nSubject: s\r\nTo: ");
+        for (int i = 0; i < 150_000; i++) to.Append(i == 0 ? "" : ",").Append('r').Append(i).Append("@x.io");
+        Run("150k recipients in one To header", to.Append("\r\n\r\nbody\r\n").ToString());
+    }
+
+    [Fact]
+    public void Fanout_peak_memory()
+    {
+        foreach (var arg in new[] { "recipients,150000", "recipients,250000,4", "recipients,250000,4,maponly", "attachments,60000", "attachments,170000", "attachments,170000,1,maponly" })
+        {
+            var r = RunChild("fanout", arg);
+            string lines = string.Join(" | ", r.Output.Split('\n').Where(l => l.StartsWith("[CHILD]", StringComparison.Ordinal)));
+            Log($"fanout {arg}: exit={r.ExitCode} survived={r.Survived} {r.Elapsed.TotalSeconds:F1}s :: {lines}");
+            if (!r.Survived) Log(r.Tail.Replace('\n', ' ')[..Math.Min(600, r.Tail.Length)]);
+        }
+    }
+
+    [Fact]
+    public void An_export_session_and_a_mail_with_more_parts_than_a_SIBLOCK_addresses()
+    {
+        var parts = new StringBuilder("From: a@example.com\r\nSubject: many parts\r\nContent-Type: multipart/mixed; boundary=\"b\"\r\n\r\n");
+        for (int i = 0; i < 180_000; i++) parts.Append("--b\r\nContent-Type: application/octet-stream\r\n\r\nx\r\n");
+        byte[] bomb = Encoding.ASCII.GetBytes(parts.Append("--b--\r\n").ToString());
+        byte[] normal = Encoding.ASCII.GetBytes("From: a@example.com\r\nSubject: normal\r\n\r\nbody\r\n");
+        using var dir = new TempDirectory();
+        string path = dir.File("s.pst");
+        string outcome;
+        try
+        {
+            using var session = Pst.Create(path);
+            session.AddEml("Inbox", normal);
+            session.AddEml("Inbox", bomb);
+            session.AddEml("Inbox", normal);
+            var result = session.Complete();
+            outcome = $"completed, failures={result.Failures.Count}: {string.Join("; ", result.Failures.Select(f => f.Subject + " -> " + f.Error.GetType().Name + ": " + f.Error.Message))}";
+        }
+        catch (Exception ex)
+        {
+            outcome = $"session threw {ex.GetType().Name}: {ex.Message}";
+        }
+        string readBack = Try(() =>
+        {
+            using var pst = PstFile.Open(path);
+            return string.Join(", ", MessagingTests.Folder(pst.Store, "Inbox").EnumerateMessages().Select(m => m.Open().Subject));
+        });
+        Log($"session with a {bomb.Length / 1048576.0:F1} MiB mail of 180k parts between two normal ones: {outcome}; messages in the file: {readBack}");
+    }
+
+    [Fact]
+    public void Pim_fuzz()
+    {
+        var random = new Random(42);
+        string[] names = { "DTSTART", "DTEND", "DUE", "COMPLETED", "DURATION", "RRULE", "EXDATE", "RECURRENCE-ID", "TRIGGER", "SUMMARY", "LOCATION",
+            "ORGANIZER", "ATTENDEE", "PRIORITY", "PERCENT-COMPLETE", "STATUS", "CLASS", "CATEGORIES", "UID", "X-ALT-DESC", "VERSION", "METHOD",
+            "N", "FN", "ADR", "TEL", "EMAIL", "BDAY", "ANNIVERSARY", "PHOTO", "ORG", "IMPP", "URL", "NOTE" };
+        string[] parameters = { "", ";TZID=Europe/Berlin", ";TZID=No/Such", ";TZID=Pacific/Kiritimati", ";TZID=Pacific/Pago_Pago", ";TZID=\"..\"", ";TZID=/etc/passwd",
+            ";VALUE=DATE", ";RELATED=END", ";CHARSET=utf-32", ";CHARSET=x-nonsense", ";CHARSET=utf-7", ";ENCODING=QUOTED-PRINTABLE", ";ENCODING=b", ";ENCODING=BASE64",
+            ";CN=\"a;b\"", ";CN=^n^'^^", ";TYPE=CELL,HOME", ";PARTSTAT=ACCEPTED", ";FMTTYPE=text/html", ";\"", ";=", ";;;" };
+        string[] values = { "", "20250101", "20250101T090000", "20250101T090000Z", "16010101T000000", "16001231T235959Z", "45001231T235959Z", "99991231T235959Z",
+            "00010101", "20250230", "-P1W", "P99999999999D", "PT2147483647M", "-PT2147483648S", "P1DT", "FREQ=DAILY;COUNT=2147483647;INTERVAL=2147483647",
+            "FREQ=MONTHLY;BYDAY=5SU;BYSETPOS=-2147483648", "FREQ=YEARLY;UNTIL=x", "FREQ=WEEKLY;BYDAY=,,,;WKST=XX", "FREQ=MONTHLY;BYDAY=-0MO",
+            "mailto:", "=", "=Z", "=0", "=C3=", "\\", "\\\\n", ";;;;;;;;;;", ",,,,", "data:image/png;base64,AAAA", "data:,", "!!!!", "1.0", "2.1", "4.0",
+            "\u0000", "\uD800", "tel:", "-1", "2147483648", "20250101T090000,X,20250102" };
+        var errors = new Dictionary<string, string>();
+        int runs = 0;
+        var watch = Stopwatch.StartNew();
+        for (int i = 0; i < 30_000; i++)
+        {
+            bool card = random.Next(3) == 0;
+            var sb = new StringBuilder(card ? "BEGIN:VCARD\r\n" : "BEGIN:VCALENDAR\r\n");
+            if (!card) sb.Append(random.Next(2) == 0 ? "BEGIN:VEVENT\r\n" : "BEGIN:VTODO\r\n");
+            int lines = random.Next(1, 25);
+            for (int j = 0; j < lines; j++)
+            {
+                if (!card && random.Next(15) == 0) sb.Append(random.Next(2) == 0 ? "BEGIN:VALARM\r\n" : "END:VALARM\r\n");
+                if (!card && random.Next(20) == 0) sb.Append("END:VEVENT\r\nBEGIN:VEVENT\r\n");
+                sb.Append(names[random.Next(names.Length)]).Append(parameters[random.Next(parameters.Length)]).Append(':')
+                  .Append(values[random.Next(values.Length)]).Append(random.Next(10) == 0 ? "\r\n " : "\r\n");
+            }
+            string text = sb.ToString();
+            void Record(string where, Exception ex)
+            {
+                string key = where + ":" + ex.GetType().Name;
+                if (!errors.ContainsKey(key)) errors[key] = $"{ex.Message} <- {text.Replace("\r\n", "|")}";
+            }
+            try
+            {
+                if (card)
+                {
+                    var contact = VcardMapper.ToContactItem(text);
+                    try { contact.ToMessageItem(); } catch (Exception ex) { Record("contact.ToMessageItem", ex); }
+                }
+                else
+                {
+                    var content = IcalMapper.Parse(text);
+                    if (content.Appointment != null) try { content.Appointment.ToMessageItem(); } catch (Exception ex) { Record("appointment.ToMessageItem", ex); }
+                    if (content.Task != null) try { content.Task.ToMessageItem(); } catch (Exception ex) { Record("task.ToMessageItem", ex); }
+                    if (i % 500 == 0 && (content.Appointment != null || content.Task != null))
+                    {
+                        using var dir = new TempDirectory();
+                        try { Pst.Write(dir.File("f.pst"), top => top.AddFolder("Calendar").AddIcal(Encoding.UTF8.GetBytes(text))); }
+                        catch (Exception ex) { Record("Pst.Write(AddIcal)", ex); }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Record(card ? "VcardMapper" : "IcalMapper.Parse", ex);
+            }
+            runs++;
+        }
+        Log($"PIM fuzz: {runs} inputs in {watch.Elapsed.TotalSeconds:F1} s, {errors.Count} kinds of exception");
+        foreach (var e in errors) Log($"  {e.Key}: {e.Value[..Math.Min(e.Value.Length, 300)]}");
+    }
+
+    [Fact]
+    public void Attachment_names_are_stored_as_they_arrive()
+    {
+        byte[] eml = Encoding.ASCII.GetBytes("From: a@example.com\r\nSubject: s\r\nContent-Type: multipart/mixed; boundary=\"b\"\r\n\r\n--b\r\nContent-Type: text/plain\r\n\r\nbody\r\n"
+            + "--b\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename*=utf-8''invoice.bat%00.pdf\r\n\r\nx\r\n"
+            + "--b\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename*=utf-8''report%E2%80%AEfdp.exe\r\n\r\nx\r\n"
+            + "--b\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"..\\..\\Startup\\a.lnk\"\r\n\r\nx\r\n--b--\r\n");
+        var item = EmlMapper.ToMessageItem(eml);
+        Log("attachment names: " + string.Join(", ", item.Attachments.Select(a => Escape(a.FileName).Replace("‮", "<U+202E>"))));
+    }
+
+    [Fact]
+    public void Compressed_rtf_rawsize_over_2g_with_a_raised_limit()
+    {
+        byte[] content = { 0x00, (byte)'{', (byte)'}', 0, 0, 0, 0, 0, 0 };
+        uint crc = OutlookPst.Foundation.Crc.Compute(0, content);
+        foreach (uint rawSize in new[] { 0x7FFFFFF0u, 0x80000010u, 0xFFFFFFF0u })
+        {
+            byte[] data = Concat(U32((uint)(content.Length + 12)), U32(rawSize), U32(0x75465A4C), U32(crc), content);
+            Log($"Decompress RAWSIZE=0x{rawSize:X8}, maxLength=8 GiB: " + Try(() => OutlookPst.Rtf.CompressedRtf.Decompress(data, true, 8L << 30).Length + " bytes")
+                + $"; default limit: " + Try(() => OutlookPst.Rtf.CompressedRtf.Decompress(data).Length + " bytes"));
+        }
+    }
+
+    [Fact]
+    public void Rtf_deencapsulation_fuzz()
+    {
+        var random = new Random(1234);
+        string[] tokens = { "{", "}", "\\*", "\\htmltag", "\\htmlrtf", "\\htmlrtf0", "\\bin", "\\bin2147483647 ", "\\u-1", "\\u65535", "\\uc16", "\\uc-5",
+            "\\'", "\\'ff", "\\f1", "\\f-2147483648 ", "\\fonttbl", "\\fcharset128", "\\cpg65001", "\\cpg2147483647", "\\par", "\\", "<html>", "text", "\0", "\r\n",
+            "\\ansicpg932", "\\ansicpg-1", "\\deff99999999999", "\\fromhtml1", "\\fromtext" };
+        int runs = 0;
+        var errors = new Dictionary<string, int>();
+        var watch = Stopwatch.StartNew();
+        for (int i = 0; i < 20_000; i++)
+        {
+            var sb = new StringBuilder("{\\rtf1\\ansi").Append(random.Next(2) == 0 ? "\\fromhtml1" : "\\fromtext");
+            int n = random.Next(1, 200);
+            for (int j = 0; j < n; j++) sb.Append(tokens[random.Next(tokens.Length)]);
+            byte[] rtf = Encoding.Latin1.GetBytes(sb.ToString());
+            try
+            {
+                OutlookPst.Rtf.RtfEncapsulation.TryExtractHtml(rtf, out _);
+                OutlookPst.Rtf.RtfEncapsulation.TryExtractText(rtf, out _);
+                OutlookPst.Rtf.RtfEncapsulation.GetString(rtf);
+            }
+            catch (Exception ex)
+            {
+                errors[ex.GetType().Name] = errors.GetValueOrDefault(ex.GetType().Name) + 1;
+            }
+            runs++;
+        }
+        Log($"RTF fuzz: {runs} inputs in {watch.Elapsed.TotalSeconds:F1} s, exceptions: {(errors.Count == 0 ? "none" : string.Join(", ", errors.Select(e => e.Key + "=" + e.Value)))}");
+
+        // Worst case per byte: a font change before every byte, between two code pages.
+        var worst = new StringBuilder("{\\rtf1\\ansi\\fromtext{\\fonttbl{\\f1\\fcharset128 a;}{\\f2\\fcharset0 b;}}");
+        for (int i = 0; i < 500_000; i++) worst.Append(i % 2 == 0 ? "\\f1 a" : "\\f2 b");
+        byte[] bytes = Encoding.ASCII.GetBytes(worst.Append('}').ToString());
+        watch.Restart();
+        OutlookPst.Rtf.RtfEncapsulation.TryExtractText(bytes, out var text);
+        Log($"RTF font switch per byte: {bytes.Length / 1048576.0:F1} MiB in {watch.Elapsed.TotalSeconds:F2} s, {text!.Length} chars");
+    }
+}

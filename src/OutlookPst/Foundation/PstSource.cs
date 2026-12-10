@@ -17,7 +17,11 @@ internal abstract class PstSource : IDisposable
     public virtual string? FilePath => null;
 
     /// <summary>Opens the file at <paramref name="path"/> for reading; other programs may go on writing it.</summary>
-    public static PstSource OpenFile(string path) => new FileSource(path);
+    public static PstSource OpenFile(string path) => new FileSource(path, FileShare.ReadWrite | FileShare.Delete);
+
+    // Opens the file and lets other openers only do what `share` allows while it is open. FileShare.Read gives a
+    // reader a stable view: no other process may change the bytes under it (used for a report and its hash).
+    public static PstSource OpenFile(string path, FileShare share) => new FileSource(path, share);
 
     /// <summary>Reads through a handle that is open for writing too; the handle stays open when the source is disposed.</summary>
     public static PstSource FromHandle(SafeFileHandle handle, string path) => new HandleSource(handle, path);
@@ -66,11 +70,10 @@ internal abstract class PstSource : IDisposable
     {
         private readonly SafeFileHandle _handle;
 
-        public FileSource(string path)
+        public FileSource(string path, FileShare share)
         {
             FilePath = Path.GetFullPath(path);
-            _handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete,
-                FileOptions.RandomAccess);
+            _handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, share, FileOptions.RandomAccess);
             try
             {
                 Length = RandomAccess.GetLength(_handle);

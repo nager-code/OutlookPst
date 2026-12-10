@@ -6,7 +6,7 @@ using OutlookPst.Foundation;
 namespace OutlookPst.Ndb;
 
 /// <summary>A leaf entry of the Node BTree (NBTENTRY). MS-PST 2.2.2.7.7.4.</summary>
-public readonly struct NbtLeafEntry
+internal readonly struct NbtLeafEntry
 {
     /// <summary>Node identifier (the BTree key).</summary>
     public Nid Nid { get; }
@@ -30,7 +30,7 @@ public readonly struct NbtLeafEntry
 }
 
 /// <summary>A leaf entry of the Block BTree (BBTENTRY). MS-PST 2.2.2.7.7.3.</summary>
-public readonly struct BbtLeafEntry
+internal readonly struct BbtLeafEntry
 {
     /// <summary>BID of the block (the BTree key).</summary>
     public Bid Bid { get; }
@@ -54,7 +54,7 @@ public readonly struct BbtLeafEntry
 }
 
 /// <summary>A single BTPAGE node in a packed B-tree (leaf or intermediate).</summary>
-public sealed class BTreePageNode
+internal sealed class BTreePageNode
 {
     /// <summary>PAGETRAILER ptype: ptypeNBT (0x81) or ptypeBBT (0x80).</summary>
     public PageType Ptype { get; internal set; }
@@ -77,84 +77,13 @@ public sealed class BTreePageNode
     internal List<(ulong Key, BTreePageNode Child)>? Children;
 }
 
-/// <summary>A fully built, packed B-tree: a root plus every page (for layout and serialization).</summary>
-public sealed class BTree
-{
-    /// <summary>The root page (referenced by the header BREF).</summary>
-    public BTreePageNode Root { get; }
-    /// <summary>Every page in the tree, leaves first then ascending levels.</summary>
-    public IReadOnlyList<BTreePageNode> AllPages { get; }
-
-    internal BTree(BTreePageNode root, IReadOnlyList<BTreePageNode> allPages)
-    {
-        Root = root;
-        AllPages = allPages;
-    }
-}
-
 /// <summary>
-/// Builds NBT and BBT pages packed and balanced bottom-up in a single pass (MS-PST 1.3.1.1).
+/// Builds NBT and BBT pages packed and balanced bottom-up in a single pass (MS-PST 1.3.1.1), page by page.
 /// Leaves are filled to capacity greedily; intermediate levels are synthesized until one root
 /// remains. No incremental insert or rebalancing.
 /// </summary>
-public static class BTreeBuilder
+internal static class BTreeBuilder
 {
-    /// <summary>Builds the Node BTree from leaf entries.</summary>
-    public static BTree BuildNbt(IEnumerable<NbtLeafEntry> entries, Func<Bid> allocPageBid)
-    {
-        var sorted = entries.OrderBy(e => e.Key).ToList();
-        var all = new List<BTreePageNode>();
-        var leaves = new List<BTreePageNode>();
-        foreach (var chunk in Chunk(sorted, NdbFormat.NbtLeafMax))
-        {
-            var page = new BTreePageNode
-            {
-                Ptype = PageType.Nbt,
-                CLevel = 0,
-                Bid = allocPageBid(),
-                CbEnt = NdbFormat.NbtEntrySize,
-                CEntMax = NdbFormat.NbtLeafMax,
-                NbtLeaves = chunk,
-                FirstKey = chunk[0].Key,
-            };
-            leaves.Add(page);
-            all.Add(page);
-        }
-        if (leaves.Count == 0)
-            leaves.Add(EmptyLeaf(PageType.Nbt, NdbFormat.NbtEntrySize, NdbFormat.NbtLeafMax, allocPageBid, all, isNbt: true));
-
-        var root = BuildUp(leaves, PageType.Nbt, allocPageBid, all);
-        return new BTree(root, all);
-    }
-
-    /// <summary>Builds the Block BTree from leaf entries.</summary>
-    public static BTree BuildBbt(IEnumerable<BbtLeafEntry> entries, Func<Bid> allocPageBid)
-    {
-        var sorted = entries.OrderBy(e => e.Key).ToList();
-        var all = new List<BTreePageNode>();
-        var leaves = new List<BTreePageNode>();
-        foreach (var chunk in Chunk(sorted, NdbFormat.BbtLeafMax))
-        {
-            var page = new BTreePageNode
-            {
-                Ptype = PageType.Bbt,
-                CLevel = 0,
-                Bid = allocPageBid(),
-                CbEnt = NdbFormat.BbtEntrySize,
-                CEntMax = NdbFormat.BbtLeafMax,
-                BbtLeaves = chunk,
-                FirstKey = chunk[0].Key,
-            };
-            leaves.Add(page);
-            all.Add(page);
-        }
-        if (leaves.Count == 0)
-            leaves.Add(EmptyLeaf(PageType.Bbt, NdbFormat.BbtEntrySize, NdbFormat.BbtLeafMax, allocPageBid, all, isNbt: false));
-
-        var root = BuildUp(leaves, PageType.Bbt, allocPageBid, all);
-        return new BTree(root, all);
-    }
-
     /// <summary>
     /// Builds the Block BTree page by page: every page is handed to <paramref name="writePage"/> when it is full,
     /// the pages of a level before those above it, and only what the level above needs is kept of it. The tree
@@ -180,7 +109,7 @@ public static class BTreeBuilder
             }, writePage));
         }
         if (leaves.Count == 0)
-            leaves.Add(Written(EmptyLeaf(PageType.Bbt, NdbFormat.BbtEntrySize, NdbFormat.BbtLeafMax, allocPageBid, new List<BTreePageNode>(), isNbt: false), writePage));
+            leaves.Add(Written(EmptyLeaf(PageType.Bbt, NdbFormat.BbtEntrySize, NdbFormat.BbtLeafMax, allocPageBid, isNbt: false), writePage));
         return WriteUp(leaves, PageType.Bbt, allocPageBid, writePage);
     }
 
@@ -204,7 +133,7 @@ public static class BTreeBuilder
             }, writePage));
         }
         if (leaves.Count == 0)
-            leaves.Add(Written(EmptyLeaf(PageType.Nbt, NdbFormat.NbtEntrySize, NdbFormat.NbtLeafMax, allocPageBid, new List<BTreePageNode>(), isNbt: true), writePage));
+            leaves.Add(Written(EmptyLeaf(PageType.Nbt, NdbFormat.NbtEntrySize, NdbFormat.NbtLeafMax, allocPageBid, isNbt: true), writePage));
         return WriteUp(leaves, PageType.Nbt, allocPageBid, writePage);
     }
 
@@ -242,8 +171,7 @@ public static class BTreeBuilder
         return level[0];
     }
 
-    private static BTreePageNode EmptyLeaf(PageType ptype, byte cbEnt, byte cEntMax, Func<Bid> allocPageBid,
-        List<BTreePageNode> all, bool isNbt)
+    private static BTreePageNode EmptyLeaf(PageType ptype, byte cbEnt, byte cEntMax, Func<Bid> allocPageBid, bool isNbt)
     {
         var page = new BTreePageNode
         {
@@ -256,41 +184,6 @@ public static class BTreeBuilder
         };
         if (isNbt) page.NbtLeaves = new List<NbtLeafEntry>();
         else page.BbtLeaves = new List<BbtLeafEntry>();
-        all.Add(page);
         return page;
-    }
-
-    private static BTreePageNode BuildUp(List<BTreePageNode> level, PageType ptype, Func<Bid> allocPageBid,
-        List<BTreePageNode> all)
-    {
-        while (level.Count > 1)
-        {
-            var parents = new List<BTreePageNode>();
-            foreach (var chunk in Chunk(level, NdbFormat.IntermediateMax))
-            {
-                var page = new BTreePageNode
-                {
-                    Ptype = ptype,
-                    CLevel = (byte)(chunk[0].CLevel + 1),
-                    Bid = allocPageBid(),
-                    CbEnt = NdbFormat.BtEntrySize,
-                    CEntMax = NdbFormat.IntermediateMax,
-                    Children = chunk.Select(c => (c.FirstKey, c)).ToList(),
-                    FirstKey = chunk[0].FirstKey,
-                };
-                parents.Add(page);
-                all.Add(page);
-            }
-            level = parents;
-        }
-        return level[0];
-    }
-
-    private static List<List<T>> Chunk<T>(List<T> items, int size)
-    {
-        var result = new List<List<T>>();
-        for (int i = 0; i < items.Count; i += size)
-            result.Add(items.GetRange(i, Math.Min(size, items.Count - i)));
-        return result;
     }
 }

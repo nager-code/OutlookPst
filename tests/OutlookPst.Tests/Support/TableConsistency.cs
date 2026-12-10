@@ -17,38 +17,13 @@ internal static class TableConsistency
     internal sealed record HeapPage(int Length, int HeaderSize, int Map, int MapEnd, int Free, List<(int Start, int End)> Items, int Level);
 
     /// <summary>
-    /// What is wrong with the table of a node. With <paramref name="asWeWrite"/>, the pages of the heap are also
-    /// held to the way this library lays them out when it changes a page, which is the way of Outlook: the items
-    /// from the head of the page on, the page map right after them, the count of free places right, and for the
-    /// pages named in <paramref name="levelsOf"/> the fill level that is noted for them.
+    /// What is wrong with the table of a node: with its heap (<see cref="HeapProblems"/>), with the index of its
+    /// rows, and with its rows.
     /// </summary>
     public static List<string> Problems(PstFile pst, Nid nid, bool asWeWrite = false, IEnumerable<int>? levelsOf = null)
     {
-        var problems = new List<string>();
         var node = pst.GetNode(nid);
-        var pages = Pages(node);
-        for (int i = 0; i < pages.Count; i++)
-        {
-            var page = pages[i];
-            if (i < pages.Count - 1 && page.Length != BlockSize)
-                problems.Add($"page {i} of the heap is {page.Length} bytes long and not the last one");
-            if (!asWeWrite) continue;
-            int end = page.Items.Count > 0 ? page.Items[^1].End : page.HeaderSize;
-            if (page.Items.Count > 0 && page.Items[0].Start != page.HeaderSize)
-                problems.Add($"page {i} of the heap starts its items at {page.Items[0].Start}, not {page.HeaderSize}");
-            if (page.Map != end + (end & 1))
-                problems.Add($"page {i} of the heap has its map at {page.Map}, its items end at {end}");
-            if (page.Free != page.Items.Count(item => item.End == item.Start))
-                problems.Add($"page {i} of the heap counts {page.Free} free places, it has {page.Items.Count(item => item.End == item.Start)}");
-            if (i == pages.Count - 1 && page.Length != page.MapEnd)
-                problems.Add($"the last page of the heap is {page.Length} bytes long, its map ends at {page.MapEnd}");
-        }
-        foreach (int i in levelsOf ?? [])
-        {
-            int expected = i == pages.Count - 1 ? 0 : Level(BlockSize - pages[i].MapEnd);
-            if (pages[i].Level != expected)
-                problems.Add($"page {i} of the heap is noted with fill level {pages[i].Level}, it has {BlockSize - pages[i].MapEnd} bytes free (level {expected})");
-        }
+        var problems = HeapProblems(node, asWeWrite, levelsOf);
 
         TableContext table;
         HeapOnNode heap;
@@ -124,6 +99,43 @@ internal static class TableConsistency
                 problems.Add($"the row {row.RowId:X}: {e.Message}");
             }
         }
+        return problems;
+    }
+
+    /// <summary>
+    /// What is wrong with the pages of the heap of a node: every page but the last one is a full block. With
+    /// <paramref name="asWeWrite"/>, the pages are also held to the way this library lays them out, which is the
+    /// way of Outlook: the items from the head of the page on, the page map right after them, the count of free
+    /// places right, the last page no longer than its map; and for the pages named in <paramref name="levelsOf"/>
+    /// the fill level that is noted for them.
+    /// </summary>
+    public static List<string> HeapProblems(Node node, bool asWeWrite = false, IEnumerable<int>? levelsOf = null)
+    {
+        var problems = new List<string>();
+        var pages = Pages(node);
+        for (int i = 0; i < pages.Count; i++)
+        {
+            var page = pages[i];
+            if (i < pages.Count - 1 && page.Length != BlockSize)
+                problems.Add($"page {i} of the heap is {page.Length} bytes long and not the last one");
+            if (!asWeWrite) continue;
+            int end = page.Items.Count > 0 ? page.Items[^1].End : page.HeaderSize;
+            if (page.Items.Count > 0 && page.Items[0].Start != page.HeaderSize)
+                problems.Add($"page {i} of the heap starts its items at {page.Items[0].Start}, not {page.HeaderSize}");
+            if (page.Map != end + (end & 1))
+                problems.Add($"page {i} of the heap has its map at {page.Map}, its items end at {end}");
+            if (page.Free != page.Items.Count(item => item.End == item.Start))
+                problems.Add($"page {i} of the heap counts {page.Free} free places, it has {page.Items.Count(item => item.End == item.Start)}");
+            if (i == pages.Count - 1 && page.Length != page.MapEnd)
+                problems.Add($"the last page of the heap is {page.Length} bytes long, its map ends at {page.MapEnd}");
+        }
+        foreach (int i in levelsOf ?? [])
+        {
+            int expected = i == pages.Count - 1 ? 0 : Level(BlockSize - pages[i].MapEnd);
+            if (pages[i].Level != expected)
+                problems.Add($"page {i} of the heap is noted with fill level {pages[i].Level}, it has {BlockSize - pages[i].MapEnd} bytes free (level {expected})");
+        }
+
         return problems;
     }
 

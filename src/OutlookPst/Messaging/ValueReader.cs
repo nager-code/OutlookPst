@@ -44,8 +44,10 @@ internal static class ValueReader
         _ => null,
     };
 
+    // A time that is no time (a number outside what a DateTime holds, a value of the wrong size) counts as missing too:
+    // other writers and damage leave such values, and a date is no reason to fail a message or the list of a folder.
     public static DateTime? Time(PropertyValue? value) =>
-        value != null && value.Type is PropertyType.Time ? value.GetDateTime() : null;
+        value != null && value.Type is PropertyType.Time ? value.TryGetDateTime() : null;
 
     public static byte[]? Binary(PropertyValue? value) =>
         value != null && value.Type is PropertyType.Binary ? value.GetBinary() : null;

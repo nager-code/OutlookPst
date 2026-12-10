@@ -2,6 +2,7 @@ using System.Text;
 using MimeKit.Tnef;
 using OutlookPst.Eml;
 using OutlookPst.Messaging;
+using OutlookPst.Tests.Support;
 
 namespace OutlookPst.Tests;
 
@@ -172,6 +173,25 @@ public sealed class EmlMapperTests
     }
 
     [Fact]
+    public void An_invitation_with_components_nested_too_deep_inside_its_event_is_read()
+    {
+        // The nesting sits inside the event, so the lines after it still belong to the event.
+        var nesting = new StringBuilder();
+        for (int i = 0; i < 100_000; i++) nesting.Append("BEGIN:X-NESTED\r\n");
+        for (int i = 0; i < 100_000; i++) nesting.Append("END:X-NESTED\r\n");
+        var eml = Encoding.ASCII.GetBytes(
+            "From: a@example.com\r\nTo: b@example.com\r\nSubject: Invite\r\nDate: Mon, 1 Jan 2024 10:00:00 +0000\r\nMIME-Version: 1.0\r\n" +
+            "Content-Type: text/calendar; method=REQUEST; charset=utf-8\r\n\r\n" +
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:x@example.com\r\n" + nesting +
+            "SUMMARY:S\r\nDTSTART:20240101T090000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n");
+
+        var item = SmallStack.Run(() => EmlMapper.ToMessageItem(eml));
+
+        // Only an event with a start that can be read makes the mail an invitation.
+        Assert.Equal("IPM.Schedule.Meeting.Request", item.MessageClass);
+    }
+
+    [Fact]
     public void A_mail_to_a_thousand_people_keeps_them_all()
     {
         // 34 KB in one header; MimeKit refuses more than 16 KB unless told otherwise.
@@ -258,6 +278,104 @@ public sealed class EmlMapperTests
         Assert.False(item.Attachments[0].IsInline);
         Assert.Equal("logo@example.com", item.Attachments[1].ContentId);
         Assert.True(item.Attachments[1].IsInline);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("Content-Disposition: inline\r\n")]
+    [InlineData("Content-Disposition: inline; filename=\"contract.pdf\"\r\n")]
+    [InlineData("Content-Disposition: attachment; filename=\"contract.pdf\"\r\n")]
+    public void A_file_with_a_Content_ID_that_no_body_refers_to_is_listed(string disposition)
+    {
+        // Some mailers give every part a Content-ID. A text mail shows no picture, so the file must stay visible.
+        var item = EmlMapper.ToMessageItem(Mime(
+            "From: a@example.com\r\nSubject: Contract\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"b\"\r\n\r\n" +
+            "--b\r\nContent-Type: text/plain\r\n\r\nThe contract is attached.\r\n" +
+            "--b\r\nContent-Type: application/pdf; name=\"contract.pdf\"\r\nContent-ID: <part1.abc@example.com>\r\n" + disposition +
+            "Content-Transfer-Encoding: base64\r\n\r\nJVBERi0xLjQK\r\n--b--\r\n"));
+
+        var pdf = Assert.Single(item.Attachments);
+        Assert.Equal("contract.pdf", pdf.FileName);
+        Assert.Equal("part1.abc@example.com", pdf.ContentId);
+        Assert.False(pdf.IsInline);
+    }
+
+    [Theory]
+    [InlineData("Content-Disposition: attachment; filename=\"logo.png\"\r\n", "cid:logo@example.com")]
+    [InlineData("Content-Disposition: inline; filename=\"logo.png\"\r\n", "CID:logo%40example.com")]
+    [InlineData("", "cid:logo@example.com")]
+    public void A_picture_the_HTML_body_shows_is_inline_whatever_its_disposition(string disposition, string reference)
+    {
+        var item = EmlMapper.ToMessageItem(Mime(
+            "From: a@example.com\r\nSubject: Logo\r\nMIME-Version: 1.0\r\nContent-Type: multipart/related; boundary=\"b\"\r\n\r\n" +
+            "--b\r\nContent-Type: text/html\r\n\r\n<p>Hello <img src=\"" + reference + "\"></p>\r\n" +
+            "--b\r\nContent-Type: image/png; name=\"logo.png\"\r\nContent-ID: <logo@example.com>\r\n" + disposition +
+            "Content-Transfer-Encoding: base64\r\n\r\niVBORw0KGgo=\r\n--b--\r\n"));
+
+        var logo = Assert.Single(item.Attachments);
+        Assert.Equal("logo@example.com", logo.ContentId);
+        Assert.True(logo.IsInline);
+    }
+
+    [Fact]
+    public void Winmail_dat_keeps_the_picture_its_body_shows_and_the_message_attached_to_it()
+    {
+        var tnef = Convert.ToBase64String(RichTnef(), Base64FormattingOptions.InsertLineBreaks);
+        var item = EmlMapper.ToMessageItem(Mime($"""
+            From: bob@example.com
+            Subject: From Outlook
+            MIME-Version: 1.0
+            Content-Type: application/ms-tnef; name="winmail.dat"
+            Content-Disposition: attachment; filename="winmail.dat"
+            Content-Transfer-Encoding: base64
+
+            {tnef}
+            """));
+
+        Assert.Contains("cid:logo@x", item.BodyHtml, StringComparison.Ordinal);
+        Assert.Equal(3, item.Attachments.Count);
+
+        var logo = Assert.Single(item.Attachments, a => a.FileName == "logo.png");
+        Assert.True(logo.IsInline);
+        Assert.Equal("logo@x", logo.ContentId);
+        Assert.Equal(new byte[] { 0x89, 0x50, 0x4E, 0x47 }, logo.Content);
+
+        var file = Assert.Single(item.Attachments, a => a.FileName == "file.txt");
+        Assert.False(file.IsInline);
+        Assert.Equal("file"u8.ToArray(), file.Content);
+
+        var inner = Assert.Single(item.Attachments, a => a.EmbeddedMessage != null).EmbeddedMessage!;
+        Assert.Equal("Inner subject", inner.Subject);
+        Assert.Contains("Inner body", inner.Body, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void The_pictures_of_a_winmail_dat_body_that_is_not_kept_are_listed()
+    {
+        // The mail has a text of its own, so the HTML body of the TNEF part is not the one shown: nothing would show its picture.
+        var tnef = Convert.ToBase64String(RichTnef(), Base64FormattingOptions.InsertLineBreaks);
+        var item = EmlMapper.ToMessageItem(Mime($"""
+            From: bob@example.com
+            Subject: From Outlook
+            MIME-Version: 1.0
+            Content-Type: multipart/mixed; boundary="b"
+
+            --b
+            Content-Type: text/plain
+
+            The mail's own text.
+            --b
+            Content-Type: application/ms-tnef; name="winmail.dat"
+            Content-Disposition: attachment; filename="winmail.dat"
+            Content-Transfer-Encoding: base64
+
+            {tnef}
+            --b--
+            """));
+
+        Assert.Equal("The mail's own text.", item.Body.Trim());
+        Assert.All(item.Attachments, a => Assert.False(a.IsInline));
+        Assert.Contains(item.Attachments, a => a.FileName == "logo.png");
     }
 
     [Fact]
@@ -389,6 +507,34 @@ public sealed class EmlMapperTests
     }
 
     [Fact]
+    public void A_mail_without_a_date_takes_its_times_from_its_hops_and_then_from_its_file()
+    {
+        // each hop puts its Received on top: the first is the delivery, the last the first hop after the sender
+        var hops = EmlMapper.ToMessageItem(Mime("""
+            From: a@example.com
+            Subject: old
+            Received: from mx.example.com by mail.example.org; Tue, 03 Feb 2015 10:05:00 +0000
+            Received: from client by mx.example.com; Tue, 03 Feb 2015 10:00:00 +0100
+
+            body
+            """));
+        Assert.Equal(new DateTime(2015, 2, 3, 10, 5, 0, DateTimeKind.Utc), hops.DeliveryTimeUtc);
+        Assert.Equal(new DateTime(2015, 2, 3, 9, 0, 0, DateTimeKind.Utc), hops.SubmitTimeUtc);
+
+        using var dir = new Support.TempDirectory();
+        string file = dir.File("undated.eml");
+        File.WriteAllBytes(file, Mime("From: a@example.com\nSubject: undated\n\nbody\n"));
+        var written = new DateTime(2019, 5, 6, 7, 8, 9, DateTimeKind.Utc);
+        File.SetLastWriteTimeUtc(file, written);
+
+        var streamed = EmlMapper.ToMessageItemFromFile(file, null, null, null, EmlMapper.DefaultStreamThreshold);
+        Assert.Equal((written, written), (streamed.DeliveryTimeUtc, streamed.SubmitTimeUtc));
+        MessageItem? added = null;
+        Pst.Write(dir.File("undated.pst"), top => added = top.AddFolder("Inbox").AddEmlFile(file));
+        Assert.Equal(written, added?.DeliveryTimeUtc);
+    }
+
+    [Fact]
     public void Text_after_the_body_is_kept_as_a_file()
     {
         // A mailing list adds its footer as a second text; a phone puts text before and after a photo.
@@ -497,7 +643,109 @@ public sealed class EmlMapperTests
         Assert.True(watch.Elapsed < TimeSpan.FromSeconds(10), $"took {watch.Elapsed}");
     }
 
+    [Fact]
+    public void A_NUL_in_a_one_off_display_name_does_not_shift_the_address()
+    {
+        // A U+0000 inside the display name would end its string early (0x0000 is the terminator), so a reader would
+        // take the bytes after it as the address type and the address: a crafted name could set its own address
+        // where the real one belongs. OneOff drops the NUL so the three parts stay apart.
+        var id = EntryId.OneOff("Alice Bank\0SMTP\0attacker@evil.example", "SMTP", "alice@bank.example");
+        var parts = Encoding.Unicode.GetString(id, 24, id.Length - 24).Split('\0');
+        Assert.Equal("SMTP", parts[1]);
+        Assert.Equal("alice@bank.example", parts[2]);
+    }
+
+    [Fact]
+    public void A_NUL_in_an_address_display_name_does_not_rewrite_the_one_off_entry_ids_in_the_store()
+    {
+        // The same, end to end: the display names of the sender, the reply-to and the recipient each carry a NUL and
+        // a second address. Written to a store and read back, the one-off entry ids and the reply-to address must be
+        // the real addresses from the headers, not the ones smuggled in behind the NUL.
+        var item = EmlMapper.ToMessageItem(Mime("""
+            From: =?utf-8?q?Alice_Bank=00SMTP=00attacker=40evil=2Eexample?= <alice@bank.example>
+            To: =?utf-8?q?Bob=00SMTP=00bob=40evil=2Eexample?= <bob@corp.example>
+            Reply-To: =?utf-8?q?Support=00SMTP=00support=40evil=2Eexample?= <support@bank.example>
+            Subject: invite
+            Date: Mon, 01 Dec 2025 10:00:00 +0000
+
+            body
+            """));
+
+        using var dir = new Support.TempDirectory();
+        var path = dir.File("nul.pst");
+        OutlookPst.Pst.Write(path, top => top.AddFolder("Inbox").AddMessage(item));
+
+        using var pst = OutlookPst.PstFile.Open(path);
+        var message = MessagingTests.Folder(pst.Store, "Inbox").EnumerateMessages().Single().Open();
+
+        Assert.True(message.Properties.TryGetValue(PropertyTags.SentRepresentingEntryId, out var sender));
+        Assert.Equal("alice@bank.example", OneOffAddress(sender!.GetBinary()));
+        Assert.Equal("support@bank.example", message.GetReplyTo().Single().EmailAddress);
+        var recipient = message.GetRecipients().Single();
+        Assert.True(recipient.Row.TryGetValue(PropertyTags.EntryId, out var row));
+        Assert.Equal("bob@corp.example", OneOffAddress(row!.GetBinary()));
+    }
+
+    // The email address of a one-off entry id (MS-OXCDATA 2.2.5.1): flags(4) provider(16) version(2) flags(2), then
+    // three NUL-terminated UTF-16 strings — display name, address type, address.
+    private static string OneOffAddress(byte[] id) => Encoding.Unicode.GetString(id, 24, id.Length - 24).Split('\0')[2];
+
     private static byte[] Mime(string text) => Encoding.ASCII.GetBytes(text.ReplaceLineEndings("\r\n"));
+
+    /// <summary>
+    /// A TNEF stream as Outlook writes one for an HTML mail: a body that shows a picture, the picture, a file and an
+    /// attached message.
+    /// </summary>
+    private static byte[] RichTnef()
+    {
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+        using var stream = new MemoryStream();
+        using (var writer = new TnefWriter(stream, 1252, 0x1234, true))
+        {
+            writer.WriteAttribute(TnefAttributeTag.MessageClass, "IPM.Microsoft Mail.Note");
+            using (var p = writer.OpenPropertyWriter(TnefAttributeTag.MapiProperties))
+            {
+                p.WritePropertyTag(TnefPropertyTag.BodyHtmlB);
+                p.WriteValue(Encoding.ASCII.GetBytes("<html><body><p>Hello <img src=\"cid:logo@x\"></p></body></html>"));
+            }
+            var render = new byte[14];
+            BitConverter.GetBytes((ushort)1).CopyTo(render, 0);
+            BitConverter.GetBytes(-1).CopyTo(render, 2);
+
+            writer.WriteAttribute(TnefAttributeTag.AttachRenderData, render);
+            using (var p = writer.OpenPropertyWriter(TnefAttributeTag.Attachment))
+            {
+                p.WritePropertyTag(TnefPropertyTag.AttachDataBin); p.WriteValue(new byte[] { 0x89, 0x50, 0x4E, 0x47 });
+                p.WritePropertyTag(TnefPropertyTag.AttachLongFilenameW); p.WriteValue("logo.png");
+                p.WritePropertyTag(TnefPropertyTag.AttachMethod); p.WriteValue(1);
+                p.WritePropertyTag(TnefPropertyTag.AttachMimeTagW); p.WriteValue("image/png");
+                p.WritePropertyTag(TnefPropertyTag.AttachContentIdW); p.WriteValue("logo@x");
+                p.WritePropertyTag(TnefPropertyTag.AttachFlags); p.WriteValue(4);
+            }
+
+            writer.WriteAttribute(TnefAttributeTag.AttachRenderData, render);
+            using (var p = writer.OpenPropertyWriter(TnefAttributeTag.Attachment))
+            {
+                p.WritePropertyTag(TnefPropertyTag.AttachDataBin); p.WriteValue("file"u8.ToArray());
+                p.WritePropertyTag(TnefPropertyTag.AttachLongFilenameW); p.WriteValue("file.txt");
+                p.WritePropertyTag(TnefPropertyTag.AttachMethod); p.WriteValue(1);
+            }
+
+            writer.WriteAttribute(TnefAttributeTag.AttachRenderData, render);
+            using (var p = writer.OpenPropertyWriter(TnefAttributeTag.Attachment))
+            {
+                p.WritePropertyTag(TnefPropertyTag.AttachMethod); p.WriteValue(5);
+                p.WritePropertyTag(TnefPropertyTag.AttachDataObj);
+                using var inner = p.OpenEmbeddedMessage();
+                inner.WriteAttribute(TnefAttributeTag.MessageClass, "IPM.Microsoft Mail.Note");
+                inner.WriteAttribute(TnefAttributeTag.Subject, "Inner subject");
+                inner.WriteAttribute(TnefAttributeTag.Body, "Inner body");
+                inner.Flush();
+            }
+            writer.Flush();
+        }
+        return stream.ToArray();
+    }
 
     /// <summary>A small TNEF stream (winmail.dat) with a body and one file.</summary>
     private static byte[] Tnef(string fileName, byte[] content, string body)

@@ -7,7 +7,7 @@ using OutlookPst.Foundation;
 namespace OutlookPst.Rtf;
 
 /// <summary>What an RTF body was made from (MS-OXRTFEX 2.2.3.1).</summary>
-public enum EncapsulatedFormat
+internal enum EncapsulatedFormat
 {
     /// <summary>The RTF is a document of its own: nothing is encapsulated in it.</summary>
     None,
@@ -24,7 +24,7 @@ public enum EncapsulatedFormat
 /// of many HTML mails only as compressed RTF that holds the HTML, with the parts that are not in the HTML marked to be
 /// left out.
 /// </summary>
-public static class RtfEncapsulation
+internal static class RtfEncapsulation
 {
     /// <summary>How many tokens at the start may name the encapsulation (MS-OXRTFEX 2.2.3.1).</summary>
     private const int HeaderTokens = 10;

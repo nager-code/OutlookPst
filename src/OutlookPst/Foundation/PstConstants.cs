@@ -3,7 +3,7 @@ namespace OutlookPst.Foundation;
 /// <summary>
 /// Page types (<c>ptype</c>) stored in a PAGETRAILER. MS-PST 2.2.2.7.1.
 /// </summary>
-public enum PageType : byte
+internal enum PageType : byte
 {
     /// <summary>Block BTree page.</summary>
     Bbt = 0x80,
@@ -24,7 +24,7 @@ public enum PageType : byte
 /// <summary>
 /// Layout constants for the Unicode (64-bit) PST file format. MS-PST 2.2.2.x.
 /// </summary>
-public static class PstConstants
+internal static class PstConstants
 {
     /// <summary>Magic value at the start of the header: "!BDN".</summary>
     public const uint Magic = 0x4E444221; // little-endian bytes 21 42 44 4E -> '!','B','D','N'
@@ -124,14 +124,35 @@ public static class PstConstants
     public const int AMapsPerFPMap = 31744;
 
     /// <summary>
-    /// Maximum AMap regions per single file (about 47 GB), just under the 50 GB at which Outlook stops
-    /// accepting a data file. A 20 GB file was opened in Outlook and scanned; larger files follow the
-    /// same map cadence but have not been opened in Outlook.
+    /// Maximum AMap regions the items of a single file may fill (about 47.7 GB). Completing the file may add
+    /// <see cref="CompletionReserveRegions"/> more, so that a file stays under the 47.5 GiB (51.0 GB) at which
+    /// Outlook starts to refuse new items in a data file by default (WarnLargeFileSize) and well under the 50 GiB
+    /// it accepts at most (MaxLargeFileSize). A 20 GB file was opened in Outlook and scanned; larger files follow
+    /// the same map cadence but have not been opened in Outlook.
     /// </summary>
     public const int MaxAMapRegions = 188000;
 
-    /// <summary>The hard byte ceiling for a single file: <see cref="MaxAMapRegions"/> × <see cref="AMapSpan"/>
-    /// (≈ 47 GB). Streaming sessions roll into a new numbered part well before this; it is only a
-    /// backstop for outputs that can't roll (a caller-owned stream, or a single item larger than a part).</summary>
-    public const long MaxSingleFileBytes = (long)MaxAMapRegions * AMapSpan; // ~3,555,328,000
+    /// <summary>
+    /// The regions kept for completing a file beyond <see cref="MaxAMapRegions"/> (about 2 GB): the folders, their
+    /// tables and the B-trees are written when a file is completed, after its items. An export rolls into the
+    /// next part before it needs them; they keep a file whole that was estimated short.
+    /// </summary>
+    internal const int CompletionReserveRegions = MaxAMapRegions / CompletionReserveDivisor;
+
+    // The reserve for completing a file is this part of the regions its items may fill, also with fewer of them.
+    internal const int CompletionReserveDivisor = 24;
+
+    /// <summary>The bytes the items of a single file may fill: <see cref="MaxAMapRegions"/> × <see cref="AMapSpan"/>
+    /// (47,742,976,000). Streaming sessions roll into a new numbered part before an item, with what completing
+    /// the part writes, would go past it; it is a backstop for outputs that can't roll (a caller-owned
+    /// stream).</summary>
+    public const long MaxSingleFileBytes = (long)MaxAMapRegions * AMapSpan;
+
+    /// <summary>
+    /// How deep messages may be attached to messages: the writer refuses an item that nests deeper, and the reader
+    /// and the copy of a file go as deep. Mail nests a forward or two; deeper than this only a damaged or made-up
+    /// file goes, one whose attachments lead back to a message they belong to, which a reader that follows them
+    /// would follow for ever.
+    /// </summary>
+    public const int MaxAttachedMessageDepth = 64;
 }
