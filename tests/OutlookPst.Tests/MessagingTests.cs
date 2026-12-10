@@ -531,6 +531,38 @@ public sealed class MessagingTests : IDisposable
             Assert.Equal(0, ApiWalker.Walk(pst).Damaged);
     }
 
+    [Fact]
+    public void Cached_collections_are_handed_out_read_only_so_a_cast_cannot_change_them()
+    {
+        using var pst = PstFile.Open(Mixed());
+        var inbox = Folder(pst.Store, "Inbox");
+        var message = inbox.EnumerateMessages().Single(s => s.Subject == "Invoice März").Open();
+
+        // Attachments, recipients and subfolders come back as read-only collections, not the cached List: a cast
+        // back to List throws, so one caller cannot clear or reorder what every later caller of the object sees.
+        var attachments = message.GetAttachments();
+        Assert.Equal(2, attachments.Count);
+        Assert.Throws<InvalidCastException>(() => (List<PstAttachment>)attachments);
+        Assert.Equal(2, message.GetAttachments().Count);
+
+        var recipients = message.GetRecipients();
+        int recipientCount = recipients.Count;
+        Assert.Throws<InvalidCastException>(() => (List<PstRecipient>)recipients);
+        Assert.Equal(recipientCount, message.GetRecipients().Count);
+
+        var folders = inbox.GetFolders();
+        int folderCount = folders.Count;
+        Assert.Throws<InvalidCastException>(() => (List<PstFolder>)folders);
+        Assert.Equal(folderCount, inbox.GetFolders().Count);
+
+        // The file's named-property map and a table's columns are not handed out as their backing store either.
+        var entries = pst.NamedProperties.Entries;
+        Assert.Throws<InvalidCastException>(() => (Dictionary<ushort, PropertyName>)entries);
+
+        var row = inbox.EnumerateMessages().First().Row;
+        Assert.Throws<InvalidCastException>(() => (TableColumn[])row.Table.Columns);
+    }
+
     private string Mixed()
     {
         var path = _dir.File("mixed.pst");

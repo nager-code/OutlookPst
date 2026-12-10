@@ -51,6 +51,13 @@ public sealed class PstFile : IDisposable
     }
 
     /// <summary>Opens the file at <paramref name="path"/> for reading.</summary>
+    /// <remarks>
+    /// The file is opened so that another process may still open, change or delete it. The reader holds no fixed
+    /// copy, so a change another process makes with valid checksums can become visible between reads, block by
+    /// block; a sequence that reads the same place twice may see two different values. For a view that cannot change
+    /// under the reader, use <see cref="OutlookPst.Inspection.PstReport.Create(string, OutlookPst.Inspection.PstReportOptions)"/> (it opens with
+    /// <see cref="System.IO.FileShare.Read"/>) or read from a copy or an in-memory stream.
+    /// </remarks>
     /// <exception cref="PstFormatException">The file is not a PST or OST file, or its header is damaged.</exception>
     public static PstFile Open(string path, PstReadOptions? options = null)
     {
@@ -58,10 +65,23 @@ public sealed class PstFile : IDisposable
         return new PstFile(PstSource.OpenFile(path), options ?? PstReadOptions.Default);
     }
 
+    // Opens the file at a path and lets other processes only do what `share` allows while it is open. FileShare.Read
+    // keeps the bytes from changing under the reader, for a report whose result (and hash) must match one file.
+    internal static PstFile Open(string path, System.IO.FileShare share, PstReadOptions? options = null)
+    {
+        if (path == null) throw new ArgumentNullException(nameof(path));
+        return new PstFile(PstSource.OpenFile(path, share), options ?? PstReadOptions.Default);
+    }
+
     /// <summary>
     /// Reads a file from a readable, seekable stream. The stream is disposed with the file unless
     /// <paramref name="leaveOpen"/> is true; reads from several threads take turns on it.
     /// </summary>
+    /// <remarks>
+    /// The reader holds no fixed copy of the stream's bytes: if something else changes them while the file is open,
+    /// a later read can see the change, block by block, so two reads of the same place may differ. Pass a stream
+    /// nothing else writes (for instance a <see cref="System.IO.MemoryStream"/> over a snapshot) for a stable view.
+    /// </remarks>
     /// <exception cref="PstFormatException">The data is not a PST or OST file, or its header is damaged.</exception>
     public static PstFile Open(Stream stream, bool leaveOpen = false, PstReadOptions? options = null) =>
         new PstFile(PstSource.FromStream(stream, leaveOpen), options ?? PstReadOptions.Default);

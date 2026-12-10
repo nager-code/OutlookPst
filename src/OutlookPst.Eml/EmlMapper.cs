@@ -29,6 +29,28 @@ public static class EmlMapper
     /// </summary>
     public const int MaxAttachedMessageDepth = 32;
 
+    /// <summary>
+    /// The most recipients kept as rows on a converted message. A mail with more is still converted; the overflow
+    /// stays in the transport headers (which hold the full To/Cc/Bcc lists), so nothing is lost. The cap bounds the
+    /// memory a single mail costs when it is written: without it a mail with a million addresses builds a million rows.
+    /// </summary>
+    public const int MaxRecipients = 10_000;
+
+    /// <summary>
+    /// The most attachments kept on a converted message — files, inline pictures, attached messages and the parts
+    /// unpacked from a <c>winmail.dat</c>. A mail with more is still converted; the rest are left out. The cap bounds
+    /// the memory a single mail costs when it is written.
+    /// </summary>
+    public const int MaxAttachments = 10_000;
+
+    /// <summary>
+    /// The most bytes one converted message may gain from unpacking <c>winmail.dat</c> (TNEF) parts, counted across
+    /// the whole message and the messages attached below it. A <c>winmail.dat</c> nested inside <c>winmail.dat</c>
+    /// otherwise re-expands the same bytes at every level; past this budget the deeper parts are left packed, so the
+    /// memory a single mail costs stays bounded. Legitimate rich mail is far below it.
+    /// </summary>
+    public const long MaxTnefBytes = 128L * 1024 * 1024;
+
     // MimeKit refuses a header longer than 16 KB unless told otherwise; the To of a mail to a few hundred people
     // is longer than that.
     private static readonly ParserOptions Options = CreateOptions();
@@ -50,6 +72,8 @@ public static class EmlMapper
     /// the first one says (the last hop) and sent when the last one says (the first hop). Without those
     /// it gets the time it is read.
     /// </remarks>
+    /// <exception cref="ArgumentNullException"><paramref name="eml"/> is null.</exception>
+    /// <exception cref="System.FormatException">The bytes are not a well-formed RFC822/MIME message (MimeKit cannot parse them, e.g. empty input, random bytes, or a header past its size limit).</exception>
     public static MessageItem ToMessageItem(byte[] eml, DateTime? receivedUtc = null, DateTime? sentUtc = null, int? flags = null) =>
         ToMessageItem(eml, receivedUtc, sentUtc, flags, fileTime: null);
 
@@ -66,6 +90,7 @@ public static class EmlMapper
     /// Maps an already-parsed <see cref="MimeMessage"/> to a <see cref="MessageItem"/>. The attachments
     /// are copied, so the message can be disposed as soon as this returns.
     /// </summary>
+    /// <exception cref="ArgumentNullException"><paramref name="mime"/> is null.</exception>
     public static MessageItem ToMessageItem(MimeMessage mime, DateTime? receivedUtc = null, DateTime? sentUtc = null, int? flags = null)
     {
         if (mime == null) throw new ArgumentNullException(nameof(mime));
@@ -73,10 +98,11 @@ public static class EmlMapper
     }
 
     // depth: how many messages this one is attached below.
-    private static MessageItem ToMessageItem(MimeMessage mime, DateTime? receivedUtc, DateTime? sentUtc, int? flags, int depth, DateTime? fileTime = null)
+    private static MessageItem ToMessageItem(MimeMessage mime, DateTime? receivedUtc, DateTime? sentUtc, int? flags, int depth, DateTime? fileTime = null, TnefBudget? budget = null)
     {
+        budget ??= new TnefBudget(MaxTnefBytes);
         var msg = MapWithoutAttachments(mime, receivedUtc, sentUtc, flags, fileTime);
-        AddAttachments(msg, mime, (part, inline, index) => ToAttachment(part, inline, Decode(part)), depth);
+        AddAttachments(msg, mime, (part, inline, index) => ToAttachment(part, inline, Decode(part)), depth, budget);
         return msg;
     }
 
@@ -84,7 +110,7 @@ public static class EmlMapper
     // thing, the protected content itself; otherwise each attached file, each attached message and
     // each picture the body shows becomes an attachment, and a TNEF part ("winmail.dat") is opened
     // up into the attachments it wraps.
-    private static void AddAttachments(MessageItem msg, MimeMessage mime, Func<MimePart, bool, int, AttachmentItem> mapFile, int depth = 0)
+    private static void AddAttachments(MessageItem msg, MimeMessage mime, Func<MimePart, bool, int, AttachmentItem> mapFile, int depth, TnefBudget budget)
     {
         if (AddProtectedContent(msg, mime)) return;
 
@@ -92,14 +118,15 @@ public static class EmlMapper
         bool isMeeting = msg.MessageClass.StartsWith("IPM.Schedule.Meeting", StringComparison.OrdinalIgnoreCase);
         for (int i = 0; i < entities.Count; i++)
         {
+            if (msg.Attachments.Count >= MaxAttachments) break;
             var (entity, inline) = entities[i];
             // The calendar of an invitation is what made the mail a meeting; it is not a file of it as well.
             if (isMeeting && entity is TextPart calendar && calendar.ContentType.IsMimeType("text", "calendar") && string.IsNullOrEmpty(calendar.FileName))
                 continue;
             if (entity is MessagePart attached)
-                msg.Attachments.Add(ToAttachment(attached, depth));
+                msg.Attachments.Add(ToAttachment(attached, depth, budget));
             else if (entity is MimeKit.Tnef.TnefPart tnef)
-                AddTnef(msg, tnef, depth);
+                AddTnef(msg, tnef, depth, budget);
             else
                 msg.Attachments.Add(mapFile((MimePart)entity, inline, i));
         }
@@ -132,20 +159,31 @@ public static class EmlMapper
 
     // TNEF is Outlook's own wrapping of a rich message; what matters in it are the files, pictures and
     // messages it carries and, when the mail has no body of its own, the body.
-    private static void AddTnef(MessageItem msg, MimeKit.Tnef.TnefPart tnef, int depth)
+    private static void AddTnef(MessageItem msg, MimeKit.Tnef.TnefPart tnef, int depth, TnefBudget budget)
     {
+        // Count the winmail.dat's decoded size against the per-message budget before unpacking it. A winmail.dat
+        // nested inside winmail.dat decodes the same bytes again at every level, so without a budget the memory a
+        // single mail costs grows with the nesting; once the budget is spent the part is kept packed as the file it
+        // arrived as, and unpacking (and the recursion into it) stops.
+        byte[] rawTnef = Decode(tnef);
+        if (!budget.TryTake(rawTnef.Length))
+        {
+            msg.Attachments.Add(ToAttachment(tnef, false, rawTnef));
+            return;
+        }
+
         MimeKit.Tnef.TnefConversionResult converted;
         try
         {
             // MimeKit 5: the TNEF message is loaded first and then converted (was TnefPart.ConvertToMessage).
             // A message attached inside comes out as a message, not as the TNEF stream it is stored as.
             using var tnefMessage = tnef.LoadTnefMessage(null, System.Threading.CancellationToken.None);
-            converted = tnefMessage.ConvertToMime(new MimeKit.Tnef.TnefConversionOptions { ConvertEmbeddedMessages = true }, System.Threading.CancellationToken.None);
+            converted = tnefMessage.ConvertToMime(new MimeKit.Tnef.TnefConversionOptions { ConvertEmbeddedMessages = false }, System.Threading.CancellationToken.None);
         }
         catch (Exception)
         {
             // Not readable as TNEF: keep the part as the file it arrived as.
-            msg.Attachments.Add(ToAttachment(tnef, false, Decode(tnef)));
+            msg.Attachments.Add(ToAttachment(tnef, false, rawTnef));
             return;
         }
 
@@ -153,12 +191,14 @@ public static class EmlMapper
         {
             var unwrapped = converted.Message;
             // The parts are taken as those of any other mail: files, the pictures the body shows (inline when the
-            // body refers to them) and attached messages. A TNEF part inside is kept as the file it is.
+            // body refers to them) and attached messages. A message attached inside is stored as TNEF of its own
+            // (ConvertEmbeddedMessages is off, so MimeKit hands it back packed rather than opening every level in
+            // one go); it is opened one level, as an attached message, below.
             var entities = unwrapped.Body == null ? new List<(MimeEntity Entity, bool Inline)>() : AttachmentEntities(unwrapped);
             // Nothing came out of it: keep the part as the file it arrived as, so nothing is lost.
             if (unwrapped.TextBody == null && unwrapped.HtmlBody == null && entities.Count == 0)
             {
-                msg.Attachments.Add(ToAttachment(tnef, false, Decode(tnef)));
+                msg.Attachments.Add(ToAttachment(tnef, false, rawTnef));
                 return;
             }
 
@@ -171,11 +211,49 @@ public static class EmlMapper
             }
             foreach (var (entity, inline) in entities)
             {
+                if (msg.Attachments.Count >= MaxAttachments) break;
                 if (entity is MessagePart attached)
-                    msg.Attachments.Add(ToAttachment(attached, depth));
+                    msg.Attachments.Add(ToAttachment(attached, depth, budget));
+                else if (entity is MimeKit.Tnef.TnefPart nestedTnef)
+                    msg.Attachments.Add(ToEmbeddedTnefMessage(nestedTnef, depth, budget));
                 else if (entity is MimePart part)
                     msg.Attachments.Add(ToAttachment(part, inline && bodyKept, Decode(part)));
             }
+        }
+    }
+
+    // A winmail.dat carried inside a winmail.dat is a message attached to this one; it becomes an attached message,
+    // as it would have had it travelled as message/rfc822. Its decoded size is counted against the per-message TNEF
+    // budget before it is opened, and it is opened only one level: the message attached below it is itself a winmail.dat
+    // that this handles again, one level per step. Once the budget is spent, or below the attached-message depth limit,
+    // it is kept packed as the file it arrived as, so nothing of it is lost and nesting cannot drive the memory a single
+    // mail costs — nor the depth of the recursion — without end.
+    private static AttachmentItem ToEmbeddedTnefMessage(MimeKit.Tnef.TnefPart tnef, int depth, TnefBudget budget)
+    {
+        byte[] rawTnef = Decode(tnef);
+        if (depth >= MaxAttachedMessageDepth || !budget.TryTake(rawTnef.Length))
+            return ToAttachment(tnef, false, rawTnef);
+
+        MimeKit.Tnef.TnefConversionResult converted;
+        try
+        {
+            using var tnefMessage = tnef.LoadTnefMessage(null, System.Threading.CancellationToken.None);
+            converted = tnefMessage.ConvertToMime(new MimeKit.Tnef.TnefConversionOptions { ConvertEmbeddedMessages = false }, System.Threading.CancellationToken.None);
+        }
+        catch (Exception)
+        {
+            return ToAttachment(tnef, false, rawTnef);
+        }
+
+        using (converted)
+        {
+            var inner = ToMessageItem(converted.Message, null, null, null, depth + 1, budget: budget);
+            string subject = inner.Subject.Trim();
+            return new AttachmentItem
+            {
+                FileName = subject.Length > 0 ? subject : "Attached message",
+                EmbeddedMessage = inner,
+            };
         }
     }
 
@@ -275,6 +353,8 @@ public static class EmlMapper
     /// <see cref="ToMessageItem(byte[], DateTime?, DateTime?, int?)"/>, and without those from the time
     /// the file was last written.
     /// </remarks>
+    /// <exception cref="ArgumentNullException"><paramref name="path"/> is null.</exception>
+    /// <exception cref="System.FormatException">The file is not a well-formed RFC822/MIME message (MimeKit cannot parse it, e.g. an empty file, random bytes, or a header past its size limit).</exception>
     public static MessageItem ToMessageItemFromFile(string path, DateTime? receivedUtc, DateTime? sentUtc, int? flags, long streamAttachmentsOver)
     {
         if (path == null) throw new ArgumentNullException(nameof(path));
@@ -288,6 +368,7 @@ public static class EmlMapper
         DateTime fileWritten = File.GetLastWriteTimeUtc(path);
 
         var msg = MapWithoutAttachments(mime, receivedUtc, sentUtc, flags, fileWritten);
+        var budget = new TnefBudget(MaxTnefBytes);
         AddAttachments(msg, mime, (part, inline, index) =>
         {
             // Decoded, a part is never longer than as it stands in the file, so one that is short there is
@@ -314,7 +395,7 @@ public static class EmlMapper
                 attachment.OpenContent = () => OpenAttachmentFromFile(path, index);
             }
             return attachment;
-        });
+        }, depth: 0, budget);
         return msg;
     }
 
@@ -559,7 +640,7 @@ public static class EmlMapper
 
     // An attached message becomes a message inside the attachment, which Outlook opens as one.
     // Below MaxAttachedMessageDepth it stays the file it is, so nothing of it is lost and nothing recurses.
-    private static AttachmentItem ToAttachment(MessagePart attached, int depth)
+    private static AttachmentItem ToAttachment(MessagePart attached, int depth, TnefBudget budget)
     {
         if (attached.Message != null && depth >= MaxAttachedMessageDepth)
         {
@@ -574,7 +655,7 @@ public static class EmlMapper
             };
         }
 
-        var inner = attached.Message != null ? ToMessageItem(attached.Message, null, null, null, depth + 1) : new MessageItem();
+        var inner = attached.Message != null ? ToMessageItem(attached.Message, null, null, null, depth + 1, budget: budget) : new MessageItem();
         return new AttachmentItem
         {
             FileName = inner.Subject.Trim().Length > 0 ? inner.Subject.Trim() : "Attached message",
@@ -700,6 +781,7 @@ public static class EmlMapper
         if (list == null) return;
         foreach (var mailbox in list.Mailboxes)
         {
+            if (msg.Recipients.Count >= MaxRecipients) break; // the rest stay in the transport headers
             msg.Recipients.Add(new RecipientItem
             {
                 DisplayName = DisplayNameOf(mailbox),
@@ -809,6 +891,24 @@ public static class EmlMapper
                 foreach (var owned in _owned) owned.Dispose();
             }
             base.Dispose(disposing);
+        }
+    }
+
+    // Caps the bytes one converted message may gain from unpacking winmail.dat parts (TNEF), counted across the
+    // whole message tree so nested winmail.dat cannot re-expand the same bytes without end. Not thread-safe: a
+    // conversion runs on one thread.
+    private sealed class TnefBudget
+    {
+        private long _remaining;
+
+        public TnefBudget(long bytes) => _remaining = bytes;
+
+        // Takes `count` bytes if that many are left, and says so; takes nothing and says no if they would not fit.
+        public bool TryTake(long count)
+        {
+            if (count < 0 || count > _remaining) return false;
+            _remaining -= count;
+            return true;
         }
     }
 }

@@ -114,8 +114,13 @@ public static class IcalMapper
     /// <param name="timeZone">The zone of the task list the task goes into; see <see cref="Parse(string, TimeZoneInfo)"/>.</param>
     public static TaskItem ToTaskItem(string ics, TimeZoneInfo? timeZone = null) => Parse(ics, timeZone).Task ?? new TaskItem();
 
-    /// <summary>True if the stream contains a VTODO (vs a VEVENT).</summary>
-    public static bool IsTask(string ics) => ics.Contains("BEGIN:VTODO", StringComparison.OrdinalIgnoreCase);
+    /// <summary>True if the text contains a VTODO (vs a VEVENT).</summary>
+    /// <exception cref="ArgumentNullException"><paramref name="ics"/> is null.</exception>
+    public static bool IsTask(string ics)
+    {
+        ArgumentNullException.ThrowIfNull(ics);
+        return ics.Contains("BEGIN:VTODO", StringComparison.OrdinalIgnoreCase);
+    }
 
     /// <summary>Parses an .ics byte buffer.</summary>
     /// <param name="ics">The file.</param>

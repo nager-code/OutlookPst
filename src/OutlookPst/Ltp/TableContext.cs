@@ -83,7 +83,7 @@ public sealed class TableContext
         Node = node;
         _heap = heap;
         _rowIndex = rowIndex;
-        Columns = columns;
+        Columns = Array.AsReadOnly(columns); // read-only, so a caller cannot cast it to the array and overwrite a column
         RowSize = rowSize;
         _cebOffset = cebOffset;
         _heapRows = heapRows;

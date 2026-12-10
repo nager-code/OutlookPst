@@ -81,3 +81,18 @@ The findings of the security review in `docs/security-review-2026-12.md`:
   feed, so a package of the same name appearing on nuget.org cannot be pulled in its place.
 - The release workflow builds the packages in a job that cannot write packages and publishes them from a separate
   tag-only job that builds nothing; its checkouts keep no credentials and its actions are pinned by commit.
+- Converting a MIME mail keeps at most 10,000 recipient rows and 10,000 attachments on one message; the remaining
+  recipients stay in the transport headers (nothing is lost) and extra parts are left out, so a single mail that
+  names hundreds of thousands of addresses or parts no longer costs gigabytes to convert and write.
+- `IcalMapper.IsTask` throws the documented `ArgumentNullException` for a null argument instead of a
+  `NullReferenceException`, and the public `EmlMapper` conversion methods now document the `ArgumentNullException`
+  and `FormatException` they can throw.
+- A message's cached attachments and recipients, a folder's subfolders, a table's columns and the named-property
+  map's entries are handed out read-only, so one caller can no longer cast the result back to the backing list or
+  dictionary and clear it or rewrite names for every later reader of the same file.
+- `PstReport.Create` opens the file denying other writers (`FileShare.Read`), and `PstFile.Open` has an overload
+  that chooses the share mode; both `Open` overloads document that a concurrent writer's changes become visible
+  only block by block.
+- A `winmail.dat` nested inside `winmail.dat` is opened one level at a time, and the decoded bytes of each level
+  are counted against a 128 MiB per-message budget, so deep nesting leaves the deeper levels packed instead of
+  re-decoding the same content at every level without bound.

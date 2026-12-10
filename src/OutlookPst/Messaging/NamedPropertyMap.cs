@@ -1,6 +1,7 @@
 using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text;
 using OutlookPst.Foundation;
 using OutlookPst.Ltp;
@@ -82,7 +83,9 @@ public sealed class NamedPropertyMap
     public int Count => _names.Count;
 
     /// <summary>The property IDs and the names they stand for.</summary>
-    public IEnumerable<KeyValuePair<ushort, PropertyName>> Entries => _names;
+    // A projection, not the backing dictionary itself: a caller cannot cast it back and add, remove or replace a
+    // mapping that is then shared by everyone reading the same file.
+    public IEnumerable<KeyValuePair<ushort, PropertyName>> Entries => _names.Select(static entry => entry);
 
     /// <summary>A map without names, for a file that has none.</summary>
     public static NamedPropertyMap Empty { get; } =

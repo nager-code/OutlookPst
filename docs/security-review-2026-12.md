@@ -68,6 +68,11 @@ Jeder Befund unten ist **mit einem lauffähigen Proof of Concept auf `f770f2d` b
 | S9 | 🟢 behoben: Manifest und Zip werden unter einem zufälligen Namen mit `CreateNew` (das Manifest auf Unix nur für den Eigentümer) geschrieben und per `File.Move` über die Zieldatei gezogen; Teile öffnet `OpenPartFile` über eine Symlink-Prüfung (`RefuseSymlink`), die einen vorab gelegten Link ablehnt. So schreibt der Export nicht mehr durch einen Link auf eine fremde Datei. | `ExportSessionTests.A_resumable_manifest_does_not_follow_a_symbolic_link_planted_at_its_temp_name`, `ExportSessionTests.A_split_part_does_not_follow_a_symbolic_link_planted_at_its_name` (alter Code: das Opfer wurde durch den Link überschrieben) |
 | S12 | 🟢 behoben: Das README zeigt eine `nuget.config` mit `packageSourceMapping`, die `OutlookPst*` nur vom GitHub-Feed bezieht und alles Übrige (u. a. `MimeKit`) von nuget.org. Ein fremdes Paket gleichen Namens auf nuget.org kann die Pakete so nicht ersetzen. | Doku — `README.md` |
 | S17 | 🟢 behoben: Bauen und Veröffentlichen sind getrennt — der `pack`-Job hat nur `contents: read` und legt die `.nupkg` als Artefakt ab, ein eigener `publish`-Job mit `packages: write` läuft nur bei Tags und baut nichts. Alle Checkouts setzen `persist-credentials: false`, und die Actions sind per Commit-SHA gepinnt. | Config — `.github/workflows/ci.yml`, `fuzz.yml` |
+| S10 | 🟢 behoben: `EmlMapper` begrenzt eine konvertierte Nachricht auf `MaxRecipients` (10.000) Empfängerzeilen und `MaxAttachments` (10.000) Anhänge; überzählige Empfänger bleiben vollständig in den Transport-Headern, überzählige Teile entfallen. So baut der Writer nicht Hunderttausende Zeilen oder Teile aus einer einzigen Mail. | `ConverterLimitsTests.More_recipients_than_the_cap_are_kept_only_in_the_transport_headers`, `ConverterLimitsTests.More_mime_parts_than_the_cap_are_not_all_turned_into_attachments` (alter Code: eine Zeile je Adresse bzw. ein Anhang je Teil, hier 10.500 bzw. 10.050 statt 10.000) |
+| S13 | 🟢 behoben: `IcalMapper.IsTask` prüft sein Argument mit `ArgumentNullException.ThrowIfNull` und wirft die dokumentierte `ArgumentNullException` statt einer `NullReferenceException`; die öffentlichen `EmlMapper.ToMessageItem`-Überladungen und `ToMessageItemFromFile` dokumentieren ihre `ArgumentNullException` und `FormatException`. | `PimMapperTests.IsTask_rejects_null_with_the_documented_exception_not_a_null_reference` (alter Code: `NullReferenceException`) |
+| S14 | 🟢 behoben: `GetAttachments()`/`GetRecipients()` (`PstMessage`), `GetFolders()` (`PstFolder`) und `TableContext.Columns` geben ihre Sammlung als `ReadOnlyCollection` heraus, `NamedPropertyMap.Entries` als Projektion statt des Dictionaries; ein Cast auf die veränderbare Sammlung wirft `InvalidCastException`. So kann ein Nutzer einer `PstFile` einem anderen nicht still Anhänge oder Namen verbergen. | `MessagingTests.Cached_collections_are_handed_out_read_only_so_a_cast_cannot_change_them` (alter Code: der Cast gelang, und `Clear()` wirkte für alle späteren Leser derselben Nachricht) |
+| S15 | 🟢 behoben: `PstReport.Create(path)` öffnet die Datei mit `FileShare.Read`; `PstFile.Open` und `PstSource.OpenFile` haben eine Überladung mit wählbarem `FileShare`, und beide `Open`-Überladungen dokumentieren, dass Änderungen eines Schreibers nur blockweise sichtbar werden. Hinweis: `FileShare` ist unter Windows gegen fremde Schreiber wirksam; .NET erzwingt es unter Unix nur bei `FileShare.None`, daher ohne plattformübergreifend deterministische Sperrprobe. | Doku + API — `PstReport.cs`, `PstFile.cs`, `PstSource.cs` |
+| S16 | 🟢 behoben: `EmlMapper` wandelt TNEF mit `ConvertEmbeddedMessages = false` um und öffnet jede eingebettete `winmail.dat` selbst nur eine Ebene (`ToEmbeddedTnefMessage`), statt sie von MimeKit in einem Zug voll auspacken zu lassen; die dekodierten Bytes jeder Ebene zählen gegen ein Budget von `MaxTnefBytes` (128 MiB) je Nachricht, ab der Grenze bleibt die tiefere Ebene gepackt. So treibt eine tief verschachtelte `winmail.dat` den Speicher einer einzelnen Mail nicht mehr unbegrenzt. | `ConverterLimitsTests.A_winmail_dat_nested_inside_itself_is_not_unpacked_past_the_budget` (alter Code mit `ConvertEmbeddedMessages = true`: alle 18 Ebenen in einem Zug ausgepackt, die 8-MiB-Ebene am Grund erreicht) |
 
 ## Hoch
 
@@ -332,6 +337,13 @@ Jeder Befund unten ist **mit einem lauffähigen Proof of Concept auf `f770f2d` b
   bzw. als `.eml`-Anhang behalten. Die Grenze dokumentieren.
 * **Probe:** `SecProbeConverters`: `Fanout_peak_memory`, `Write_time_counts`,
   `An_export_session_and_a_mail_with_more_parts_than_a_SIBLOCK_addresses`.
+* 🟢 **Behoben:** `EmlMapper` hält je Nachricht höchstens `MaxRecipients` (10.000) Empfängerzeilen und
+  `MaxAttachments` (10.000) Anhänge. `AddRecipients` bricht ab der Grenze ab, sodass die übrigen Adressen nur noch in
+  den Transport-Headern stehen (vollständig, nichts geht verloren); `AddAttachments` und das Auspacken von
+  `winmail.dat` zählen gegen dieselbe Anhanggrenze. Die Mail bleibt wandelbar, aber der Writer baut keine
+  Hunderttausende Zeilen oder Teile aus einer einzigen Mail. Getestet in
+  `ConverterLimitsTests.More_recipients_than_the_cap_are_kept_only_in_the_transport_headers` und
+  `…More_mime_parts_than_the_cap_are_not_all_turned_into_attachments`.
 
 ### S11 Ein Ordner kann sich selbst als Unterordner listen
 
@@ -377,6 +389,11 @@ Jeder Befund unten ist **mit einem lauffähigen Proof of Concept auf `f770f2d` b
 * `Pst.Write` wirft bei mehr als etwa 173.400 Subnodes einer Nachricht `NotSupportedException` (siehe S10).
 * **Fix:** dokumentieren oder in eine dokumentierte Exception übersetzen; `ArgumentNullException.ThrowIfNull` in
   `IsTask`.
+* 🟢 **Behoben:** `IsTask` wirft über `ArgumentNullException.ThrowIfNull(ics)` die dokumentierte
+  `ArgumentNullException` statt der `NullReferenceException`; `EmlMapper.ToMessageItem(byte[])`,
+  `ToMessageItem(MimeMessage)` und `ToMessageItemFromFile` haben `<exception>`-Doku für `ArgumentNullException` und,
+  wo MimeKit sie durchreicht, `FormatException`. Die > 173.400 Teile aus `Pst.Write` fängt schon die Anhanggrenze aus
+  S10 ab. Getestet in `PimMapperTests.IsTask_rejects_null_with_the_documented_exception_not_a_null_reference`.
 
 ### S14 Gecachte Sammlungen werden veränderbar herausgegeben
 
@@ -394,6 +411,12 @@ Jeder Befund unten ist **mit einem lauffähigen Proof of Concept auf `f770f2d` b
   Code im selben Prozess voraus.
 * **Fix:** `ReadOnlyCollection`/`AsReadOnly()` herausgeben, `Empty` unveränderlich machen.
 * **Probe:** `SecProbeReport`: `ProbeE_arrays_and_lists_handed_out_and_what_changing_them_does`.
+* 🟢 **Behoben:** Die gecachten Sammlungen werden als `ReadOnlyCollection` herausgegeben
+  (`PstMessage.GetAttachments`/`GetRecipients`, `PstFolder.GetFolders`, `TableContext.Columns`),
+  `NamedPropertyMap.Entries` als `Select`-Projektion statt des Dictionaries; `NamedPropertyMap.Empty` teilt so kein
+  veränderbares Wörterbuch mehr. Ein Cast zurück auf `List<>`, `Dictionary<>` oder `TableColumn[]` wirft
+  `InvalidCastException`, sodass ein Nutzer einer `PstFile` einem anderen nicht still Anhänge oder Namen verbergen
+  kann. Getestet in `MessagingTests.Cached_collections_are_handed_out_read_only_so_a_cast_cannot_change_them`.
 
 ### S15 Kein fester Stand beim Lesen
 
@@ -409,6 +432,13 @@ Jeder Befund unten ist **mit einem lauffähigen Proof of Concept auf `f770f2d` b
 * **Fix:** `PstReport.Create(path)` mit `FileShare.Read` öffnen; beide `Open`-Überladungen dokumentieren, dass
   Änderungen blockweise sichtbar werden.
 * **Probe:** `SecProbeReport`: `ProbeF_streams_that_cannot_seek_or_that_change_underneath`.
+* 🟢 **Behoben:** `PstReport.Create(path)` öffnet mit `FileShare.Read`, und `PstFile.Open`/`PstSource.OpenFile` haben
+  eine Überladung mit wählbarem `FileShare`; beide öffentlichen `Open`-Überladungen dokumentieren, dass ein
+  gleichzeitiger Schreiber nur blockweise sichtbar wird. Der Standardweg `OpenFile(path)` bleibt bewusst
+  `FileShare.ReadWrite | FileShare.Delete`, damit eine von Outlook offen gehaltene Datei weiter lesbar ist; für einen
+  festen Stand wählt der Aufrufer `FileShare.Read`. Hinweis: Unter Windows hält das fremde Schreiber ab, .NET erzwingt
+  `FileShare` unter Unix aber nur bei `FileShare.None` — daher keine plattformübergreifend deterministische
+  Sperrprobe und kein Regressionstest, der das OS-Locking nachstellt (geprüft am Verhalten von .NET 10 auf Linux).
 
 ### S16 Verschachtelte `winmail.dat`
 
@@ -420,6 +450,15 @@ Jeder Befund unten ist **mit einem lauffähigen Proof of Concept auf `f770f2d` b
 * **Fix:** Inhalte zwischen den Ebenen weiterreichen statt kopieren, oder dekodierte TNEF-Bytes gegen ein Budget pro
   Nachricht zählen.
 * **Probe:** `SecProbeConverters`: `Nested_amplification_tnef_vs_rfc822`.
+* 🟢 **Behoben:** `EmlMapper` wandelt TNEF mit `ConvertEmbeddedMessages = false` um, sodass MimeKit eine eingebettete
+  `winmail.dat` nicht in einem Zug über alle Ebenen auspackt, sondern je Ebene gepackt zurückgibt; `AddTnef`
+  behandelt eine solche Ebene über `ToEmbeddedTnefMessage` als genau eine angehängte Nachricht. Die dekodierten Bytes
+  jeder Ebene zählen gegen `MaxTnefBytes` (128 MiB) je Nachricht (`TnefBudget`); ist das Budget erschöpft oder die
+  Tiefengrenze (`MaxAttachedMessageDepth`, 32) erreicht, bleibt die tiefere Ebene als Datei gepackt. Die Spitze ist
+  damit auf das Budget begrenzt, statt mit der Verschachtelungstiefe zu wachsen — die eigentliche Verstärkung lag
+  darin, dass jede Ebene denselben Inhalt neu dekodierte. Getestet in
+  `ConverterLimitsTests.A_winmail_dat_nested_inside_itself_is_not_unpacked_past_the_budget` (alter Code mit
+  `ConvertEmbeddedMessages = true`: alle 18 Ebenen in einem Zug ausgepackt, die 8-MiB-Ebene am Grund erreicht).
 
 ### S17 Der Pack-Job baut mit einem Token, das Pakete schreiben darf
 

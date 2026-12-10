@@ -604,4 +604,12 @@ public sealed class PimMapperTests : IDisposable
         Assert.Single(store.In("Contacts"));
         Assert.Equal(["Lunch"], store.SubjectsIn("Calendar"));
     }
+
+    [Fact]
+    public void IsTask_rejects_null_with_the_documented_exception_not_a_null_reference()
+    {
+        // The contract is ArgumentNullException (documented on the method), not the NullReferenceException that a
+        // bare ics.Contains(...) raised: a caller can catch what the API promises.
+        Assert.Throws<ArgumentNullException>(() => IcalMapper.IsTask(null!));
+    }
 }

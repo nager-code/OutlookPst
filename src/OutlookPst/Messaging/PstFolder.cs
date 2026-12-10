@@ -122,7 +122,7 @@ public sealed class PstFolder
                 $"The file is damaged: folders are nested more than {PstConstants.MaxFolderDepth} deep, so a folder lists itself or one above it as a subfolder.");
         // A folder without a hierarchy table has no subfolders: some writers leave the table out then.
         var tableNid = new Nid(NidType.HierarchyTable, Nid.Index);
-        if (!Store.File.Nodes.TryGetNode(tableNid, out var node)) return new List<PstFolder>();
+        if (!Store.File.Nodes.TryGetNode(tableNid, out var node)) return new List<PstFolder>().AsReadOnly();
         var table = TableContext.Read(node);
         // Grow the list as rows are read, never from table.RowCount: a damaged table can claim a row count
         // (from the sizes its blocks declare) far past what the file holds, and a capacity taken from it would
@@ -130,7 +130,8 @@ public sealed class PstFolder
         var folders = new List<PstFolder>();
         foreach (var row in table.Rows)
             folders.Add(new PstFolder(Store, new Nid(row.RowId), this, _depth + 1));
-        return folders;
+        // Read-only, so a caller that casts the result back to List cannot change the cached subfolders.
+        return folders.AsReadOnly();
     }
 
     private IEnumerable<PstMessageSummary> EnumerateTable(NidType type)

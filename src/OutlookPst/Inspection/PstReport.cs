@@ -396,15 +396,17 @@ public sealed class PstReport
 
     /// <summary>
     /// Makes a report on the file at <paramref name="path"/>. The file is only read. A damaged file is reported as
-    /// far as it can be read.
+    /// far as it can be read. The file is opened with <see cref="System.IO.FileShare.Read"/>, so no other process may
+    /// change its bytes while the report is made: the report, and the hash it may compute, describe one fixed file.
     /// </summary>
     /// <exception cref="PstFormatException">The file is not a PST or OST file at all.</exception>
     /// <exception cref="OperationCanceledException">The report was stopped through <see cref="PstReportOptions.CancellationToken"/>.</exception>
     public static PstReport Create(string path, PstReportOptions? options = null)
     {
         if (path == null) throw new ArgumentNullException(nameof(path));
+        // FileShare.Read: a writer cannot change the file under the report, so its result and hash match one file.
         // Without the reader's own checks: the report makes them itself, and goes on where the reader would stop.
-        using var pst = PstFile.Open(path, new PstReadOptions { VerifyChecksums = false });
+        using var pst = PstFile.Open(path, System.IO.FileShare.Read, new PstReadOptions { VerifyChecksums = false });
         return Create(pst, options);
     }
 
