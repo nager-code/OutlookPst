@@ -185,6 +185,42 @@ public sealed class DamagedFileTests : IDisposable
     }
 
     [Fact]
+    public void A_list_of_lists_that_names_one_list_again_and_again_is_reported_before_it_is_read_out()
+    {
+        // A list of lists names one list 1021 times, and that list names one block 1021 times, all in two blocks of
+        // 8 KB. Read out first and checked after, that is a million look-ups and 32 MB of entries on a Unicode
+        // file, and 3.5 GB on an OST, whose lists hold eight times as many.
+        Bid top = default;
+        var path = WriteNodes("list-of-lists.pst", ndb =>
+        {
+            var data = ndb.AddBlock([1, 2, 3, 4, 5, 6, 7, 8]);
+            var list = ndb.AddBlock(DataList(level: 1, total: 0, Enumerable.Repeat(data, 1021)), isInternal: true);
+            top = ndb.AddBlock(DataList(level: 2, total: uint.MaxValue, Enumerable.Repeat(list, 1021)), isInternal: true);
+            ndb.AddNode(new Nid(NidType.NormalMessage, 1), top, new Bid(0), Nid.RootFolder);
+        });
+
+        using var pst = PstFile.Open(path);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var ex = Assert.Throws<PstFormatException>(() => pst.Nodes.ReadData(top));
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Contains("more than once", ex.Message);
+        Assert.True(allocated < 1 << 20, $"Reading the list took {allocated} bytes.");
+    }
+
+    // An XBLOCK or XXBLOCK (MS-PST 2.2.2.8.3.2) naming the given blocks.
+    private static byte[] DataList(int level, uint total, IEnumerable<Bid> ids)
+    {
+        var list = ids.ToList();
+        var bytes = new byte[8 + list.Count * 8];
+        bytes[0] = 0x01;
+        bytes[1] = (byte)level;
+        BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(2), (ushort)list.Count);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(4), total);
+        for (int i = 0; i < list.Count; i++) BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(8 + i * 8), list[i].Value);
+        return bytes;
+    }
+
+    [Fact]
     public void A_damaged_header_is_found_by_its_checksum()
     {
         var path = _dir.File("mixed.pst");
