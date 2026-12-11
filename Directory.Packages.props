@@ -1,13 +1,13 @@
 <Project>
   <ItemGroup>
-    <PackageVersion Include="MimeKit.Core" Version="5.0.0" />
+    <PackageVersion Include="MimeKit.Core" Version="5.1.0" />
     <!-- Build only: keeps the public API of the libraries in PublicAPI.*.txt (5.3 runs on the compiler of SDK 10.0.100). -->
     <PackageVersion Include="Microsoft.CodeAnalysis.PublicApiAnalyzers" Version="5.3.0" />
     <!-- Tests -->
     <PackageVersion Include="xunit.v3" Version="4.0.4" />
     <PackageVersion Include="xunit.runner.visualstudio" Version="4.0.2" />
     <PackageVersion Include="XstReader.Api" Version="1.0.6" />
-    <PackageVersion Include="System.Security.Cryptography.Pkcs" Version="10.0.15" />
+    <PackageVersion Include="System.Security.Cryptography.Pkcs" Version="10.0.16" />
     <!-- Fuzzing: the libFuzzer side for .NET (tests/OutlookPst.Fuzz) -->
     <PackageVersion Include="SharpFuzz" Version="2.3.0" />
   </ItemGroup>
