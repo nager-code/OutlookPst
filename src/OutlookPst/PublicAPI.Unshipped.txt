@@ -606,6 +606,7 @@ OutlookPst.Messaging.PstAttachment.OpenMessage() -> OutlookPst.Messaging.PstMess
 OutlookPst.Messaging.PstAttachment.OpenRead() -> System.IO.Stream!
 OutlookPst.Messaging.PstAttachment.Properties.get -> OutlookPst.Ltp.PropertyContext!
 OutlookPst.Messaging.PstAttachment.RenderingPosition.get -> int
+OutlookPst.Messaging.PstAttachment.SafeFileName.get -> string!
 OutlookPst.Messaging.PstAttachment.Size.get -> long
 OutlookPst.Messaging.PstBodyFormat
 OutlookPst.Messaging.PstBodyFormat.ClearSigned = 4 -> OutlookPst.Messaging.PstBodyFormat

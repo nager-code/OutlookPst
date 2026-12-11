@@ -1,7 +1,8 @@
 # Abgleich mit bekannten Angriffsmustern – Dezember 2026
 
 Stand: Commit `fc4ef79` (Branch `claude/sweet-planck-nn5sb7`, PR #9), nach den Fixes aus
-[`security-review-2026-12.md`](security-review-2026-12.md).
+[`security-review-2026-12.md`](security-review-2026-12.md). Die Befunde K1 bis K3 sind danach bearbeitet worden; siehe
+[Stand der Behebung](#stand-der-behebung).
 
 ## Fragestellung
 
@@ -33,14 +34,14 @@ Opfers“. Ebenso betrifft er Kopien und Änderungen bestehender PST-Dateien. De
   mit weniger als 80 KB Allokation.
 - **Inhaltliche Outlook-Angriffe:** CVE-2023-23397, Home Page, Regeln/Formulare und Anhänge als Verweis lassen sich über
   die Konverter nicht in eine PST bringen. Eine **Kopie** übernimmt solche Inhalte aber unverändert, und der Report
-  meldet sie nicht (K3).
+  meldete sie nicht (K3; inzwischen meldet er sie).
 - **Drei Befunde:**
 
-| # | Befund | Schwere | Muster aus |
-|---|---|---|---|
-| K1 | Anhangnamen mit Pfadanteilen gehen unverändert in die PST und wieder heraus | **mittel** | ytnef X41-2017-002, Unstructured CVE-2025-64712, eml_parser CVE-2026-29780 |
-| K2 | Richtungs- und Steuerzeichen (U+202E, NUL) in Anhangnamen bleiben erhalten | niedrig–mittel | MITRE ATT&CK T1036.002 (Right-to-Left Override) |
-| K3 | Kopie und Report übergehen bekannte Outlook-Persistenz- und Leak-Indikatoren | niedrig (Empfehlung) | CVE-2023-23397, CVE-2017-11774, Ruler (T1137.003–.005) |
+| # | Befund | Schwere | Muster aus | Stand |
+|---|---|---|---|---|
+| K1 | Anhangnamen mit Pfadanteilen gehen unverändert in die PST und wieder heraus | **mittel** | ytnef X41-2017-002, Unstructured CVE-2025-64712, eml_parser CVE-2026-29780 | 🟢 behoben |
+| K2 | Richtungs- und Steuerzeichen (U+202E, NUL) in Anhangnamen bleiben erhalten | niedrig–mittel | MITRE ATT&CK T1036.002 (Right-to-Left Override) | 🟢 behoben |
+| K3 | Kopie und Report übergehen bekannte Outlook-Persistenz- und Leak-Indikatoren | niedrig (Empfehlung) | CVE-2023-23397, CVE-2017-11774, Ruler (T1137.003–.005) | 🟡 Report umgesetzt, Kopie offen |
 
 ## Abgleich im Einzelnen
 
@@ -147,6 +148,14 @@ lassen, als kämen sie per Mail.
     - Anhänge als Verweis mit UNC-Pfad oder URL
     - Anhangnamen mit Pfadanteilen, Steuer- oder Bidi-Zeichen
   - Für die Kopie eine Option, FAI-Nachrichten einer Klasse oder die Home-Page-Eigenschaft wegzulassen.
+
+## Stand der Behebung
+
+| # | Stand | Tests |
+|---|---|---|
+| K1 | 🟢 behoben: Der Writer schreibt von einem Dateinamen nur den letzten Pfadteil (nach `/` oder `\`, wie RFC 2183, Abschnitt 2.3, es von einem Mailprogramm verlangt) in `PidTagAttachLongFilename`, `PidTagAttachFilename`, `PidTagDisplayName` und in die Anhangtabelle. `.` und `..` werden leer (`AttachmentNames.Clean`). Damit gilt die Regel für jeden Weg in eine PST: EML, TNEF, iCal, vCard und eigene `AttachmentItem`s. Ein Doppelpunkt bleibt im gespeicherten Namen; Laufwerksbuchstaben behandelt erst der Name zum Speichern. Der Name einer angehängten Nachricht ist ihr Betreff, in dem ein `/` kein Pfad ist; er verliert nur die Zeichen aus K2. Für den Leser gibt es `PstAttachment.SafeFileName`: letzter Pfadteil, ohne die Zeichen aus K2, `_` statt der Zeichen, die Windows in Dateinamen nicht nimmt (`/ \ : * ? " < > \|`), ohne Punkte und Leerzeichen am Ende, `_` vor Gerätenamen (`CON`, `NUL`, `COM0`–`COM9`, `LPT0`–`LPT9`, auch mit hochgestellter 1–3), höchstens 255 Zeichen mit erhaltener Endung, `attachment` als Ersatz für einen leeren Namen. `PstAttachment.FileName` und `AttachmentItem.FileName` sagen in ihrer Dokumentation, dass der Name aus der Datei kommt. Eine Kopie übernimmt die Namen vorhandener Anhänge weiter treu; der Report meldet solche Namen (`attachment-name`, K3). | `ContentAttackTests.Names_of_attachments_from_a_mail_lose_their_path_and_what_hides_or_turns_them_in_the_store` (M1, M3, M4, M5 und T4 durch EML → PST → Leser; alter Code: alle fünf Namen unverändert), `ContentAttackTests.A_name_keeps_the_last_part_of_a_path_and_nothing_that_hides_or_turns_it`, `ContentAttackTests.A_name_to_save_under_is_one_Windows_and_Unix_take_in_any_folder`, `ContentAttackTests.A_long_name_to_save_under_is_shortened_before_its_extension_and_not_inside_a_character`, `ContentAttackTests.A_name_from_the_file_is_kept_as_it_is_and_a_safe_one_is_given_to_save_it_under`, `ContentAttackTests.An_attached_message_keeps_the_slash_of_its_subject_and_loses_what_hides` |
+| K2 | 🟢 behoben: Dieselbe Bereinigung entfernt Steuerzeichen (C0, DEL, C1, also auch NUL), U+2028/U+2029 und die Bidi-Zeichen (U+061C, U+200E/F, U+202A–U+202E, U+2066–U+2069). Es ist dieselbe Menge, die der Text-Report als `\uXXXX` schreibt; beide nutzen jetzt `AttachmentNames.IsHidden`. | wie K1; `ContentAttackTests.A_name_with_a_path_or_what_hides_or_turns_it_is_suspicious` |
+| K3 | 🟡 Report umgesetzt, Kopie offen. Neue Befunde, jeder mit Erklärung in `Meaning`:<br>• `reminder-sound-remote` (Warning): `PidLidReminderFileParameter` nennt einen UNC-Pfad (auch mit `/`), eine `file:`- oder eine andere URL (CVE-2023-23397). Ein lokaler Ton ist kein Befund.<br>• `attachment-by-reference` (Warning): Anhang mit Methode 2, 3 oder 4 und einem Pfad (`PidTagAttachLongPathname`, sonst `PidTagAttachPathname`); bei Methode 7 nur, wenn der Pfad keine `http(s)`-URL ist, denn so legt Outlook Cloud-Anhänge ab. Der Befund sagt, ob der Pfad auf einen anderen Rechner zeigt.<br>• `attachment-name` (Warning): Dateiname mit Pfadteil, Steuer- oder Bidi-Zeichen, oder Anzeigename mit Steuer- oder Bidi-Zeichen.<br>• `folder-home-page` (Notice): Ordner mit `PR_FOLDER_WEBVIEWINFO` (CVE-2017-11774).<br>• `folder-forms` (Notice): FAI-Nachrichten der Klasse `IPM.Microsoft.FolderDesign.FormsDescription` (T1137.003).<br>• `folder-rules` (Information): FAI-Nachrichten der Klassen `IPM.Rule.Version2.Message`, `IPM.ExtendedRule.Message` und `IPM.RuleOrganizer` (T1137.005). Regeln sind üblich, daher nur Information; was die Regeln tun, liest der Report nicht.<br>• `attachment-unreadable` (Error): Anhangtabelle oder Anhang beschädigt; das kam hinzu, weil der Report die Anhänge jetzt liest.<br>Die Ordnerbefunde gehören zu `CheckContent`, die Nachrichten- und Anhangbefunde zu `ReadMessages`. Gelesen werden die Anhänge der Nachricht selbst, nicht die einer angehängten Nachricht. Die Klassen nimmt der Report aus der Tabelle der FAI-Nachrichten, wie Outlook sie sucht.<br>**Offen:** eine Option für die Kopie, FAI-Nachrichten einer Klasse oder die Home Page wegzulassen. `LeaveOut` und die Neuschreibung der Inhaltstabellen kennen heute nur normale Nachrichten und Ordner; das ist ein eigener Umbau im Kopierer. Bis dahin zeigt der Report, was eine Kopie mitnimmt. | `ContentAttackTests.What_Outlook_acts_on_by_itself_is_noted_in_the_report` (genau diese Befunde, sonst nichts aus dem Inhalt; alter Code: kein Befund, Urteil `Consistent`), `ContentAttackTests.A_report_without_reading_the_messages_notes_the_folders_only`; die Prüfung, dass eine hier geschriebene Datei ohne Befund bleibt, läuft weiter (`ReportTests.A_store_written_here_is_consistent_and_its_values_are_reported`) |
 
 ## Was nicht geprüft wurde
 

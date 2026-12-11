@@ -36,7 +36,12 @@ public sealed class RecipientItem
 /// </summary>
 public sealed class AttachmentItem
 {
-    /// <summary>Display/file name (e.g. "report.pdf").</summary>
+    /// <summary>
+    /// Display/file name (e.g. "report.pdf"). The file keeps only the last part of a path ("../../x.sh" becomes
+    /// "x.sh"), and neither control characters nor the characters that set the direction text is shown in (U+202E
+    /// and the like): a name from a mail must not lead a program that saves or shows the attachment astray. Of the
+    /// name of an attached message (<see cref="EmbeddedMessage"/>), only those characters are left out.
+    /// </summary>
     public string FileName { get; set; } = string.Empty;
     /// <summary>Raw attachment bytes (stored by value). Ignored when <see cref="OpenContent"/> is set.</summary>
     public byte[] Content { get; set; } = Array.Empty<byte>();
