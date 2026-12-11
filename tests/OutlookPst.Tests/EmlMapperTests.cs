@@ -216,6 +216,18 @@ public sealed class EmlMapperTests
     }
 
     [Fact]
+    public void Addresses_without_a_domain_are_kept()
+    {
+        // Mail from a local system, as cron or a bounce writes it. MimeKit 5.1 drops such addresses by default.
+        var eml = "From: root\r\nTo: alice, bob@example.com\r\nCc: MAILER-DAEMON\r\nSubject: Cron\r\n\r\nDone\r\n"u8.ToArray();
+
+        var item = EmlMapper.ToMessageItem(eml);
+
+        Assert.Equal("root", item.SenderEmail);
+        Assert.Equal(["alice", "bob@example.com", "MAILER-DAEMON"], item.Recipients.Select(r => r.EmailAddress));
+    }
+
+    [Fact]
     public void A_file_sent_without_a_disposition_is_an_attachment()
     {
         // As scanners and some web mailers send: a name on the content type, and no Content-Disposition.

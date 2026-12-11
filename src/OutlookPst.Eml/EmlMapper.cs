@@ -52,13 +52,18 @@ public static class EmlMapper
     public const long MaxTnefBytes = 128L * 1024 * 1024;
 
     // MimeKit refuses a header longer than 16 KB unless told otherwise; the To of a mail to a few hundred people
-    // is longer than that.
+    // is longer than that. Since MimeKit 5.1 it also drops an address without a domain, such as "root" or
+    // "MAILER-DAEMON" in mail from a local system; such a sender or recipient is kept, as in a mail client.
     private static readonly ParserOptions Options = CreateOptions();
 
     private static ParserOptions CreateOptions()
     {
         var options = ParserOptions.Default.Clone();
         options.MaxHeaderLength = 4 << 20;
+        // Obsolete since MimeKit 5.1 and to go in 6.0; until then it keeps these addresses.
+#pragma warning disable CS0618
+        options.AllowAddressesWithoutDomain = true;
+#pragma warning restore CS0618
         return options;
     }
 
