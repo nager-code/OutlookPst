@@ -108,7 +108,7 @@ A damaged file can also lead a walk round in a ring: a hierarchy table can list 
 is in, the parents of folders can lead back to where they started, and a message can be attached in itself. So
 `PstFolder.GetFolders` leaves out the folder and the folders it was reached through, `PstFolder.Parent` reports a
 ring as damage, and `PstAttachment.OpenMessage` reads messages attached in one another to 100 deep, deeper than any
-mail and than the writer goes (`StoreWriter.MaxAttachedMessageDepth`, 64).
+mail and than the writer goes (`PstConstants.MaxAttachedMessageDepth`, 64).
 
 OutlookPst writes neither ANSI files nor encoded blocks, so the tests make them: `NdbRewriter` writes the node
 database of a file anew in the other format or encoding, and both OutlookPst and XstReader must read the result as
