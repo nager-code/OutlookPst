@@ -42,10 +42,23 @@ public sealed class PstAttachment
 
     /// <summary>
     /// The name of the file: the long name (PidTagAttachLongFilename) or else the short one (PidTagAttachFilename);
-    /// null when neither is given, as for most attached messages.
+    /// null when neither is given, as for most attached messages. It is the name as the file has it, which whoever
+    /// wrote the file chose: it can hold a path ("../../.ssh/authorized_keys"), control characters or characters that
+    /// show its end in another order ("Rechnung", U+202E, "fdp.exe" shows as "Rechnungexe.pdf"). To save the
+    /// attachment, use <see cref="SafeFileName"/>.
     /// </summary>
     public string? FileName =>
         PstAddress.NullIfEmpty(Text(PropertyTags.AttachLongFilename)) ?? PstAddress.NullIfEmpty(Text(PropertyTags.AttachFilename));
+
+    /// <summary>
+    /// A name to save the attachment under in a folder of one's choice, never null or empty: of
+    /// <see cref="FileName"/> (or else <see cref="DisplayName"/>) the last part of a path, without control characters
+    /// and characters that set the direction text is shown in, with "_" for what Windows does not take in a file
+    /// name, with "_" before a name of a device (CON, NUL, COM1 and the like), at most 255 characters, and
+    /// "attachment" when nothing is left. Names of different attachments can be the same.
+    /// </summary>
+    public string SafeFileName =>
+        AttachmentNames.ForSaving(FileName is { } file ? AttachmentNames.Clean(file) : DisplayName);
 
     /// <summary>The name shown for the attachment (PidTagDisplayName); for an attached message, often its subject.</summary>
     public string? DisplayName => PstAddress.NullIfEmpty(Text(PropertyTags.DisplayName));

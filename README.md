@@ -110,7 +110,7 @@ foreach (var summary in inbox.EnumerateMessages())
     foreach (var attachment in message.GetAttachments())
     {
         if (attachment.IsMessage) Console.WriteLine($"  attached mail: {attachment.OpenMessage().Subject}");
-        else using (var content = attachment.OpenRead()) { /* attachment.FileName, content.Length … */ }
+        else using (var content = attachment.OpenRead()) { /* attachment.SafeFileName, content.Length … */ }
     }
 }
 
@@ -162,6 +162,12 @@ Each finding names what it can come from. Among them are a block changed without
 that lies at another place than it was written for, a header older than the rest of the file, bytes after the end
 of the file, space that is set aside and belongs to nothing, a message or folder that is in the file and that no
 folder lists, and times that contradict each other.
+
+The report also notes what Outlook acts on by itself and attackers have used: a reminder that plays its sound from
+another machine (CVE-2023-23397), an attachment that refers to a file instead of holding it, an attachment whose name
+holds a path or characters that hide or turn it around, a folder with a home page (CVE-2017-11774), and the rules
+and custom forms of a folder. A copy keeps all of these, as it keeps everything else. To save attachments, use
+`PstAttachment.SafeFileName`, not `FileName`: the name in the file is the one whoever wrote the file chose.
 
 A PST has checksums against accidents, not signatures against intent. A report without findings says that the file
 agrees with itself, not that nobody changed it: a change made with Outlook, or with any tool that writes the format

@@ -7,6 +7,7 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 using OutlookPst.Foundation;
+using OutlookPst.Messaging;
 using OutlookPst.Ndb;
 
 namespace OutlookPst.Inspection;
@@ -112,10 +113,17 @@ public sealed class PstReportOptions
     /// <summary>Reads the free space, to say how much of it still holds earlier data. Needs <see cref="CheckSpace"/>.</summary>
     public bool ScanFreeSpace { get; init; } = true;
 
-    /// <summary>Reads the store, the folders and their tables, and compares what they say of each other.</summary>
+    /// <summary>
+    /// Reads the store, the folders and their tables, and compares what they say of each other. Also notes folders
+    /// with a home page, rules or custom forms.
+    /// </summary>
     public bool CheckContent { get; init; } = true;
 
-    /// <summary>Opens every message, to find those that cannot be read and those whose times are out of order. Needs <see cref="CheckContent"/>.</summary>
+    /// <summary>
+    /// Opens every message, to find those that cannot be read and those whose times are out of order, and reads its
+    /// attachments, for misleading names and attachments that refer to a file. Also notes a reminder whose sound is on
+    /// another machine (CVE-2023-23397). Needs <see cref="CheckContent"/>.
+    /// </summary>
     public bool ReadMessages { get; init; } = true;
 
     /// <summary>Gives the SHA-256 of the file, which reads the whole file once more.</summary>
@@ -607,8 +615,7 @@ public sealed class PstReport
         return result.ToString();
     }
 
-    private static bool Hidden(char c) =>
-        char.IsControl(c) || c is '\u2028' or '\u2029' or '\u061C' or '\u200E' or '\u200F' or (>= '\u202A' and <= '\u202E') or (>= '\u2066' and <= '\u2069');
+    private static bool Hidden(char c) => AttachmentNames.IsHidden(c);
 
     /// <summary>The report as JSON, for programs.</summary>
     public string ToJson(bool indented = true)

@@ -56,7 +56,7 @@ internal static class ReadmeSamples
             foreach (var attachment in message.GetAttachments())
             {
                 if (attachment.IsMessage) Console.WriteLine($"  attached mail: {attachment.OpenMessage().Subject}");
-                else using (var content = attachment.OpenRead()) { /* attachment.FileName, content.Length … */ }
+                else using (var content = attachment.OpenRead()) { /* attachment.SafeFileName, content.Length … */ }
             }
         }
 

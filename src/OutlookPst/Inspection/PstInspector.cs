@@ -37,6 +37,14 @@ internal sealed class PstInspector
     // message its own class made of shared blocks, so without a cap the count of classes it holds has no bound.
     private const int MaxClasses = 1000;
 
+    // What Outlook acts on by itself, which attackers have used (docs/security-review-2026-12-known-patterns.md).
+    private const ushort FolderWebViewInfo = 0x36DF;        // PR_FOLDER_WEBVIEWINFO: the home page of a folder
+    private const ushort AttachPathname = 0x3708;           // PidTagAttachPathname
+    private const ushort AttachLongPathname = 0x370D;       // PidTagAttachLongPathname
+    private const uint ReminderFileParameter = 0x851F;      // PidLidReminderFileParameter, in PSETID_Common
+    // The class of the associated message in which Outlook keeps the custom forms of a folder.
+    private const string FormsClass = "IPM.Microsoft.FolderDesign.FormsDescription";
+
     private readonly PstFile _pst;
     private readonly NdbReader _reader;
     private readonly FormatLayout _layout;
@@ -55,6 +63,8 @@ internal sealed class PstInspector
     private byte[]? _used;      // one bit per 64-byte unit from FirstRegion on, in the order of the allocation maps
     private long _spaceEnd;     // where the space the maps cover ends
     private ulong _highestPageId;
+    // The ID of PidLidReminderFileParameter in this file; 0 when the file has none.
+    private ushort _reminderFile;
 
     public PstInspector(PstFile pst, PstReportOptions options)
     {
@@ -859,6 +869,7 @@ internal sealed class PstInspector
         public int Count;
         public int Unread;
         public bool Read;
+        public bool HomePage;
         public HashSet<uint> Listed = new HashSet<uint>();
         // The folders whose node names this one as their parent, in the order of the folders.
         public readonly List<FolderInfo> Children = new List<FolderInfo>();
@@ -877,6 +888,8 @@ internal sealed class PstInspector
         try
         {
             content.NamedPropertyCount = _pst.NamedProperties.Count;
+            if (_pst.NamedProperties.TryGetId(PropertyName.FromLid(PropertySets.Common, ReminderFileParameter), out ushort id))
+                _reminderFile = id;
         }
         catch (Exception ex) when (IsDamage(ex))
         {
@@ -898,6 +911,7 @@ internal sealed class PstInspector
                 folder.Name = NameOf(Find(pc, PropertyTags.DisplayName), encoding);
                 folder.Count = ValueReader.Int32(Find(pc, PropertyTags.ContentCount)) ?? 0;
                 folder.Unread = ValueReader.Int32(Find(pc, PropertyTags.ContentUnreadCount)) ?? 0;
+                folder.HomePage = pc.Contains(FolderWebViewInfo);
                 folder.Read = true;
             }
             catch (Exception ex) when (IsDamage(ex))
@@ -1021,6 +1035,9 @@ internal sealed class PstInspector
         if (nid != Nid.RootFolder && !folders.ContainsKey(folder.Node.ParentNid.Value))
             Add("folder-without-parent", PstFindingSeverity.Warning, PstFindingArea.Content,
                 $"The folder {name} (0x{nid.Value:X}) belongs to folder 0x{folder.Node.ParentNid.Value:X}, which the file does not have.");
+        if (folder.HomePage)
+            Add("folder-home-page", PstFindingSeverity.Notice, PstFindingArea.Content,
+                $"The folder {name} has a home page (PR_FOLDER_WEBVIEWINFO).");
 
         var tableNid = new Nid(search ? NidType.SearchContentsTable : NidType.ContentsTable, nid.Index);
         if (nodes.TryGetValue(tableNid.Value, out var tableNode))
@@ -1116,15 +1133,30 @@ internal sealed class PstInspector
 
         if (nodes.TryGetValue(new Nid(NidType.AssocContentsTable, nid.Index).Value, out var associated))
         {
+            // Outlook finds the rules and forms of a folder by the class of its associated messages, in this list.
+            int rules = 0, forms = 0;
             try
             {
-                report.AssociatedCount = TableContext.Read(_reader.OpenNode(associated)).RowCount;
+                var table = TableContext.Read(_reader.OpenNode(associated));
+                report.AssociatedCount = table.RowCount;
+                foreach (var row in table.Rows)
+                {
+                    string messageClass = NameOf(Cell(row, PropertyTags.MessageClass), encoding);
+                    if (IsRuleClass(messageClass)) rules++;
+                    else if (messageClass.Equals(FormsClass, StringComparison.OrdinalIgnoreCase)) forms++;
+                }
             }
             catch (Exception ex) when (IsDamage(ex))
             {
                 Add("table-unreadable", PstFindingSeverity.Error, PstFindingArea.Content,
                     $"The list of the associated messages of the folder {name} cannot be read: {ex.Message}");
             }
+            if (rules > 0)
+                Add("folder-rules", PstFindingSeverity.Information, PstFindingArea.Content,
+                    $"The folder {name} holds {rules:N0} {(rules == 1 ? "rule" : "rules")}.");
+            if (forms > 0)
+                Add("folder-forms", PstFindingSeverity.Notice, PstFindingArea.Content,
+                    $"The folder {name} holds {forms:N0} {(forms == 1 ? "description" : "descriptions")} of custom forms.");
         }
 
         if (search || !nodes.TryGetValue(new Nid(NidType.HierarchyTable, nid.Index).Value, out var hierarchy)) return;
@@ -1150,11 +1182,20 @@ internal sealed class PstInspector
         }
     }
 
+    // The classes of the associated messages that hold rules: those of the server (MS-OXORULE 2.2.4, 2.2.6) and the
+    // one in which Outlook keeps the rules it runs itself.
+    private static bool IsRuleClass(string messageClass) =>
+        messageClass.Equals("IPM.Rule.Version2.Message", StringComparison.OrdinalIgnoreCase)
+        || messageClass.Equals("IPM.ExtendedRule.Message", StringComparison.OrdinalIgnoreCase)
+        || messageClass.Equals("IPM.RuleOrganizer", StringComparison.OrdinalIgnoreCase);
+
     private void ReadMessage(NodeEntry node, string where, PstReportContent content, DateTime now)
     {
+        Node messageNode;
         try
         {
-            var pc = PropertyContext.Read(_reader.OpenNode(node));
+            messageNode = _reader.OpenNode(node);
+            var pc = PropertyContext.Read(messageNode);
             content.MessagesRead++;
             var created = ValueReader.Time(Find(pc, PropertyTags.CreationTime));
             var modified = ValueReader.Time(Find(pc, PropertyTags.LastModificationTime));
@@ -1175,13 +1216,81 @@ internal sealed class PstInspector
                     $"Message 0x{node.Nid.Value:X} in {where} carries the time {t:u}, which has not come yet.");
                 break;
             }
+
+            // CVE-2023-23397: the sound of a reminder, which Outlook plays when it is due.
+            if (_reminderFile != 0 && NameOf(Find(pc, _reminderFile), _reader.Options.AnsiEncoding) is { Length: > 0 } sound && IsRemote(sound))
+                Add("reminder-sound-remote", PstFindingSeverity.Warning, PstFindingArea.Content,
+                    $"Message 0x{node.Nid.Value:X} in {where} plays the sound of its reminder from '{sound}'.");
         }
         catch (Exception ex) when (IsDamage(ex))
         {
             content.MessagesUnreadable++;
             Add("message-unreadable", PstFindingSeverity.Error, PstFindingArea.Content,
                 $"Message 0x{node.Nid.Value:X} in {where} cannot be read: {ex.Message}");
+            return;
         }
+
+        ReadAttachments(node, messageNode, where);
+    }
+
+    // The attachments of a message, for names that mislead and for files they only refer to. Only those of the message
+    // itself: the attachments of a message attached to it are not looked at.
+    private void ReadAttachments(NodeEntry node, Node messageNode, string where)
+    {
+        var encoding = _reader.Options.AnsiEncoding;
+        try
+        {
+            if (!messageNode.TryGetSubnode(Nid.AttachmentTable, out var tableNode)) return;
+            foreach (var row in TableContext.Read(tableNode).Rows)
+            {
+                var nid = new Nid(row.RowId);
+                if (!messageNode.TryGetSubnode(nid, out var attachmentNode))
+                {
+                    Add("attachment-unreadable", PstFindingSeverity.Error, PstFindingArea.Content,
+                        $"Message 0x{node.Nid.Value:X} in {where} lists attachment 0x{nid.Value:X}, which it does not have.");
+                    continue;
+                }
+
+                var pc = PropertyContext.Read(attachmentNode);
+                string attachment = $"Attachment 0x{nid.Value:X} of message 0x{node.Nid.Value:X} in {where}";
+                int method = ValueReader.Int32(Find(pc, PropertyTags.AttachMethod)) ?? 0;
+                string fileName = NameOf(Find(pc, PropertyTags.AttachLongFilename), encoding);
+                if (fileName.Length == 0) fileName = NameOf(Find(pc, PropertyTags.AttachFilename), encoding);
+                string displayName = NameOf(Find(pc, PropertyTags.DisplayName), encoding);
+                // The name of an attached message is its subject, in which a slash is no path.
+                if (AttachmentNames.IsSuspicious(fileName) || displayName.Any(AttachmentNames.IsHidden))
+                    Add("attachment-name", PstFindingSeverity.Warning, PstFindingArea.Content,
+                        $"{attachment} is named '{(AttachmentNames.IsSuspicious(fileName) ? fileName : displayName)}'.");
+
+                // By reference (2), by reference to be resolved (3), by reference only (4): a path in place of the
+                // content. By web reference (7) is how Outlook attaches a link to a file in the cloud, by its URL.
+                string path = NameOf(Find(pc, AttachLongPathname), encoding);
+                if (path.Length == 0) path = NameOf(Find(pc, AttachPathname), encoding);
+                if (path.Length > 0 && (method is 2 or 3 or 4 || (method == 7 && !IsWeb(path))))
+                    Add("attachment-by-reference", PstFindingSeverity.Warning, PstFindingArea.Content,
+                        $"{attachment} refers to the file '{path}'{(IsRemote(path) ? ", on another machine" : "")}.");
+            }
+        }
+        catch (Exception ex) when (IsDamage(ex))
+        {
+            Add("attachment-unreadable", PstFindingSeverity.Error, PstFindingArea.Content,
+                $"The attachments of message 0x{node.Nid.Value:X} in {where} cannot be read: {ex.Message}");
+        }
+    }
+
+    // A path to a file on another machine: a UNC path (\\server\share, with either slash) or a URL, which Windows
+    // follows without asking, and to which it may send the credentials of the user.
+    private static bool IsRemote(string path)
+    {
+        var text = path.AsSpan().TrimStart();
+        if (text.Length >= 2 && text[0] is '\\' or '/' && text[1] is '\\' or '/') return true;
+        return text.StartsWith("file:", StringComparison.OrdinalIgnoreCase) || text.Contains("://", StringComparison.Ordinal);
+    }
+
+    private static bool IsWeb(string path)
+    {
+        var text = path.AsSpan().TrimStart();
+        return text.StartsWith("https://", StringComparison.OrdinalIgnoreCase) || text.StartsWith("http://", StringComparison.OrdinalIgnoreCase);
     }
 
     private static PropertyValue? Find(PropertyContext pc, ushort id) => pc.TryGetValue(id, out var value) ? value : null;
@@ -1274,6 +1383,13 @@ internal sealed class PstInspector
             ["message-unreadable"] = "The properties of the message are damaged: Outlook cannot open it.",
             ["message-times"] = "Outlook sets the time of the last change at or after the time of creation. The reverse comes from a clock that was set back, from an import that set the times, or from times changed by hand.",
             ["message-in-future"] = "A time that has not come yet comes from a wrong clock on the machine that wrote it, or from a time set by hand.",
+            ["attachment-unreadable"] = "The attachment table of the message or one of its attachments is damaged: Outlook shows the message without some of its attachments.",
+            ["folder-home-page"] = "Outlook can show a web page in place of the items of a folder. Until its update of October 2017 it ran script in that page with its own rights (CVE-2017-11774), and attackers set a home page in a mailbox to keep a foothold in it. Home pages are off by default today and rare: one in a file from elsewhere is worth a look.",
+            ["folder-rules"] = "Rules that Outlook or the server runs on the messages of the mailbox, kept as associated messages of the folder. Rules are common; they can also forward mail or, in an older Outlook, start a program, which attackers use to keep a foothold in a mailbox. The report does not read what the rules do.",
+            ["folder-forms"] = "Custom forms published in the folder, kept as associated messages. A form can carry script that Outlook runs when an item of its class is opened, which attackers use to keep a foothold in a mailbox; since 2017 Outlook runs such script only when it is allowed to. Forms are rare in personal files.",
+            ["reminder-sound-remote"] = "When the reminder is due, Outlook plays the sound file the message names. A file on another machine makes Windows connect to that machine and send it the credentials of the user, without the message being opened (CVE-2023-23397, fixed in March 2023). Outlook names only local sound files: the message was made to do this.",
+            ["attachment-by-reference"] = "The attachment holds no content but the path of a file, which is opened when the attachment is; mail programs seldom make such attachments. A path to another machine makes Windows connect to it and send it the credentials of the user; a local path opens whatever lies there.",
+            ["attachment-name"] = "The name holds a path, a control character or a character that turns the direction text is shown in. A program that saves the attachment under its name can write outside the folder it means to, and a name such as \"Rechnung\" U+202E \"fdp.exe\" shows as \"Rechnungexe.pdf\" while it starts a program. PstAttachment.SafeFileName gives a name to save it under.",
         };
 
         public static string Of(string code) => All.TryGetValue(code, out var meaning) ? meaning : string.Empty;

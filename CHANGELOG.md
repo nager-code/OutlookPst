@@ -27,6 +27,13 @@ The first release. OutlookPst started from the writer of [PST Builder](https://g
 - Trimming and Native AOT: the libraries are analyzed for both, and CI runs a Native AOT program that uses them.
 - `PstUpdateOptions.VerifyReferenceCounts`: a change in place counts the references to every block first, so a
   block the file counts too few references for is not given up while a node still names it.
+- `PstAttachment.SafeFileName`: a name to save an attachment under in a folder of one's choice, without a path,
+  hidden characters, characters Windows does not take or a device name.
+- The report notes what Outlook acts on by itself and attackers have used (`docs/security-review-2026-12-known-patterns.md`):
+  a reminder whose sound is on another machine (`reminder-sound-remote`, CVE-2023-23397), an attachment that refers
+  to a file (`attachment-by-reference`), an attachment name with a path or hidden characters (`attachment-name`), a
+  folder with a home page (`folder-home-page`, CVE-2017-11774), custom forms (`folder-forms`) and rules
+  (`folder-rules`), and a damaged attachment (`attachment-unreadable`).
 
 ### Fixed
 
@@ -125,3 +132,11 @@ Found by the same review on a parallel branch and merged with the fixes above:
 - The header of a new file is written once what it names is flushed, and an output that cannot be flushed is
   closed all the same.
 - A change in place gives up no space beyond the end the file had.
+
+The findings of the comparison with known attacks in `docs/security-review-2026-12-known-patterns.md`:
+
+- A new file keeps of the name of an attached file only the last part of a path, as RFC 2183 asks of a mail program,
+  and no control characters, line separators or bidirectional marks, embeddings, overrides and isolates. A mail whose
+  attachment is named `../../../.ssh/authorized_keys` or `Rechnung` U+202E `fdp.exe` no longer brings that name into
+  the file, where a program that saves attachments under their names would write outside its folder or show an
+  executable as a PDF. An attached message keeps the slashes of its subject.

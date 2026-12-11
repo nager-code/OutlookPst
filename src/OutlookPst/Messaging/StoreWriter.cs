@@ -939,7 +939,11 @@ internal sealed partial class StoreWriter : IDisposable
                 dataBytes += innerSize;
             }
 
-            var props = BuildAttachmentProps(att, i, embedded);
+            // The name comes from a mail or a file someone else wrote: what is kept of it is a name, not a path, and
+            // nothing in it is hidden or turns the text around (see AttachmentNames). An attached message's name is
+            // its subject, in which a slash is no path.
+            string name = embedded.HasValue ? AttachmentNames.StripHidden(att.FileName) : AttachmentNames.Clean(att.FileName);
+            var props = BuildAttachmentProps(att, name, i, embedded);
             int attachSize = AttachmentSize(props, embedded?.size ?? 0);
             int method = embedded.HasValue ? PropertyTags.AttachEmbeddedMessage : PropertyTags.AttachByValue;
             // The row repeats what the attachment itself says, and scanpst compares the two: an
@@ -949,12 +953,12 @@ internal sealed partial class StoreWriter : IDisposable
                 [Col(PropertyTags.AttachSize, PropertyType.Integer32)] = BitConverter.GetBytes(attachSize),
                 [Col(PropertyTags.AttachMethod, PropertyType.Integer32)] = BitConverter.GetBytes(method),
                 [Col(PropertyTags.RenderingPosition, PropertyType.Integer32)] = BitConverter.GetBytes(PropertyTags.RenderingPositionNone),
-                [Col(PropertyTags.DisplayName, PropertyType.String)] = Utf16(att.FileName),
+                [Col(PropertyTags.DisplayName, PropertyType.String)] = Utf16(name),
             };
             if (!embedded.HasValue)
             {
-                row[Col(PropertyTags.AttachFilename, PropertyType.String)] = Utf16(att.FileName);
-                row[Col(PropertyTags.AttachLongFilename, PropertyType.String)] = Utf16(att.FileName);
+                row[Col(PropertyTags.AttachFilename, PropertyType.String)] = Utf16(name);
+                row[Col(PropertyTags.AttachLongFilename, PropertyType.String)] = Utf16(name);
             }
             attachTable.AddRow(attachNid.Value, row);
 
@@ -975,7 +979,7 @@ internal sealed partial class StoreWriter : IDisposable
     }
 
     // The attachment's non-size properties, in one place so the size sum and the PC never drift.
-    private static List<Property> BuildAttachmentProps(AttachmentItem att, int number, (Nid nid, int size)? embedded)
+    private static List<Property> BuildAttachmentProps(AttachmentItem att, string name, int number, (Nid nid, int size)? embedded)
     {
         var props = new List<Property>
         {
@@ -983,7 +987,7 @@ internal sealed partial class StoreWriter : IDisposable
             Property.Int32(PropertyTags.AttachNumber, number),
             Property.Int32(PropertyTags.RenderingPosition, PropertyTags.RenderingPositionNone),
             Property.Int32(PropertyTags.ObjectType, PropertyTags.ObjectTypeAttachment),
-            Property.Unicode(PropertyTags.DisplayName, att.FileName),
+            Property.Unicode(PropertyTags.DisplayName, name),
         };
         if (embedded.HasValue)
         {
@@ -995,8 +999,8 @@ internal sealed partial class StoreWriter : IDisposable
         }
         else
         {
-            props.Add(Property.Unicode(PropertyTags.AttachFilename, att.FileName));
-            props.Add(Property.Unicode(PropertyTags.AttachLongFilename, att.FileName));
+            props.Add(Property.Unicode(PropertyTags.AttachFilename, name));
+            props.Add(Property.Unicode(PropertyTags.AttachLongFilename, name));
             // Byte[] content is stored by value; a stream source is read on demand (never buffered).
             props.Add(att.OpenContent != null
                 ? Property.BinaryStream(PropertyTags.AttachDataBinary, att.OpenContent, att.ContentLength)
