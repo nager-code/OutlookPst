@@ -85,6 +85,10 @@ foreach (var file in Directory.EnumerateFiles("mails", "*.eml"))
 var result = session.Complete();   // result.Parts: the files written; result.Failures: items left out
 ```
 
+An item that cannot be written (an attachment whose stream fails, say) is left out and listed in `Failures`, and the
+others are written. To know which of your items those are, give each `MessageItem` a `Tag`, such as its ID in your
+store: it is not written to the file, and a failure hands it back in `ExportItemError.Tag`.
+
 ## Reading a PST or OST
 
 `PstFile` opens ANSI, Unicode and 4K files (OST of Outlook 2013 and later), with any block encoding. It reads what

@@ -27,6 +27,9 @@ The first release. OutlookPst started from the writer of [PST Builder](https://g
 - Trimming and Native AOT: the libraries are analyzed for both, and CI runs a Native AOT program that uses them.
 - `PstUpdateOptions.VerifyReferenceCounts`: a change in place counts the references to every block first, so a
   block the file counts too few references for is not given up while a node still names it.
+- `MessageItem.Tag`: a mark of the caller's own for a message, such as its ID in the caller's store. It is not
+  written to the file; when the message cannot be written, it comes back in `ExportItemError.Tag`, so that the caller
+  knows exactly which of its messages are not in the PST.
 - `PstAttachment.SafeFileName`: a name to save an attachment under in a folder of one's choice, without a path,
   hidden characters, characters Windows does not take or a device name.
 - The report notes what Outlook acts on by itself and attackers have used (`docs/security-review-2026-12-known-patterns.md`):

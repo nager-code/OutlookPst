@@ -119,6 +119,12 @@ public sealed class MessageItem
 {
     /// <summary>Message class. Defaults to IPM.Note (a mail item).</summary>
     public string MessageClass { get; set; } = "IPM.Note";
+    /// <summary>
+    /// A mark of the caller's own, such as the ID of the message in the store it comes from. It is not written to the
+    /// file: an export hands it back in <see cref="ExportItemError.Tag"/> when the message cannot be written, so that
+    /// the caller knows which of its messages are not in the PST.
+    /// </summary>
+    public object? Tag { get; set; }
     /// <summary>Subject line.</summary>
     public string Subject { get; set; } = string.Empty;
     /// <summary>Plain-text body.</summary>
