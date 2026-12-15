@@ -39,9 +39,11 @@ public sealed class ExportItemError
     public string MessageClass { get; }
     /// <summary>What went wrong.</summary>
     public Exception Error { get; }
-    internal ExportItemError(string folderPath, string subject, string messageClass, Exception error)
+    /// <summary>The <see cref="MessageItem.Tag"/> of the item; null when it had none.</summary>
+    public object? Tag { get; }
+    internal ExportItemError(string folderPath, string subject, string messageClass, Exception error, object? tag)
     {
-        FolderPath = folderPath; Subject = subject; MessageClass = messageClass; Error = error;
+        FolderPath = folderPath; Subject = subject; MessageClass = messageClass; Error = error; Tag = tag;
     }
 }
 
@@ -950,7 +952,7 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
                         "folderPath");
                     if (StopOnItemError) throw missing;
                     lock (_failures)
-                        _failures.Add(new ExportItemError(work.FolderPath, work.Item!.Subject, work.Item.MessageClass, missing));
+                        _failures.Add(new ExportItemError(work.FolderPath, work.Item!.Subject, work.Item.MessageClass, missing, work.Item.Tag));
                     continue;
                 }
 
@@ -977,7 +979,7 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
                     {
                         // The store undid what it had written of the item, so the export can go on.
                         lock (_failures)
-                            _failures.Add(new ExportItemError(work.FolderPath, work.Item.Subject, work.Item.MessageClass, ex));
+                            _failures.Add(new ExportItemError(work.FolderPath, work.Item.Subject, work.Item.MessageClass, ex, work.Item.Tag));
                         continue;
                     }
                     _itemsWritten++;

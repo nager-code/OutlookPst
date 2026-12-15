@@ -110,6 +110,31 @@ public sealed class ExportSessionTests : IDisposable
     }
 
     [Fact]
+    public void An_item_that_cannot_be_written_comes_back_with_its_tag()
+    {
+        var path = _dir.File("tagged.pst");
+        PstExportResult result;
+        using (var session = Pst.Create(path))
+        {
+            var good = StoreWriterTests.Mail("Good", read: true);
+            good.Tag = "id-1";
+            session.AddMessage("Inbox", good, "IPF.Note");
+            var broken = StoreWriterTests.Mail("Broken", read: true);
+            broken.Tag = "id-2";
+            broken.Attachments.Add(AttachmentItem.FromStream("gone.bin", () => throw new IOException("The source is gone."), 10));
+            session.AddMessage("Inbox", broken, "IPF.Note");
+            // Without a tag, a failure has none
+            var untagged = StoreWriterTests.Mail("Untagged", read: true);
+            untagged.Attachments.Add(AttachmentItem.FromStream("gone.bin", () => throw new IOException("The source is gone."), 10));
+            session.AddMessage("Inbox", untagged, "IPF.Note");
+            result = session.Complete();
+        }
+
+        Assert.Equal([("Broken", (object?)"id-2"), ("Untagged", null)], result.Failures.Select(f => (f.Subject, f.Tag)));
+        Assert.Equal(["Good"], XstSnapshot.Read(path).SubjectsIn("Inbox"));
+    }
+
+    [Fact]
     public void A_streamed_attachment_without_content_takes_no_block()
     {
         var path = _dir.File("empty-attachment.pst");

@@ -440,6 +440,7 @@ OutlookPst.Messaging.ExportItemError.Error.get -> System.Exception!
 OutlookPst.Messaging.ExportItemError.FolderPath.get -> string!
 OutlookPst.Messaging.ExportItemError.MessageClass.get -> string!
 OutlookPst.Messaging.ExportItemError.Subject.get -> string!
+OutlookPst.Messaging.ExportItemError.Tag.get -> object?
 OutlookPst.Messaging.ExportProgress
 OutlookPst.Messaging.ExportProgress.BytesWritten.get -> long
 OutlookPst.Messaging.ExportProgress.ExportProgress() -> void
@@ -530,6 +531,8 @@ OutlookPst.Messaging.MessageItem.Subject.get -> string!
 OutlookPst.Messaging.MessageItem.Subject.set -> void
 OutlookPst.Messaging.MessageItem.SubmitTimeUtc.get -> System.DateTime
 OutlookPst.Messaging.MessageItem.SubmitTimeUtc.set -> void
+OutlookPst.Messaging.MessageItem.Tag.get -> object?
+OutlookPst.Messaging.MessageItem.Tag.set -> void
 OutlookPst.Messaging.MessageItem.TransportHeaders.get -> string?
 OutlookPst.Messaging.MessageItem.TransportHeaders.set -> void
 OutlookPst.Messaging.NamedProperty
