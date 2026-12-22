@@ -391,6 +391,10 @@ public sealed class PimMapperTests : IDisposable
     [Theory]
     [InlineData("20260302", "FREQ=DAILY;INTERVAL=2;BYDAY=MO,TU,WE,TH,FR")]
     [InlineData("20260302", "FREQ=DAILY;BYHOUR=9,17")]
+    [InlineData("20260302", "FREQ=DAILY;INTERVAL=1000")]
+    [InlineData("20260302", "FREQ=WEEKLY;INTERVAL=100")]
+    [InlineData("20260302", "FREQ=MONTHLY;INTERVAL=100")]
+    [InlineData("20260302", "FREQ=DAILY;INTERVAL=99999999999")]
     [InlineData("20260302", "FREQ=WEEKLY;BYMONTH=3;BYDAY=MO")]
     [InlineData("20260302", "FREQ=WEEKLY;BYDAY=MO,WE;BYSETPOS=1")]
     [InlineData("20260302", "FREQ=MONTHLY;INTERVAL=2;BYDAY=MO")]
@@ -484,6 +488,20 @@ public sealed class PimMapperTests : IDisposable
         // a task with a start date has a due date, not before it
         Assert.Equal(Utc(2026, 3, 5, 0), Time(Task("DTSTART;VALUE=DATE:20260305"), ItemsLids.TaskDueDate));
         Assert.Equal(Utc(2026, 3, 5, 0), Time(Task("DTSTART;VALUE=DATE:20260305\r\nDUE;VALUE=DATE:20260301"), ItemsLids.TaskDueDate));
+    }
+
+    [Theory]
+    [InlineData("America/New_York")] // the first time is on the day before the first one here
+    [InlineData("Europe/Berlin")] // and midnight of the first day is before the first time here
+    public void A_task_on_the_first_day_a_PST_can_hold_is_written(string id)
+    {
+        var item = new TaskItem
+        {
+            StartUtc = DateTime.FromFileTimeUtc(0), DueUtc = DateTime.FromFileTimeUtc(0), CompletedUtc = DateTime.FromFileTimeUtc(0),
+            TimeZone = PstTimeZone.FromTimeZoneInfo(TimeZoneInfo.FindSystemTimeZoneById(id), 2026, id),
+            Recurrence = new Recurrence { Frequency = RecurrenceFrequency.Daily },
+        }.ToMessageItem();
+        Assert.Equal(DateTime.FromFileTimeUtc(0), Time(item, ItemsLids.TaskDueDate));
     }
 
     [Fact]

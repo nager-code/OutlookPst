@@ -52,7 +52,7 @@ public sealed class IcalContent
 /// the hour, minute or second, one without a frequency, and one that picks its days in a way a PST has no
 /// pattern for: weekdays at more than one position of the month (BYDAY=1MO,3MO or BYSETPOS=1,-1), at the
 /// fifth or the second to last (BYDAY=5MO), several days of the month (BYMONTHDAY=1,15), days of the year,
-/// or months that are not equally far apart. The event then keeps its first occurrence. A rule a PST says
+/// months that are not equally far apart, or an interval of more than 999 days or years, 99 weeks or 99 months. The event then keeps its first occurrence. A rule a PST says
 /// in another way is kept: every day from Monday to Friday is every week on those days. A series on a day
 /// that not every month has (the 31st) has the last day of the shorter months, as Outlook does it, where RFC
 /// 5545 passes over them.
@@ -463,6 +463,7 @@ public static class IcalMapper
                     break;
                 case "INTERVAL":
                     if (TryParseInt(val, out int interval) && interval > 0) r.Interval = interval;
+                    else if (val.Length > 9 && val.All(char.IsAsciiDigit)) return null; // more than an int holds
                     break;
                 case "COUNT":
                     if (TryParseInt(val, out int count) && count > 0) { r.End = RecurrenceEnd.AfterCount; r.Count = count; }
@@ -515,8 +516,13 @@ public static class IcalMapper
                     break;
             }
         }
-        return hasFrequency && ToPattern(r, by, start) ? r : null;
+        return hasFrequency && ToPattern(r, by, start) && r.Interval <= LongestInterval(r.Frequency) ? r : null;
     }
+
+    // The largest interval a series may have: 999 days, 99 weeks or 99 months (Period, MS-OXOCAL 2.2.1.44.1). It names
+    // none for years; RecurrenceBuilder writes up to 999.
+    private static int LongestInterval(RecurrenceFrequency frequency) =>
+        frequency is RecurrenceFrequency.Daily or RecurrenceFrequency.Yearly ? 999 : 99;
 
     // The parts of a rule that pick days within its period.
     private sealed class RuleParts

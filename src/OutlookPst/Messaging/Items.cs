@@ -489,8 +489,8 @@ public sealed class TaskItem
         // The dates are days: midnight in the zone of the user, stored as it is, with its UTC equivalent beside it
         // (MS-OXOTASK 2.2.2.1.3, 2.2.2.1.4, 2.2.2.2.4 and 2.2.2.2.5). The completion date has only the latter.
         var zone = TimeZone ?? PstTimeZone.Utc;
-        DateTime? startDay = StartUtc.HasValue ? zone.ToLocal(StartUtc.Value).Date : null;
-        DateTime? dueDay = DueUtc.HasValue ? zone.ToLocal(DueUtc.Value).Date : null;
+        DateTime? startDay = StartUtc.HasValue ? Day(StartUtc.Value, zone) : null;
+        DateTime? dueDay = DueUtc.HasValue ? Day(DueUtc.Value, zone) : null;
         if (startDay.HasValue && (dueDay == null || dueDay < startDay)) dueDay = startDay;
         if (startDay.HasValue)
         {
@@ -503,7 +503,7 @@ public sealed class TaskItem
             m.NamedProperties.Add(NamedProperty.Time(PropertySets.Common, ItemsLids.CommonEnd, MidnightUtc(dueDay.Value, zone)));
         }
         if (CompletedUtc.HasValue)
-            m.NamedProperties.Add(NamedProperty.Time(PropertySets.Task, ItemsLids.TaskDateCompleted, MidnightUtc(zone.ToLocal(CompletedUtc.Value).Date, zone)));
+            m.NamedProperties.Add(NamedProperty.Time(PropertySets.Task, ItemsLids.TaskDateCompleted, MidnightUtc(Day(CompletedUtc.Value, zone), zone)));
         if (Sensitivity == PropertyTags.SensitivityPrivate)
             m.NamedProperties.Add(NamedProperty.Bool(PropertySets.Common, ItemsLids.Private, true));
 
@@ -523,12 +523,20 @@ public sealed class TaskItem
         return m;
     }
 
-    // Midnight of the first day a PST can hold is before its first time in the zones east of UTC.
+    // The first time a PST can hold is on the day before the first one it can hold in the zones west of UTC, and
+    // midnight of that first day is before it in the zones east of UTC.
+    private static readonly DateTime FirstTime = DateTime.FromFileTimeUtc(0);
+
+    private static DateTime Day(DateTime utc, PstTimeZone zone)
+    {
+        var day = zone.ToLocal(utc).Date;
+        return day < FirstTime ? FirstTime : day;
+    }
+
     private static DateTime MidnightUtc(DateTime day, PstTimeZone zone)
     {
         var utc = zone.ToUtc(day);
-        var first = DateTime.FromFileTimeUtc(0);
-        return utc < first ? first : utc;
+        return utc < FirstTime ? FirstTime : utc;
     }
 }
 
