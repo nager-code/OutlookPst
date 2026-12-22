@@ -66,6 +66,20 @@ The findings of the review in `docs/review-2026-12.md`, among them:
   instead of an `OverflowException`.
 - `Nid.NormalFolderTemplate` and `Nid.SearchFolderTemplate` have the values of the format, 0xA1 and 0xC1, instead of
   0xA21 and 0xE21.
+- An iCalendar rule that picks its days in a way a PST has no pattern for (`BYMONTHDAY=1,15`, `BYDAY=5MO`,
+  `BYDAY=-2FR`, `BYYEARDAY`) is left out instead of becoming another one, and one a PST says in another way
+  (`FREQ=DAILY;BYDAY=MO,TU,WE,TH,FR`, `BYMONTHDAY=-1`, `BYMONTH=3,9`) keeps its days. `UNTIL` ends a series at its
+  time, not with its day, and the weeks of a rule without `WKST` start on Monday.
+- A cancelled occurrence of a series is deleted from it instead of staying in the calendar, and of several changes to
+  one occurrence the latest is taken.
+- The time zone of an appointment is right for zones that gave up switching between standard and daylight time
+  (Vancouver, Edmonton, Winnipeg), which were an hour off with current time zone data.
+- The dates of a task are written as days in the user's time zone (`TaskItem.TimeZone`, which the iCalendar import
+  sets), and its recurrence starts on that day; they were a day early east of UTC. A task with a start date always has a
+  due date.
+- A birthday or anniversary is written at 11:59 UTC and as a local date, as the format asks for, so it is not a day
+  early west of UTC.
+- An iCalendar event does not end before it starts, and an all-day event has at least one day.
 
 The findings of the security review in `docs/security-review-2026-12.md`:
 

@@ -138,6 +138,20 @@ public sealed class RecurrenceBuilderTests
         Assert.Equal(0, x.TrailingBytes);             // every block the count names is there and nothing beyond it
     }
 
+    [Fact]
+    public void Of_several_exceptions_for_one_day_the_last_is_written()
+    {
+        // There may be no more modified than deleted occurrences, and a day is deleted once.
+        var r = new Recurrence { Frequency = RecurrenceFrequency.Daily };
+        var day = Start.AddDays(1);
+        foreach (string subject in new[] { "First", "Last" })
+            r.Exceptions.Add(new RecurrenceException { OriginalStartUtc = day, StartUtc = day.AddHours(1), EndUtc = day.AddHours(2), Subject = subject });
+
+        var x = ParseExceptions(RecurrenceBuilder.Build(r, Start, Start.AddHours(1)));
+
+        Assert.Equal((1, 1u, "Last", 0), (x.Count, x.ModifiedInstanceCount, x.FirstWideSubject, x.TrailingBytes));
+    }
+
     // Reads the AppointmentRecurrencePattern (MS-OXOCAL 2.2.1.44) far enough to count the exceptions, read the first
     // one's subject and confirm the structure ends where it says it does.
     private static (int Count, uint ModifiedInstanceCount, int NarrowSubjectLength, string FirstWideSubject, uint ReservedBlock2, int TrailingBytes) ParseExceptions(byte[] blob)

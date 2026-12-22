@@ -569,7 +569,6 @@ internal sealed partial class StoreWriter : IDisposable
         return flags;
     }
 
-    // Moves the rows held in memory to the temporary file, folder by folder.
     // Moves the rows held in memory to the temporary file. Where that cannot be done (no room, no directory for
     // temporary files) the rows stay where they are, which costs memory and nothing else: a run of rows leaves the
     // memory only once all of it is in the file.

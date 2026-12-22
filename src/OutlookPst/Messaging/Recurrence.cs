@@ -84,6 +84,7 @@ public sealed class Recurrence
     /// <summary>
     /// The occurrences that were moved or renamed. The format holds 65535 of them, with subjects and locations of up
     /// to 65534 characters: of more, the first by their original start are written, and longer texts are cut.
+    /// Of several for the same original day, the last is written.
     /// </summary>
     public System.Collections.Generic.List<RecurrenceException> Exceptions { get; } = new System.Collections.Generic.List<RecurrenceException>();
 
@@ -95,7 +96,10 @@ public sealed class Recurrence
     public RecurrenceEnd End { get; set; } = RecurrenceEnd.Never;
     /// <summary>Occurrence count when <see cref="End"/> is <see cref="RecurrenceEnd.AfterCount"/>.</summary>
     public int Count { get; set; }
-    /// <summary>End date (UTC) when <see cref="End"/> is <see cref="RecurrenceEnd.ByDate"/>.</summary>
+    /// <summary>
+    /// End date (UTC) when <see cref="End"/> is <see cref="RecurrenceEnd.ByDate"/>. The day it falls on in the time
+    /// zone of the series is the last that may have an occurrence; the time of day does not count.
+    /// </summary>
     public DateTime UntilUtc { get; set; }
     /// <summary>
     /// The weekdays of a weekly rule, or of a monthly or yearly rule with <see cref="WeekOfMonth"/>

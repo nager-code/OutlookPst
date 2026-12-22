@@ -53,9 +53,10 @@ internal static class RecurrenceBuilder
     /// without the times of day and exceptions an appointment adds (MS-OXOTASK 2.2.2.2.15).
     /// </summary>
     /// <param name="r">The rule.</param>
-    /// <param name="firstUtc">The day of the first occurrence (UTC).</param>
-    public static byte[] BuildTaskPattern(Recurrence r, DateTime firstUtc) =>
-        Build(r, firstUtc, firstUtc, PstTimeZone.Utc, patternOnly: true);
+    /// <param name="firstUtc">A time on the day of the first occurrence (UTC).</param>
+    /// <param name="zone">The time zone that says which day that is.</param>
+    public static byte[] BuildTaskPattern(Recurrence r, DateTime firstUtc, PstTimeZone zone) =>
+        Build(r, firstUtc, firstUtc, zone, patternOnly: true);
 
     private static byte[] Build(Recurrence r, DateTime startUtc, DateTime endUtc, PstTimeZone zone, bool patternOnly)
     {
@@ -132,8 +133,11 @@ internal static class RecurrenceBuilder
         }
 
         // A moved occurrence is listed both as deleted (on its original day) and as modified (on its new day).
+        // An original day is listed once however often it was changed, and there may be no more modified than deleted
+        // occurrences (MS-OXOCAL 2.2.1.44.1), so of several changes to one day the last is kept.
         // The blob counts its exceptions in 16 bits: of more, the first are kept.
-        var exceptions = r.Exceptions.OrderBy(e => e.OriginalStartUtc).Take(MaxExceptions).ToList();
+        var exceptions = r.Exceptions.GroupBy(e => zone.ToLocal(e.OriginalStartUtc).Date).Select(g => g.Last())
+            .OrderBy(e => e.OriginalStartUtc).Take(MaxExceptions).ToList();
         var deletedDates = r.DeletedOccurrencesUtc.Select(d => zone.ToLocal(d).Date)
             .Concat(exceptions.Select(e => zone.ToLocal(e.OriginalStartUtc).Date))
             .Distinct().OrderBy(d => d).ToList();

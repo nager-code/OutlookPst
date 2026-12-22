@@ -363,6 +363,140 @@ public sealed class PimMapperTests : IDisposable
         Assert.Equal(RecurrenceDays.Monday | RecurrenceDays.Tuesday | RecurrenceDays.Wednesday | RecurrenceDays.Thursday | RecurrenceDays.Friday, lastWeekday.Days);
     }
 
+    // When the first occurrences of an event are, in its zone; empty when its rule was left out.
+    private static string Occurrences(string start, string rule, int count = 4)
+    {
+        var a = IcalMapper.ToAppointmentItem(Event($"DTSTART;TZID=Europe/Berlin:{start}T090000\r\nDURATION:PT1H\r\nRRULE:{rule}"));
+        if (a.Recurrence == null) return string.Empty;
+        return string.Join(" ", RecurrenceBuilder.GetOccurrenceStartsUtc(a.Recurrence, a.StartUtc, a.TimeZone!, count)
+            .Select(d => a.TimeZone!.ToLocal(d).ToString("yyMMdd", System.Globalization.CultureInfo.InvariantCulture)));
+    }
+
+    [Theory]
+    [InlineData("20260306", "FREQ=DAILY;BYDAY=MO,TU,WE,TH,FR", "260306 260309 260310 260311")] // no weekend
+    [InlineData("20260302", "FREQ=MONTHLY;BYDAY=MO", "260302 260309 260316 260323")] // every Monday
+    [InlineData("20260228", "FREQ=MONTHLY;BYMONTHDAY=-1", "260228 260331 260430 260531")] // the last day
+    [InlineData("20260228", "FREQ=MONTHLY;BYMONTHDAY=28,29,30,31;BYSETPOS=-1", "260228 260331 260430 260531")]
+    [InlineData("20260315", "FREQ=MONTHLY;BYMONTHDAY=15", "260315 260415 260515 260615")]
+    [InlineData("20260302", "FREQ=YEARLY;BYMONTH=3,9", "260302 260902 270302 270902")] // every sixth month
+    [InlineData("20260302", "FREQ=YEARLY;BYMONTH=1,2,3,4,5,6,7,8,9,10,11,12", "260302 260402 260502 260602")]
+    [InlineData("20260307", "FREQ=WEEKLY;INTERVAL=2;BYDAY=SA,SU", "260307 260308 260321 260322")] // weeks start on Monday
+    [InlineData("20260307", "FREQ=WEEKLY;INTERVAL=2;BYDAY=SA,SU;WKST=SU", "260307 260315 260321 260329")]
+    [InlineData("20260302", "FREQ=YEARLY;BYMONTH=3;BYDAY=1MO", "260302 270301 280306 290305")]
+    [InlineData("20260302", "FREQ=YEARLY;BYMONTH=3;BYMONTHDAY=2", "260302 270302 280302 290302")]
+    [InlineData("20260302", "FREQ=DAILY;BYHOUR=9;BYMINUTE=0;BYSECOND=0", "260302 260303 260304 260305")]
+    public void A_rule_a_PST_says_in_another_way_keeps_its_days(string start, string rule, string expected) =>
+        Assert.Equal(expected, Occurrences(start, rule));
+
+    [Theory]
+    [InlineData("20260302", "FREQ=DAILY;INTERVAL=2;BYDAY=MO,TU,WE,TH,FR")]
+    [InlineData("20260302", "FREQ=DAILY;BYHOUR=9,17")]
+    [InlineData("20260302", "FREQ=WEEKLY;BYMONTH=3;BYDAY=MO")]
+    [InlineData("20260302", "FREQ=WEEKLY;BYDAY=MO,WE;BYSETPOS=1")]
+    [InlineData("20260302", "FREQ=MONTHLY;INTERVAL=2;BYDAY=MO")]
+    [InlineData("20260301", "FREQ=MONTHLY;BYMONTHDAY=1,15")]
+    [InlineData("20260330", "FREQ=MONTHLY;BYMONTHDAY=-2")]
+    [InlineData("20260320", "FREQ=MONTHLY;BYDAY=-2FR")]
+    [InlineData("20260330", "FREQ=MONTHLY;BYDAY=5MO")]
+    [InlineData("20260302", "FREQ=MONTHLY;BYDAY=1MO,1TU")]
+    [InlineData("20260313", "FREQ=MONTHLY;BYDAY=FR;BYMONTHDAY=13")]
+    [InlineData("20260302", "FREQ=YEARLY;BYMONTH=3,4")]
+    [InlineData("20260302", "FREQ=YEARLY;BYDAY=9MO")]
+    [InlineData("20260302", "FREQ=YEARLY;BYYEARDAY=61")]
+    [InlineData("20260302", "FREQ=YEARLY;BYWEEKNO=10")]
+    public void A_rule_that_picks_days_a_PST_has_no_pattern_for_is_left_out(string start, string rule) =>
+        Assert.Equal(string.Empty, Occurrences(start, rule));
+
+    [Theory]
+    [InlineData("20260304T075959Z", "260302 260303")] // a second before the third occurrence
+    [InlineData("20260304T080000Z", "260302 260303 260304")] // the time of it
+    [InlineData("20260304T000000", "260302 260303")]
+    [InlineData("20260304", "260302 260303 260304")] // a day is included
+    public void A_series_ends_at_the_time_of_UNTIL_and_not_with_its_day(string until, string expected) =>
+        Assert.Equal(expected, Occurrences("20260302", "FREQ=DAILY;UNTIL=" + until));
+
+    private static AppointmentItem SeriesWithChanges(params string[] changes) => IcalMapper.ToAppointmentItem(
+        "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:x\r\nDTSTART:20260302T090000Z\r\nDTEND:20260302T100000Z\r\nRRULE:FREQ=DAILY;COUNT=5\r\nEND:VEVENT\r\n"
+        + string.Concat(changes.Select(c => $"BEGIN:VEVENT\r\nUID:x\r\nRECURRENCE-ID:20260303T090000Z\r\n{c}\r\nEND:VEVENT\r\n")) + "END:VCALENDAR\r\n");
+
+    [Fact]
+    public void A_cancelled_occurrence_is_deleted_from_its_series()
+    {
+        var series = SeriesWithChanges("DTSTART:20260303T090000Z\r\nSTATUS:CANCELLED");
+        Assert.Empty(series.Recurrence!.Exceptions);
+        Assert.Equal([Utc(2026, 3, 3, 9)], series.Recurrence.DeletedOccurrencesUtc);
+    }
+
+    [Fact]
+    public void Of_several_changes_to_an_occurrence_the_highest_sequence_counts()
+    {
+        var series = SeriesWithChanges("DTSTART:20260303T120000Z\r\nSEQUENCE:2", "DTSTART:20260303T110000Z\r\nSEQUENCE:1");
+        Assert.Equal(Utc(2026, 3, 3, 12), Assert.Single(series.Recurrence!.Exceptions).StartUtc);
+        // cancelled last: gone, not moved
+        series = SeriesWithChanges("DTSTART:20260303T120000Z\r\nSEQUENCE:1", "STATUS:CANCELLED\r\nSEQUENCE:2");
+        Assert.Empty(series.Recurrence!.Exceptions);
+        Assert.Single(series.Recurrence.DeletedOccurrencesUtc);
+    }
+
+    [Fact]
+    public void An_event_does_not_end_before_it_starts_and_an_all_day_one_has_a_day()
+    {
+        var timed = IcalMapper.ToAppointmentItem(Event("DTSTART:20260302T090000Z\r\nDTEND:20260301T090000Z"));
+        Assert.Equal(timed.StartUtc, timed.EndUtc);
+        var day = IcalMapper.ToAppointmentItem(Event("DTSTART;VALUE=DATE:20260302\r\nDTEND;VALUE=DATE:20260302"), Berlin);
+        Assert.Equal(Utc(2026, 3, 2, 23), day.EndUtc);
+    }
+
+    [Theory]
+    [InlineData("America/Winnipeg", 2025, 1)] // stays on daylight time since 2026, which newer systems know
+    [InlineData("America/Vancouver", 2026, 1)]
+    [InlineData("Africa/Casablanca", 2026, 1)] // two changes a year around Ramadan
+    [InlineData("Europe/Dublin", 2026, 7)]
+    [InlineData("Australia/Sydney", 2026, 1)]
+    public void The_zone_of_an_event_gives_the_time_the_event_has(string id, int year, int month)
+    {
+        var a = IcalMapper.ToAppointmentItem(Event($"DTSTART;TZID={id}:{year}{month:00}12T090000\r\nRRULE:FREQ=WEEKLY"));
+        Assert.Equal(new DateTime(year, month, 12, 9, 0, 0), a.TimeZone!.ToLocal(a.StartUtc));
+    }
+
+    // The value of a named time property of an item.
+    private static DateTime Time(MessageItem item, uint lid) =>
+        DateTime.FromFileTimeUtc(BitConverter.ToInt64(item.NamedProperties.Single(p => p.Lid == lid).Data));
+
+    private static MessageItem Task(string lines) =>
+        IcalMapper.ToTaskItem("BEGIN:VCALENDAR\r\nBEGIN:VTODO\r\nSUMMARY:t\r\n" + lines + "\r\nEND:VTODO\r\nEND:VCALENDAR\r\n", Berlin).ToMessageItem();
+
+    [Fact]
+    public void The_dates_of_a_task_are_days_in_the_zone_of_the_user()
+    {
+        // MS-OXOTASK: local midnight as it is, and its UTC equivalent in the common properties.
+        var due = Task("DUE;VALUE=DATE:20260302\r\nCOMPLETED:20260302T233000Z\r\nRRULE:FREQ=WEEKLY");
+        Assert.Equal(Utc(2026, 3, 2, 0), Time(due, ItemsLids.TaskDueDate));
+        Assert.Equal(Utc(2026, 3, 1, 23), Time(due, ItemsLids.CommonEnd));
+        Assert.Equal(Utc(2026, 3, 2, 23), Time(due, ItemsLids.TaskDateCompleted)); // half past midnight on the 3rd
+        // repeats on Monday, as the 2nd is, not on Sunday
+        Assert.Equal((int)RecurrenceDays.Monday, BitConverter.ToInt32(due.NamedProperties.Single(p => p.Lid == ItemsLids.TaskRecurrence).Data, 22));
+
+        // a time of day is dropped, and a time in UTC is on the day it is in Berlin
+        Assert.Equal(Utc(2026, 3, 2, 0), Time(Task("DUE;TZID=Europe/Berlin:20260302T170000"), ItemsLids.TaskDueDate));
+        Assert.Equal(Utc(2026, 3, 3, 0), Time(Task("DUE:20260302T233000Z"), ItemsLids.TaskDueDate));
+
+        // a task with a start date has a due date, not before it
+        Assert.Equal(Utc(2026, 3, 5, 0), Time(Task("DTSTART;VALUE=DATE:20260305"), ItemsLids.TaskDueDate));
+        Assert.Equal(Utc(2026, 3, 5, 0), Time(Task("DTSTART;VALUE=DATE:20260305\r\nDUE;VALUE=DATE:20260301"), ItemsLids.TaskDueDate));
+    }
+
+    [Fact]
+    public void A_birthday_is_stored_at_1159_UTC_and_at_midnight_without_a_zone()
+    {
+        var item = new ContactItem { Birthday = new DateTime(1980, 5, 10, 18, 0, 0), Anniversary = new DateTime(2005, 6, 1) }.ToMessageItem();
+        DateTime Tag(ushort tag) => DateTime.FromFileTimeUtc(BitConverter.ToInt64(item.Properties.Single(p => p.PropId == tag).Data));
+        Assert.Equal(new DateTime(1980, 5, 10, 11, 59, 0), Tag(PropertyTags.Birthday));
+        Assert.Equal(new DateTime(2005, 6, 1, 11, 59, 0), Tag(PropertyTags.WeddingAnniversary));
+        Assert.Equal(new DateTime(1980, 5, 10), Time(item, ItemsLids.BirthdayLocal));
+        Assert.Equal(new DateTime(2005, 6, 1), Time(item, ItemsLids.WeddingAnniversaryLocal));
+    }
+
     private static readonly TimeZoneInfo Berlin = TimeZoneInfo.FindSystemTimeZoneById("Europe/Berlin");
 
     private static DateTime Utc(int year, int month, int day, int hour) => new(year, month, day, hour, 0, 0, DateTimeKind.Utc);

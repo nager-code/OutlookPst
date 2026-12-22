@@ -131,8 +131,8 @@ public sealed class ContactItem
         AddText(m.Properties, PropertyTags.HomeTelephoneNumber, HomePhone);
         AddText(m.Properties, PropertyTags.MobileTelephoneNumber, MobilePhone);
         AddText(m.Properties, PropertyTags.OtherTelephoneNumber, OtherPhone);
-        if (Birthday.HasValue) m.Properties.Add(Property.Time(PropertyTags.Birthday, DateOnly(Birthday.Value)));
-        if (Anniversary.HasValue) m.Properties.Add(Property.Time(PropertyTags.WeddingAnniversary, DateOnly(Anniversary.Value)));
+        AddDay(m, PropertyTags.Birthday, ItemsLids.BirthdayLocal, Birthday);
+        AddDay(m, PropertyTags.WeddingAnniversary, ItemsLids.WeddingAnniversaryLocal, Anniversary);
 
         m.NamedProperties.Add(NamedProperty.Text(PropertySets.Address, ItemsLids.FileUnder, fileAs));
         if (!string.IsNullOrEmpty(ImAddress))
@@ -203,8 +203,15 @@ public sealed class ContactItem
         if (!string.IsNullOrEmpty(value)) m.NamedProperties.Add(NamedProperty.Text(PropertySets.Address, lid, value!));
     }
 
-    private static DateTime DateOnly(DateTime value) =>
-        new DateTime(value.Year, value.Month, value.Day, 0, 0, 0, DateTimeKind.Utc);
+    // A day of the year is stored twice (MS-OXOCNTC 2.2.1.5): at 11:59 UTC, which is the same day nearly everywhere,
+    // and at midnight without a zone.
+    private static void AddDay(MessageItem m, ushort tag, uint localLid, DateTime? value)
+    {
+        if (!value.HasValue) return;
+        var day = DateTime.SpecifyKind(value.Value.Date, DateTimeKind.Utc);
+        m.Properties.Add(Property.Time(tag, day.AddHours(11).AddMinutes(59)));
+        m.NamedProperties.Add(NamedProperty.Time(PropertySets.Address, localLid, day));
+    }
 
     private static void AddText(List<Property> list, ushort tag, string? value)
     {
@@ -436,12 +443,20 @@ public sealed class TaskItem
     public double PercentComplete { get; set; }
     /// <summary>Marked complete.</summary>
     public bool Complete { get; set; }
-    /// <summary>Optional start date (UTC).</summary>
+    /// <summary>
+    /// Optional start date (UTC). Outlook keeps the day, in <see cref="TimeZone"/>, and not the time of day. A task
+    /// with a start date has a due date too: without one, or with an earlier one, it is due on the day it starts.
+    /// </summary>
     public DateTime? StartUtc { get; set; }
-    /// <summary>Optional due date (UTC).</summary>
+    /// <summary>Optional due date (UTC). Outlook keeps the day, in <see cref="TimeZone"/>, and not the time of day.</summary>
     public DateTime? DueUtc { get; set; }
-    /// <summary>When the task was completed (UTC).</summary>
+    /// <summary>When the task was completed (UTC). Outlook keeps the day, in <see cref="TimeZone"/>.</summary>
     public DateTime? CompletedUtc { get; set; }
+    /// <summary>
+    /// The time zone of the user, which says which day the start, due and completion times fall on and
+    /// where the days of the recurrence begin. Null is UTC.
+    /// </summary>
+    public PstTimeZone? TimeZone { get; set; }
     /// <summary>When to remind (UTC); null for no reminder.</summary>
     public DateTime? ReminderUtc { get; set; }
     /// <summary>
@@ -471,25 +486,31 @@ public sealed class TaskItem
         m.NamedProperties.Add(NamedProperty.Int32(PropertySets.Task, ItemsLids.TaskStatus, Status));
         m.NamedProperties.Add(NamedProperty.Double(PropertySets.Task, ItemsLids.PercentComplete, PercentComplete));
         m.NamedProperties.Add(NamedProperty.Bool(PropertySets.Task, ItemsLids.TaskComplete, Complete));
-        if (StartUtc.HasValue)
+        // The dates are days: midnight in the zone of the user, stored as it is, with its UTC equivalent beside it
+        // (MS-OXOTASK 2.2.2.1.3, 2.2.2.1.4, 2.2.2.2.4 and 2.2.2.2.5). The completion date has only the latter.
+        var zone = TimeZone ?? PstTimeZone.Utc;
+        DateTime? startDay = StartUtc.HasValue ? zone.ToLocal(StartUtc.Value).Date : null;
+        DateTime? dueDay = DueUtc.HasValue ? zone.ToLocal(DueUtc.Value).Date : null;
+        if (startDay.HasValue && (dueDay == null || dueDay < startDay)) dueDay = startDay;
+        if (startDay.HasValue)
         {
-            m.NamedProperties.Add(NamedProperty.Time(PropertySets.Task, ItemsLids.TaskStartDate, StartUtc.Value));
-            m.NamedProperties.Add(NamedProperty.Time(PropertySets.Common, ItemsLids.CommonStart, StartUtc.Value));
+            m.NamedProperties.Add(NamedProperty.Time(PropertySets.Task, ItemsLids.TaskStartDate, DateTime.SpecifyKind(startDay.Value, DateTimeKind.Utc)));
+            m.NamedProperties.Add(NamedProperty.Time(PropertySets.Common, ItemsLids.CommonStart, MidnightUtc(startDay.Value, zone)));
         }
-        if (DueUtc.HasValue)
+        if (dueDay.HasValue)
         {
-            m.NamedProperties.Add(NamedProperty.Time(PropertySets.Task, ItemsLids.TaskDueDate, DueUtc.Value));
-            m.NamedProperties.Add(NamedProperty.Time(PropertySets.Common, ItemsLids.CommonEnd, DueUtc.Value));
+            m.NamedProperties.Add(NamedProperty.Time(PropertySets.Task, ItemsLids.TaskDueDate, DateTime.SpecifyKind(dueDay.Value, DateTimeKind.Utc)));
+            m.NamedProperties.Add(NamedProperty.Time(PropertySets.Common, ItemsLids.CommonEnd, MidnightUtc(dueDay.Value, zone)));
         }
         if (CompletedUtc.HasValue)
-            m.NamedProperties.Add(NamedProperty.Time(PropertySets.Task, ItemsLids.TaskDateCompleted, CompletedUtc.Value));
+            m.NamedProperties.Add(NamedProperty.Time(PropertySets.Task, ItemsLids.TaskDateCompleted, MidnightUtc(zone.ToLocal(CompletedUtc.Value).Date, zone)));
         if (Sensitivity == PropertyTags.SensitivityPrivate)
             m.NamedProperties.Add(NamedProperty.Bool(PropertySets.Common, ItemsLids.Private, true));
 
         DateTime? first = StartUtc ?? DueUtc;
         if (Recurrence != null && first.HasValue)
         {
-            m.NamedProperties.Add(NamedProperty.Numeric(PropertySets.Task, ItemsLids.TaskRecurrence, PropertyType.Binary, RecurrenceBuilder.BuildTaskPattern(Recurrence, first.Value)));
+            m.NamedProperties.Add(NamedProperty.Numeric(PropertySets.Task, ItemsLids.TaskRecurrence, PropertyType.Binary, RecurrenceBuilder.BuildTaskPattern(Recurrence, first.Value, zone)));
             m.NamedProperties.Add(NamedProperty.Bool(PropertySets.Task, ItemsLids.TaskFRecurring, true));
         }
 
@@ -500,6 +521,14 @@ public sealed class TaskItem
             m.NamedProperties.Add(NamedProperty.Time(PropertySets.Common, ItemsLids.ReminderSignalTime, ReminderUtc.Value));
         }
         return m;
+    }
+
+    // Midnight of the first day a PST can hold is before its first time in the zones east of UTC.
+    private static DateTime MidnightUtc(DateTime day, PstTimeZone zone)
+    {
+        var utc = zone.ToUtc(day);
+        var first = DateTime.FromFileTimeUtc(0);
+        return utc < first ? first : utc;
     }
 }
 
@@ -599,6 +628,8 @@ internal static class ItemsLids
     public const uint DistributionListOneOffMembers = 0x8054;
     public const uint DistributionListMembers = 0x8055;
     public const uint InstantMessagingAddress = 0x8062;
+    public const uint BirthdayLocal = 0x80DE;
+    public const uint WeddingAnniversaryLocal = 0x80DF;
     // Each e-mail block is display name, entry id (+1), address type (+2), address (+3), original display name (+4).
     public const uint Email1DisplayName = 0x8080;
     public const uint Email2DisplayName = 0x8090;
