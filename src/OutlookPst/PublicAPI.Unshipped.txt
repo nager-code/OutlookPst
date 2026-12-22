@@ -929,6 +929,8 @@ OutlookPst.Messaging.TaskItem.Status.set -> void
 OutlookPst.Messaging.TaskItem.Subject.get -> string!
 OutlookPst.Messaging.TaskItem.Subject.set -> void
 OutlookPst.Messaging.TaskItem.TaskItem() -> void
+OutlookPst.Messaging.TaskItem.TimeZone.get -> OutlookPst.Messaging.PstTimeZone?
+OutlookPst.Messaging.TaskItem.TimeZone.set -> void
 OutlookPst.Messaging.TaskItem.ToMessageItem() -> OutlookPst.Messaging.MessageItem!
 OutlookPst.Ndb.BlockEncoding
 OutlookPst.Ndb.BlockEncoding.Cyclic = 2 -> OutlookPst.Ndb.BlockEncoding

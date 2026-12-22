@@ -104,9 +104,10 @@ public sealed class PstTimeZone
     {
         if (zone == null) throw new ArgumentNullException(nameof(zone));
 
-        int bias = -(int)zone.BaseUtcOffset.TotalMinutes;
+        // Standard time is the smaller of the two offsets the year has. The zone's BaseUtcOffset is not always that:
+        // for a zone that gave up switching and stayed on daylight time, it is the offset the zone has since then.
         DateTime? toDaylight = null, toStandard = null;
-        TimeSpan daylightOffset = zone.BaseUtcOffset;
+        TimeSpan standardOffset = default, daylightOffset = default;
 
         var cursor = new DateTime(year, 1, 1, 0, 0, 0, DateTimeKind.Utc);
         var end = new DateTime(year + 1, 1, 1, 0, 0, 0, DateTimeKind.Utc);
@@ -127,8 +128,8 @@ public sealed class PstTimeZone
 
                 // The switch is stated in the local time that was in force until it happened.
                 DateTime local = high + offset;
-                if (nextOffset > offset) { toDaylight = local; daylightOffset = nextOffset; }
-                else { toStandard = local; daylightOffset = offset; }
+                if (nextOffset > offset) { toDaylight = local; standardOffset = offset; daylightOffset = nextOffset; }
+                else { toStandard = local; standardOffset = nextOffset; daylightOffset = offset; }
                 offset = nextOffset;
             }
             cursor = next;
@@ -137,8 +138,8 @@ public sealed class PstTimeZone
         if (toDaylight == null || toStandard == null)
             return new PstTimeZone(name, -(int)offset.TotalMinutes, 0, default, default);
 
-        int daylightBias = -(int)(daylightOffset - zone.BaseUtcOffset).TotalMinutes;
-        return new PstTimeZone(name, bias, daylightBias, ToTransition(toDaylight.Value), ToTransition(toStandard.Value));
+        int daylightBias = -(int)(daylightOffset - standardOffset).TotalMinutes;
+        return new PstTimeZone(name, -(int)standardOffset.TotalMinutes, daylightBias, ToTransition(toDaylight.Value), ToTransition(toStandard.Value));
     }
 
     private static PstTimeZoneTransition ToTransition(DateTime local)

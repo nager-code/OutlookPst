@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Numerics;
 using System.Text;
 using OutlookPst.Messaging;
 
@@ -48,9 +49,15 @@ public sealed class IcalContent
 /// </para>
 /// <para>
 /// A recurrence rule that a PST cannot hold is left out rather than turned into another one: a rule by
-/// the hour, minute or second, one without a frequency, and one that picks weekdays at more than one
-/// position of the month (BYDAY=1MO,3MO or BYSETPOS=1,-1). The event then keeps its first occurrence.
-/// An end of the rule that cannot be read is left out too, so the series does not end.
+/// the hour, minute or second, one without a frequency, and one that picks its days in a way a PST has no
+/// pattern for: weekdays at more than one position of the month (BYDAY=1MO,3MO or BYSETPOS=1,-1), at the
+/// fifth or the second to last (BYDAY=5MO), several days of the month (BYMONTHDAY=1,15), days of the year,
+/// months that are not equally far apart, or an interval of more than 999 days or years, 99 weeks or 99 months. The event then keeps its first occurrence. A rule a PST says
+/// in another way is kept: every day from Monday to Friday is every week on those days. A series on a day
+/// that not every month has (the 31st) has the last day of the shorter months, as Outlook does it, where RFC
+/// 5545 passes over them.
+/// An end of the rule that cannot be read is left out too, so the series does not end. Occurrences added
+/// to the rule (RDATE) are left out.
 /// </para>
 /// <para>
 /// Outlook has one reminder, and for an event it comes before the start. It is taken from the first
@@ -158,8 +165,7 @@ public static class IcalMapper
             content.Uid = main.Value("UID");
             content.Appointment = ToAppointment(main);
             if (content.Appointment?.Recurrence != null)
-                foreach (var changed in events.Where(e => e != main && e.First("RECURRENCE-ID") != null && e.Value("UID") == content.Uid))
-                    AddException(content.Appointment, changed);
+                AddExceptions(content.Appointment, events.Where(e => e != main && e.First("RECURRENCE-ID") != null && e.Value("UID") == content.Uid));
 
             if (content.Method == "REPLY")
                 content.ReplyResponse = ToResponse(main.First("ATTENDEE")?.Param("PARTSTAT"));
@@ -179,13 +185,13 @@ public static class IcalMapper
     {
         "VERSION", "METHOD", "UID", "RECURRENCE-ID", "DTSTART", "DTEND", "DURATION", "DUE", "COMPLETED", "SUMMARY", "LOCATION",
         "DESCRIPTION", "RRULE", "ORGANIZER", "TRIGGER", "ACTION", "CLASS", "PRIORITY", "STATUS", "PERCENT-COMPLETE", "TRANSP",
-        "X-MICROSOFT-CDO-BUSYSTATUS",
+        "X-MICROSOFT-CDO-BUSYSTATUS", "SEQUENCE",
     };
 
-    // ... and of these every one.
     // The alarms of an event or task that are read; Outlook has one reminder, and a calendar a few alarms at most.
     private const int MaxAlarms = 16;
 
+    // ... and of these every one.
     private static readonly HashSet<string> EveryLine = new HashSet<string>(StringComparer.Ordinal) { "ATTENDEE", "EXDATE", "CATEGORIES" };
 
     // Reads the components that are mapped, with the lines of them that are read: the first calendar, its events,
@@ -261,7 +267,7 @@ public static class IcalMapper
         // The zone the start is in: the one it names, or that of the calendar for a date or a floating time.
         // A time in UTC has none, so a series of it does not move with summer time.
         TimeZoneInfo? zone = IsUtc(start.Value) ? null : ZoneOf(start.Param("TZID"), e.Home);
-        if (zone != null) a.TimeZone = PstTimeZone.FromTimeZoneInfo(zone, a.StartUtc.Year, ZoneName(zone, FindZone(start.Param("TZID")) != null ? start.Param("TZID")! : zone.Id));
+        if (zone != null) a.TimeZone = ZoneAt(zone, a.StartUtc, start.Param("TZID"));
 
         var end = e.First("DTEND");
         var duration = ParseDuration(e.Value("DURATION"));
@@ -269,12 +275,15 @@ public static class IcalMapper
             : allDay ? DaysLater(start, e.Home, duration.HasValue && duration.Value >= TimeSpan.FromDays(1) ? (int)duration.Value.TotalDays : 1) ?? a.StartUtc
             : duration.HasValue && duration.Value > TimeSpan.Zero ? Move(a.StartUtc, duration.Value) ?? a.StartUtc
             : a.StartUtc;
+        // An event does not end before it starts, and one of whole days has at least one.
+        if (allDay && a.EndUtc <= a.StartUtc) a.EndUtc = DaysLater(start, e.Home, 1) ?? a.StartUtc;
+        if (a.EndUtc < a.StartUtc) a.EndUtc = a.StartUtc;
 
         var html = e.Lines.FirstOrDefault(l => l.Name == "X-ALT-DESC" && (l.Param("FMTTYPE") ?? string.Empty).Equals("text/html", StringComparison.OrdinalIgnoreCase));
         if (html != null) a.BodyHtml = html.Text(e.Legacy);
 
         var rule = e.Value("RRULE");
-        a.Recurrence = rule != null ? ParseRRule(rule, start.Param("TZID"), e.Home) : null;
+        a.Recurrence = rule != null ? ParseRRule(rule, start.Param("TZID"), e.Home, a.StartUtc, a.TimeZone ?? PstTimeZone.Utc) : null;
         if (a.Recurrence != null)
         {
             foreach (var excluded in e.Lines.Where(l => l.Name == "EXDATE"))
@@ -328,10 +337,27 @@ public static class IcalMapper
         return a;
     }
 
-    // A changed occurrence names the occurrence it replaces in RECURRENCE-ID.
-    private static void AddException(AppointmentItem series, Component changed)
+    // A changed occurrence names the occurrence it replaces in RECURRENCE-ID. One that was changed more than once
+    // may be there with every change: the highest SEQUENCE counts, and of equal ones the last in the file.
+    private static void AddExceptions(AppointmentItem series, IEnumerable<Component> occurrences)
     {
-        if (!TryParseTime(changed.First("RECURRENCE-ID")!, changed.Home, out var original, out _)) return; // it names no occurrence
+        var latest = new Dictionary<DateTime, (int Sequence, Component Changed)>();
+        foreach (var changed in occurrences)
+        {
+            if (!TryParseTime(changed.First("RECURRENCE-ID")!, changed.Home, out var original, out _)) continue; // it names no occurrence
+            int sequence = TryParseInt(changed.Value("SEQUENCE"), out int n) ? n : 0;
+            if (!latest.TryGetValue(original, out var known) || sequence >= known.Sequence) latest[original] = (sequence, changed);
+        }
+        foreach (var (original, (_, changed)) in latest) AddException(series, original, changed);
+    }
+
+    private static void AddException(AppointmentItem series, DateTime original, Component changed)
+    {
+        if (string.Equals(changed.Value("STATUS")?.Trim(), "CANCELLED", StringComparison.OrdinalIgnoreCase))
+        {
+            series.Recurrence!.DeletedOccurrencesUtc.Add(original);
+            return;
+        }
         var item = ToAppointment(changed);
         if (item == null) return;
         series.Recurrence!.Exceptions.Add(new RecurrenceException
@@ -353,6 +379,12 @@ public static class IcalMapper
         if (due != null && TryParseTime(due, e.Home, out var dueUtc, out _)) t.DueUtc = dueUtc;
         if (start != null && TryParseTime(start, e.Home, out var startUtc, out _)) t.StartUtc = startUtc;
         if (completed != null && TryParseTime(completed, e.Home, out var completedUtc, out _)) t.CompletedUtc = completedUtc;
+        // The zone the dates are days in: the one they name, or that of the task list. A time in UTC names none,
+        // and is on the day the user of the list has then.
+        var dated = t.StartUtc.HasValue ? start : t.DueUtc.HasValue ? due : null;
+        var zone = dated != null && !IsUtc(dated.Value) ? ZoneOf(dated.Param("TZID"), e.Home) : e.Home;
+        var zoneTime = t.StartUtc ?? t.DueUtc ?? t.CompletedUtc;
+        if (zone != null && zoneTime.HasValue) t.TimeZone = ZoneAt(zone, zoneTime.Value, dated?.Param("TZID"));
         if (TryParseInt(e.Value("PERCENT-COMPLETE"), out int pct)) t.PercentComplete = Math.Clamp(pct, 0, 100) / 100.0;
 
         switch (e.Value("STATUS")?.Trim().ToUpperInvariant())
@@ -368,7 +400,9 @@ public static class IcalMapper
         AddCategories(t.Categories, e);
 
         var rule = e.Value("RRULE");
-        if (rule != null) t.Recurrence = ParseRRule(rule, (start ?? due)?.Param("TZID"), e.Home);
+        // Without a date the rule starts on none.
+        if (rule != null && dated != null)
+            t.Recurrence = ParseRRule(rule, dated.Param("TZID"), e.Home, (t.StartUtc ?? t.DueUtc)!.Value, t.TimeZone ?? PstTimeZone.Utc);
 
         // A reminder is a point in time, or a time from the start, or with RELATED=END from the due date.
         foreach (var trigger in Triggers(e))
@@ -400,14 +434,14 @@ public static class IcalMapper
         return anchor.HasValue ? Move(anchor.Value, offset.Value) : null;
     }
 
-    // Null for a rule a PST cannot hold, so that it does not become another one: a rule by the hour, minute
-    // or second, one without a frequency, and one that picks weekdays at more than one position of the
-    // month ("the first and third Monday"). The event then keeps its first occurrence.
-    private static Recurrence? ParseRRule(string value, string? zoneId, TimeZoneInfo? home)
+    // Null for a rule a PST cannot hold, so that it does not become another one (see ToPattern): the event
+    // then keeps its first occurrence. The series starts at startUtc and is laid out in seriesZone.
+    private static Recurrence? ParseRRule(string value, string? zoneId, TimeZoneInfo? home, DateTime startUtc, PstTimeZone seriesZone)
     {
-        var r = new Recurrence();
+        var r = new Recurrence { FirstDayOfWeek = DayOfWeek.Monday }; // what a rule without WKST means (RFC 5545 3.3.10)
+        var by = new RuleParts();
+        DateTime start = seriesZone.ToLocal(startUtc);
         bool hasFrequency = false;
-        int? position = null;
         foreach (var part in value.Split(';'))
         {
             int eq = part.IndexOf('=');
@@ -429,6 +463,7 @@ public static class IcalMapper
                     break;
                 case "INTERVAL":
                     if (TryParseInt(val, out int interval) && interval > 0) r.Interval = interval;
+                    else if (val.Length > 9 && val.All(char.IsAsciiDigit)) return null; // more than an int holds
                     break;
                 case "COUNT":
                     if (TryParseInt(val, out int count) && count > 0) { r.End = RecurrenceEnd.AfterCount; r.Count = count; }
@@ -436,35 +471,185 @@ public static class IcalMapper
                 case "UNTIL":
                     // A floating end is in the zone of the start. An end that cannot be read ends nothing:
                     // the series goes on rather than stop on the day it was imported.
-                    if (TryParseTime(val, zoneId, home, out var until, out _)
-                        || TryParseTime(val.Replace("-", string.Empty).Replace(":", string.Empty), zoneId, home, out until, out _))
+                    if (TryParseTime(val, zoneId, home, out var until, out bool untilDay)
+                        || TryParseTime(val.Replace("-", string.Empty).Replace(":", string.Empty), zoneId, home, out until, out untilDay))
                     {
                         r.End = RecurrenceEnd.ByDate;
                         r.UntilUtc = until;
+                        // A PST ends a series by the day. When the time is before that of the occurrence on its day,
+                        // that occurrence is past the end, and the day before is the last one.
+                        DateTime local = seriesZone.ToLocal(until);
+                        if (!untilDay && local.TimeOfDay < start.TimeOfDay && local.Date > start.Date)
+                            r.UntilUtc = seriesZone.ToUtc(local.Date.AddDays(-1).AddHours(12));
                     }
                     break;
                 case "BYDAY":
-                    if (!ParseByDay(val, out var days, out int? dayPosition)) return null;
-                    r.Days = days;
-                    if (dayPosition.HasValue) position = dayPosition;
+                    if (!ParseByDay(val, out by.Days, out by.DayPosition)) return null;
                     break;
                 case "BYSETPOS":
                     // One position, which BYDAY then needs no number for. Several ("the first and the last")
                     // are more than a PST can say.
                     if (val.Contains(',')) return null;
-                    if (TryParseInt(val, out int setPosition) && setPosition != 0) position = setPosition;
+                    if (TryParseInt(val, out int setPosition) && setPosition != 0) by.SetPosition = setPosition;
                     break;
+                case "BYMONTHDAY":
+                    if ((by.MonthDays = ParseNumbers(val)) == null) return null;
+                    break;
+                case "BYMONTH":
+                    if ((by.Months = ParseNumbers(val)) == null || by.Months.Any(m => m < 1 || m > 12)) return null;
+                    break;
+                // The time of day is that of the start; a rule that gives others has several times a day.
+                case "BYHOUR":
+                    if (!TryParseInt(val, out int hour) || hour != start.Hour) return null;
+                    break;
+                case "BYMINUTE":
+                    if (!TryParseInt(val, out int minute) || minute != start.Minute) return null;
+                    break;
+                case "BYSECOND":
+                    if (!TryParseInt(val, out int second) || second != start.Second) return null;
+                    break;
+                case "BYYEARDAY":
+                case "BYWEEKNO":
+                    return null;
                 case "WKST":
                     r.FirstDayOfWeek = ParseDay(val) ?? r.FirstDayOfWeek;
                     break;
             }
         }
-        if (!hasFrequency) return null;
+        return hasFrequency && ToPattern(r, by, start) && r.Interval <= LongestInterval(r.Frequency) ? r : null;
+    }
 
-        // "The second Tuesday" is written as BYDAY=2TU, or as BYDAY=TU with BYSETPOS=2; -1 is the last.
-        if (position.HasValue && (r.Frequency == RecurrenceFrequency.Monthly || r.Frequency == RecurrenceFrequency.Yearly))
-            r.WeekOfMonth = position.Value < 0 || position.Value > 4 ? 5 : position.Value;
-        return r;
+    // The largest interval a series may have: 999 days, 99 weeks or 99 months (Period, MS-OXOCAL 2.2.1.44.1). It names
+    // none for years; RecurrenceBuilder writes up to 999.
+    private static int LongestInterval(RecurrenceFrequency frequency) =>
+        frequency is RecurrenceFrequency.Daily or RecurrenceFrequency.Yearly ? 999 : 99;
+
+    // The parts of a rule that pick days within its period.
+    private sealed class RuleParts
+    {
+        public RecurrenceDays Days;
+        public int? DayPosition;    // the number in BYDAY=2TU
+        public int? SetPosition;    // BYSETPOS
+        public List<int>? MonthDays;
+        public List<int>? Months;
+    }
+
+    private const RecurrenceDays EveryDay = (RecurrenceDays)0x7F;
+
+    // Says what the parts of a rule pick as a pattern of a PST: every n days; every n weeks on some weekdays;
+    // or every n months on the day of the month the series starts on, or on the first to fourth or last of some
+    // weekdays. False for a rule that is none of these.
+    private static bool ToPattern(Recurrence r, RuleParts by, DateTime start)
+    {
+        bool yearly = r.Frequency == RecurrenceFrequency.Yearly;
+        // Every month is no limit; but a yearly rule has a day in each month it names.
+        if (!yearly && by.Months != null && by.Months.Count == 12) by.Months = null;
+
+        if (r.Frequency == RecurrenceFrequency.Daily || r.Frequency == RecurrenceFrequency.Weekly)
+        {
+            if (by.Months != null || by.MonthDays != null || by.DayPosition.HasValue) return false;
+            // The first or last of the one day a period has is that day.
+            bool oneDay = r.Frequency == RecurrenceFrequency.Daily || BitOperations.PopCount((uint)by.Days) <= 1;
+            if (by.SetPosition.HasValue && !(oneDay && by.SetPosition is 1 or -1)) return false;
+            if (r.Frequency == RecurrenceFrequency.Weekly) r.Days = by.Days;
+            else if (by.Days != RecurrenceDays.None && by.Days != EveryDay) return EveryWeek(r, by.Days);
+            return true;
+        }
+
+        if (by.Days != RecurrenceDays.None)
+        {
+            if (by.MonthDays != null) return false; // Friday the 13th
+            int? position = by.DayPosition;
+            if (position.HasValue)
+            {
+                // "The first Monday and the first Tuesday" are two days, where a PST takes the earlier.
+                if (BitOperations.PopCount((uint)by.Days) > 1 || by.SetPosition is not (null or 1 or -1)) return false;
+            }
+            else
+            {
+                position = by.SetPosition;
+                if (position == null) return by.Months == null && EveryWeek(r, by.Days); // every Monday of the month
+                // BYSETPOS counts through the year of a yearly rule, not through each of its months.
+                if (yearly && by.Months != null && by.Months.Count > 1) return false;
+            }
+            // There is not always a fifth, and a PST knows no second to last.
+            if (position is not (-1 or 1 or 2 or 3 or 4)) return false;
+            // Without a month it counts through the year: its first Monday is one of January, its last one of December.
+            if (yearly && by.Months == null && start.Month != (position > 0 ? 1 : 12)) return false;
+            r.WeekOfMonth = position == -1 ? 5 : position.Value;
+            r.Days = by.Days;
+        }
+        else if (by.MonthDays != null)
+        {
+            // A yearly rule with a day and no month has that day in every month.
+            bool everyMonth = yearly && by.Months == null;
+            bool oneMonth = !yearly || (by.Months != null && by.Months.Count == 1);
+            // The last of the days 28 to 31 a month has is its last day.
+            bool lastDay = by.MonthDays.Count == 1 ? by.MonthDays[0] == -1
+                : by.SetPosition == -1 && oneMonth && by.MonthDays.Count == 4 && by.MonthDays.All(d => d >= 28 && d <= 31);
+            if (by.MonthDays.Count == 1 && by.SetPosition.HasValue && !(oneMonth && by.SetPosition is 1 or -1)) return false;
+            if (lastDay)
+            {
+                r.WeekOfMonth = 5;
+                r.Days = EveryDay;
+            }
+            else if (by.MonthDays.Count != 1 || by.MonthDays[0] != start.Day)
+            {
+                return false;
+            }
+            if (everyMonth)
+            {
+                if (r.Interval != 1) return false;
+                r.Frequency = RecurrenceFrequency.Monthly;
+            }
+        }
+        else if (by.SetPosition.HasValue && !(by.SetPosition is 1 or -1 && (by.Months == null || !yearly || by.Months.Count == 1)))
+        {
+            return false;
+        }
+
+        return by.Months == null || InMonths(r, by.Months, start.Month);
+    }
+
+    // Every day, or every month, on some weekdays is every week on them, when none is left out in between.
+    private static bool EveryWeek(Recurrence r, RecurrenceDays days)
+    {
+        if (r.Interval != 1) return false;
+        r.Frequency = RecurrenceFrequency.Weekly;
+        r.Days = days;
+        return true;
+    }
+
+    // Limits a monthly or yearly rule to some months: one is every year, and several are every n months when they
+    // are as far apart from each other, over the turn of the year too (March and September).
+    private static bool InMonths(Recurrence r, List<int> months, int startMonth)
+    {
+        if (!months.Contains(startMonth)) return false;
+        bool monthly = r.Frequency == RecurrenceFrequency.Monthly;
+        // Every twelfth month is every year; any other interval of a monthly rule may pass over the months.
+        if (monthly && r.Interval != 1) return months.Count == 1 && r.Interval % 12 == 0;
+        if (months.Count == 1)
+        {
+            r.Frequency = RecurrenceFrequency.Yearly;
+            return true;
+        }
+        int step = 12 / months.Count;
+        if (r.Interval != 1 || 12 % months.Count != 0 || months.Any(m => (m - startMonth) % step != 0)) return false;
+        r.Frequency = RecurrenceFrequency.Monthly;
+        r.Interval = step;
+        return true;
+    }
+
+    // The different numbers of a list; null when one of them is none.
+    private static List<int>? ParseNumbers(string value)
+    {
+        var numbers = new List<int>();
+        foreach (var token in value.Split(','))
+        {
+            if (!TryParseInt(token, out int number)) return null;
+            if (!numbers.Contains(number)) numbers.Add(number);
+        }
+        return numbers;
     }
 
     // The weekdays of BYDAY, and the position they share ("2TU" is the second Tuesday). False when they
@@ -619,6 +804,21 @@ public static class IcalMapper
             // is the directory the European zones are in.
             return null;
         }
+    }
+
+    // The rules of a zone for an item at a time. A PST has one set of them, which is taken from the year of the
+    // item; where a zone changes its rules in that year, those of the year before may be the ones in force. When
+    // neither gives the time the item has, the zone is the offset it has then.
+    private static PstTimeZone ZoneAt(TimeZoneInfo zone, DateTime utc, string? zoneId)
+    {
+        string name = ZoneName(zone, FindZone(zoneId) != null ? zoneId! : zone.Id);
+        TimeSpan offset = zone.GetUtcOffset(utc);
+        for (int year = utc.Year; year >= Math.Max(utc.Year - 1, FirstTime.Year); year--)
+        {
+            var rules = PstTimeZone.FromTimeZoneInfo(zone, year, name);
+            if (rules.ToLocal(utc) - utc == TimeSpan.FromMinutes((int)offset.TotalMinutes)) return rules;
+        }
+        return new PstTimeZone(name, -(int)offset.TotalMinutes, 0, default, default);
     }
 
     // Outlook knows a zone by its Windows name.
