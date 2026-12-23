@@ -65,6 +65,8 @@ The API of 0.2 changed where it took numbers and long parameter lists; what was 
 - Items for the deleted items folder (`FolderPath.FromSpecialFolder(SpecialFolder.DeletedItems)`) of a file that is
   copied or changed and names no such folder: they were refused, and now go to a "Deleted Items" that is made for them,
   as for every other role.
+- An export that is resumed and stops again before it has written anything keeps the roles of its folders for the next
+  time it is resumed.
 
 The findings of the review in `docs/review-2026-12.md`, among them:
 

@@ -343,6 +343,25 @@ public sealed class ExportSessionTests : IDisposable
         Assert.Equal(["scan-002.pst"], resumed.Complete().Parts.Select(p => Path.GetFileName(p.Name)));
     }
 
+    [Fact]
+    public void A_resumed_export_that_is_given_up_at_once_can_be_resumed_with_the_roles_of_its_folders()
+    {
+        var path = _dir.File("roles.pst");
+        using (var session = PstExportSession.CreateResumable(path))
+        {
+            session.SetSpecialFolder("Eingang", SpecialFolder.Inbox);
+            session.AddMessage("Eingang", StoreWriterTests.Mail("First", read: true), "IPF.Note");
+            Assert.NotNull(session.Checkpoint());
+        }
+        // Whether the writer comes to its first work before the session is closed is chance, so more than once.
+        for (int i = 0; i < 20; i++) PstExportSession.Resume(path).Dispose();
+
+        using var resumed = PstExportSession.Resume(path);
+        resumed.AddMessage("Eingang", StoreWriterTests.Mail("Second", read: true), "IPF.Note");
+        using var pst = PstFile.Open(Assert.Single(resumed.Complete().Parts).Name);
+        Assert.Equal("Eingang", pst.Store.GetSpecialFolder(SpecialFolder.Inbox)?.Name);
+    }
+
     private IEnumerable<string> Files(string pattern) => Directory.GetFiles(_dir.Path, pattern).Select(Path.GetFileName).Order()!;
 
     private string?[] SubjectsInInboxOfZippedPart(string zip)
