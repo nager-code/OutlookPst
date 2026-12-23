@@ -1,5 +1,7 @@
 using OutlookPst.Foundation;
+using OutlookPst.Ltp;
 using OutlookPst.Messaging;
+using OutlookPst.Ndb;
 using OutlookPst.Tests.Support;
 
 namespace OutlookPst.Tests;
@@ -66,6 +68,35 @@ public sealed class FolderAddressTests : IDisposable
         Assert.Equal(["Sent", "Sent too"], Subjects(sent));
         Assert.Equal(["Gone"], Subjects(pst.Store.GetSpecialFolder(SpecialFolder.DeletedItems)!));
         Assert.Equal(["Draft"], Subjects(pst.Store.GetSpecialFolder(SpecialFolder.Drafts)!));
+    }
+
+    [Fact]
+    public void Deleted_items_go_to_the_folder_of_that_name_when_the_file_names_none()
+    {
+        // A new store has a deleted items folder from the start; a file that is changed may name none.
+        var path = _dir.File("unnamed.pst");
+        Pst.Write(path, top => top.AddFolder("Inbox").AddMessage(Mail("Old", read: true)));
+        using (var file = PstExportSession.InPlaceFile.Open(path, handle => new UpdateTarget(handle, ownsHandle: false)))
+        {
+            Assert.True(file.File.Nodes.TryGetNode(Nid.MessageStore, out var node));
+            var store = new PropertyContextBuilder();
+            foreach (var value in PropertyContext.Read(node).Values)
+                if (value.Id != PropertyTags.IpmWastebasketEntryId)
+                    store.Add(new Property(value.Id, value.Type, value.GetRawBytes()));
+            file.Updater.AddNode(Nid.MessageStore, DataTreeBuilder.BuildFromBlocks(file.Updater, store.Build().MainBlocks), new Bid(0), new Nid(0));
+            file.Updater.Commit();
+        }
+
+        using (var session = PstExportSession.Update(path))
+        {
+            session.AddMessage(FolderPath.FromSpecialFolder(SpecialFolder.DeletedItems), Mail("Gone", read: true));
+            Assert.Empty(session.Complete().Failures);
+        }
+
+        using var pst = PstFile.Open(path);
+        Assert.Equal(["Deleted Items", "Inbox"], Names(pst.Store.IpmSubtree!));
+        Assert.Equal(["Gone"], Subjects(pst.Store.GetSpecialFolder(SpecialFolder.DeletedItems)!));
+        Assert.Empty(StoreConsistency.Problems(pst));
     }
 
     [Fact]

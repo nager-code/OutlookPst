@@ -132,12 +132,7 @@ public sealed class PstStore
         foreach (var holder in new[] { RootFolder, inbox })
         {
             if (holder == null) continue;
-            Add(holder.Properties, PropertyTags.IpmAppointmentEntryId, SpecialFolder.Calendar);
-            Add(holder.Properties, PropertyTags.IpmContactEntryId, SpecialFolder.Contacts);
-            Add(holder.Properties, PropertyTags.IpmJournalEntryId, SpecialFolder.Journal);
-            Add(holder.Properties, PropertyTags.IpmNoteEntryId, SpecialFolder.Notes);
-            Add(holder.Properties, PropertyTags.IpmTaskEntryId, SpecialFolder.Tasks);
-            Add(holder.Properties, PropertyTags.IpmDraftsEntryId, SpecialFolder.Drafts);
+            foreach (var (id, kind) in FolderRoles.NamedByFolders) Add(holder.Properties, id, kind);
         }
         return folders;
     }

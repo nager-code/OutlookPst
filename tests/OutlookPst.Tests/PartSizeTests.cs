@@ -191,7 +191,7 @@ public sealed class PartSizeTests : IDisposable
             ("folders", w =>
             {
                 for (int i = 0; i < 2_000; i++)
-                    w.AddMessage(w.GetOrCreateFolder($"Inbox/A folder with a longer name {i}", "IPF.Note"), StoreWriterTests.Mail("m" + i, read: true));
+                    w.AddMessage(w.Folders.GetOrCreate($"Inbox/A folder with a longer name {i}", "IPF.Note"), StoreWriterTests.Mail("m" + i, read: true));
             }),
             ("named properties", w => Add(w, "Inbox", 1, _ =>
             {
@@ -200,12 +200,12 @@ public sealed class PartSizeTests : IDisposable
                     m.NamedProperties.Add(NamedProperty.String(Guid.NewGuid(), "Name number " + i, PropertyType.Integer32, BitConverter.GetBytes(i)));
                 return m;
             })),
-        }, c => AssertEstimated(c.Name, w => w.Begin(Output(w)), c.Fill));
+        }, c => AssertEstimated(c.Name, output => StoreWriter.Create(output), c.Fill));
 
         var source = _dir.File("mixed.pst");
         SampleStores.WriteMixed(source);
         using var pst = PstFile.Open(source);
-        AssertEstimated("copy", w => w.BeginCopy(Output(w), pst),
+        AssertEstimated("copy", output => StoreWriter.Copy(output, pst),
             w => Add(w, "Inbox", 3_000, i => StoreWriterTests.Mail($"Added {i}", read: true)));
     }
 
@@ -222,16 +222,14 @@ public sealed class PartSizeTests : IDisposable
             StoreWriterTests.Nested(Foundation.PstConstants.MaxAttachedMessageDepth),
         }, m =>
         {
-            var output = new PstOutputStream(new MemoryStream());
-            var writer = new StoreWriter();
-            writer.Begin(output);
-            var inbox = writer.GetOrCreateFolder("Inbox", "IPF.Note");
+            using var output = new PstOutputStream(new MemoryStream());
+            using var writer = StoreWriter.Create(output);
+            var inbox = writer.Folders.GetOrCreate("Inbox", "IPF.Note");
             long before = output.Position;
-            long estimated = StoreWriter.EstimatedBytes(m);
+            long estimated = StoreSize.OfItem(m);
             writer.AddMessage(inbox, m);
             long taken = output.Position - before;
             Assert.True(estimated >= taken, $"{m.Subject}: estimated {estimated:N0}, took {taken:N0}");
-            output.Dispose();
         });
 
         static MessageItem Body()
@@ -264,7 +262,7 @@ public sealed class PartSizeTests : IDisposable
     {
         var m = StoreWriterTests.Mail("Itself", read: true);
         m.Attachments.Add(new AttachmentItem { FileName = "itself.msg", EmbeddedMessage = m });
-        Assert.True(StoreWriter.EstimatedBytes(m) > 0);
+        Assert.True(StoreSize.OfItem(m) > 0);
 
         var path = _dir.File("itself.pst");
         using var session = PstExportSession.CreateWithAutoRoll(path, long.MaxValue / 4, regionLimit: Regions);
@@ -275,22 +273,12 @@ public sealed class PartSizeTests : IDisposable
         Assert.Equal(["Before"], XstSnapshot.Read(path).SubjectsIn("Inbox"));
     }
 
-    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<StoreWriter, MemoryStream> Streams = new();
-
-    // The output of a writer, kept with it so the test can measure what it wrote.
-    private static PstOutputStream Output(StoreWriter writer)
+    private static void AssertEstimated(string name, Func<PstOutputStream, StoreWriter> begin, Action<StoreWriter> fill)
     {
         var stream = new MemoryStream();
-        Streams.Add(writer, stream);
-        return new PstOutputStream(stream, leaveOpen: true);
-    }
-
-    private static void AssertEstimated(string name, Action<StoreWriter> begin, Action<StoreWriter> fill)
-    {
-        var writer = new StoreWriter();
-        begin(writer);
+        var output = new PstOutputStream(stream, leaveOpen: true);
+        using var writer = begin(output);
         fill(writer);
-        var stream = Streams.TryGetValue(writer, out var s) ? s : throw new InvalidOperationException();
         long before = stream.Position;
         long estimated = writer.BytesToComplete();
         writer.Complete();
@@ -300,7 +288,7 @@ public sealed class PartSizeTests : IDisposable
 
     private static void Add(StoreWriter writer, string folder, int count, Func<int, MessageItem> item)
     {
-        var state = writer.GetOrCreateFolder(folder, "IPF.Note");
+        var state = writer.Folders.GetOrCreate(folder, "IPF.Note");
         for (int i = 0; i < count; i++) writer.AddMessage(state, item(i));
     }
 

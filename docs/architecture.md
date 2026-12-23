@@ -33,11 +33,15 @@ The writer streams a new file from front to back:
   part is deleted.
 * `Ltp.PropertyContextBuilder`, `TableContextBuilder`, `HeapOnNodeBuilder` and `BthBuilder` turn properties and
   rows into heap blocks; values too large for the heap go into subnodes. `TableContextWriter` lays a table out row
-  by row and hands the blocks of its heap and of its rows on as they fill.
-* `Messaging.StoreWriter` builds the store: message store, root and search folders, the folder tree, the contents,
-  hierarchy and associated tables, named properties, and every message with its recipients and attachments. The
-  rows of the contents tables wait in a temporary file until the file is completed and are then written row by
-  row, so a folder with a million messages takes no more memory than a small one, the index entries aside.
+  by row and hands the blocks of its heap and of its rows on as they fill. `LtpWriter` writes what they make as the
+  blocks of a node.
+* `Messaging.StoreWriter` writes a store, and is ready for messages from the moment there is one: `Create` begins a new
+  store (`NewStoreWriter`, with the templates and system objects Outlook expects), `Copy` and `Update` one made from a
+  file (see below). Each of its parts does one thing: `FolderTree` finds and makes folders by path and role,
+  `MessageWriter` writes a message with its recipients and attachments, `FolderListings` keeps the rows that list the
+  messages, `FolderTables` knows the columns and rows of the tables of a folder, and `StoreSize` what is still to be
+  written at most. The rows wait in a temporary file until the file is completed and are then written row by row, so a
+  folder with a million messages takes no more memory than a small one, the index entries aside.
 * `Messaging.PstExportSession` puts a bounded queue in front of the store writer: any number of threads add items,
   and one writer thread of its own writes them in order. It splits the output into further files at a chosen size
   or before the limit Outlook accepts, and can seal a part as a complete file at a checkpoint.
@@ -117,9 +121,11 @@ they read the original.
 
 ## Copying a file
 
-`PstExportSession.CreateCopy` (and `StoreWriter.BeginCopy` below it) writes a new file that holds everything of
+`PstExportSession.CreateCopy` (and `StoreWriter.Copy` below it) writes a new file that holds everything of
 another one, apart from the messages and folders `PstCopyOptions.LeaveOut` names, and takes new items like any
 export. This is how MailViewer removes duplicates and MailExporter adds new mails to the file it wrote before.
+`ChangePlan` reads the source and holds the options against it first: what the file cannot take is refused there, with
+nothing written, and what follows only carries the plan out (`ChangedStoreWriter`).
 
 * **Nodes are copied, not understood.** `NodeCopier` reads the data blocks of a node and of its subnodes, checked
   and decoded, writes them again and builds the lists above them (XBLOCK, XXBLOCK, SLBLOCK, SIBLOCK) anew. What a
@@ -187,9 +193,9 @@ back, a message moved in the node B-tree with the checksum put right) and damage
 
 ## Changing a file in place
 
-`PstExportSession.Update` (and `StoreWriter.BeginUpdate` below it) changes a Unicode PST where it lies. It does what
-a copy does, with the same code in `StoreWriter`: the folders that change get new tables, everything else stays. The
-difference is below it: the store writes to an `NdbUpdater` instead of an `NdbWriter`, and a node that does not
+`PstExportSession.Update` (and `StoreWriter.Update` below it) changes a Unicode PST where it lies. It does what a copy
+does, with the same plan and the same code in `ChangedStoreWriter`: the folders that change get new tables, everything
+else stays. What differs is in `StoreCopier` and `StoreUpdater`, and below them: the store writes to an `NdbUpdater` instead of an `NdbWriter`, and a node that does not
 change is kept (`NodeKeeper`) instead of copied (`NodeCopier`). Both implement `INodeCarrier`; `NdbOutput` is what
 `NdbWriter` and `NdbUpdater` have in common. Nodes of the file that the store neither keeps nor writes are deleted,
 so leaving out works as in a copy. Of a node that stays as it is, which in a large file is nearly every node, the

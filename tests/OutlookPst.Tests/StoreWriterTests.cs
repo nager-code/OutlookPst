@@ -23,8 +23,8 @@ public sealed class StoreWriterTests : IDisposable
         byte[] Write(int firstId)
         {
             int next = firstId;
-            var store = new StoreWriter { NewGuid = () => new Guid(next++, 0, 0, new byte[8]) };
-            var inbox = store.IpmSubtree.AddFolder("Inbox");
+            var top = new FolderItem();
+            var inbox = top.AddFolder("Inbox");
             inbox.SpecialFolder = SpecialFolder.Inbox;
             var mail = Mail("With an attached mail", read: false);
             mail.Attachments.Add(new AttachmentItem { FileName = "a.txt", Content = "a"u8.ToArray() });
@@ -33,10 +33,14 @@ public sealed class StoreWriterTests : IDisposable
             // An appointment, like a contact, is created now unless it is told otherwise.
             var review = new AppointmentItem { Subject = "Review", StartUtc = SampleStores.March, EndUtc = SampleStores.March.AddHours(1) }.ToMessageItem();
             review.SubmitTimeUtc = review.CreationTimeUtc = review.LastModificationTimeUtc = SampleStores.March;
-            store.IpmSubtree.AddFolder("Calendar").AddMessage(review);
+            top.AddFolder("Calendar").AddMessage(review);
             var file = new MemoryStream();
             using (var output = new PstOutputStream(file))
-                store.Write(output);
+            using (var store = StoreWriter.Create(output, new StoreSettings { NewGuid = () => new Guid(next++, 0, 0, new byte[8]) }))
+            {
+                store.AddContents(store.Folders.Top, top);
+                store.Complete();
+            }
             return file.ToArray();
         }
 
@@ -50,10 +54,9 @@ public sealed class StoreWriterTests : IDisposable
         var path = _dir.File("no-spool.pst");
         using (var file = new FileStream(path, FileMode.Create, FileAccess.ReadWrite))
         using (var output = new PstOutputStream(file))
-        using (var store = new StoreWriter { MaxRowsInMemory = 3, SpoolDirectory = _dir.File("no-such-directory") })
+        using (var store = StoreWriter.Create(output, new StoreSettings { MaxRowsInMemory = 3, SpoolDirectory = _dir.File("no-such-directory") }))
         {
-            store.Begin(output);
-            var inbox = store.GetOrCreateFolder("Inbox", "IPF.Note");
+            var inbox = store.Folders.GetOrCreate("Inbox", "IPF.Note");
             for (int i = 0; i < 8; i++) store.AddMessage(inbox, Mail($"Mail {i}", read: false));
 
             // A message that fails after its node is written is not counted either.
@@ -82,10 +85,9 @@ public sealed class StoreWriterTests : IDisposable
         var path = _dir.File("mode.pst");
         using (var file = new FileStream(path, FileMode.Create, FileAccess.ReadWrite))
         using (var output = new PstOutputStream(file))
-        using (var store = new StoreWriter { MaxRowsInMemory = 1, SpoolDirectory = spool })
+        using (var store = StoreWriter.Create(output, new StoreSettings { MaxRowsInMemory = 1, SpoolDirectory = spool }))
         {
-            store.Begin(output);
-            var inbox = store.GetOrCreateFolder("Inbox", "IPF.Note");
+            var inbox = store.Folders.GetOrCreate("Inbox", "IPF.Note");
             for (int i = 0; i < 5; i++) store.AddMessage(inbox, Mail($"Quarterly results {i}: confidential", read: true));
 
             // The rows are in the file, and the file is in no directory: a process that is killed or ends without
@@ -270,10 +272,9 @@ public sealed class StoreWriterTests : IDisposable
         var path = _dir.File("many.pst");
         using (var file = new FileStream(path, FileMode.Create, FileAccess.ReadWrite))
         using (var output = new PstOutputStream(file))
-        using (var store = new StoreWriter { MaxRowsInMemory = 3000 })
+        using (var store = StoreWriter.Create(output, new StoreSettings { MaxRowsInMemory = 3000 }))
         {
-            store.Begin(output);
-            var inbox = store.GetOrCreateFolder("Inbox", "IPF.Note");
+            var inbox = store.Folders.GetOrCreate("Inbox", "IPF.Note");
             for (int i = 0; i < count; i++) store.AddMessage(inbox, Mail(Subject(i), read: i % 4 == 0));
             store.Complete();
         }

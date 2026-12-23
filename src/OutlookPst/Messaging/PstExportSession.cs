@@ -163,7 +163,7 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
         get => _maxRowsInMemory;
         set => _maxRowsInMemory = value;
     }
-    private volatile int _maxRowsInMemory = StoreWriter.DefaultMaxRowsInMemory;
+    private volatile int _maxRowsInMemory = FolderListings.DefaultMaxRowsInMemory;
 
     /// <summary>The items that could not be written so far and were left out.</summary>
     public IReadOnlyList<ExportItemError> Failures
@@ -214,7 +214,7 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
     private PstExportSession(Func<int, PstOutputStream> openOutput, Func<int, string> partName,
         bool ownsOutputs, PstExportOptions options, long maxBytes = 0,
         bool supportsCheckpoint = false, int startPartIndex = 1, long autoRollBytes = 0,
-        Action<StoreWriter, PstOutputStream?>? begin = null, InPlaceFile? inPlace = null,
+        Func<PstOutputStream?, StoreSettings, ChangedStoreWriter>? begin = null, InPlaceFile? inPlace = null,
         int regionLimit = PstConstants.MaxAMapRegions)
     {
         _openOutput = openOutput;
@@ -237,22 +237,22 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
         _inPlace = inPlace;
         _currentPartIsCopy = begin != null && inPlace == null;
         if (inPlace == null) _output = _openOutput(_partIndex);
-        _store = new StoreWriter { StoreDisplayName = _displayName, RegionLimit = regionLimit };
         try
         {
             if (begin != null)
             {
-                begin(_store, _output);
+                var store = begin(_output, SettingsOfStore);
                 // A copy is named as its source unless told otherwise, and later parts are new stores that get
                 // the roles of the source as the first part has them.
-                _displayName = _store.StoreDisplayName;
-                _specialFolders.AddRange(_store.CopiedRolePaths());
-                _sourceFolderPaths = _store.CopiedFolderPaths();
+                _displayName = store.DisplayName;
+                _specialFolders.AddRange(store.RolePathsOfSource());
+                _sourceFolderPaths = store.Folders.PathsOfSource();
                 _storeHasSourceFolders = true;
+                _store = store;
             }
             else
             {
-                _store.Begin(_output!);
+                _store = StoreWriter.Create(_output!, SettingsOfStore);
             }
         }
         catch
@@ -333,7 +333,7 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
                     return part;
                 },
                 i => PartPath(path, i), ownsOutputs: true, ExportOptionsOf(options),
-                begin: (store, output) => store.BeginCopy(output!, source, options), regionLimit: regionLimit);
+                begin: (output, settings) => StoreWriter.Copy(output!, source, options, settings), regionLimit: regionLimit);
         }
         catch
         {
@@ -457,7 +457,7 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
             return new PstExportSession(
                 _ => throw new InvalidOperationException("A file changed in place does not roll into further parts."),
                 _ => inPlace.Path, ownsOutputs: false, ExportOptionsOf(options),
-                begin: (store, _) => store.BeginUpdate(inPlace.File, inPlace.Updater, options), inPlace: inPlace);
+                begin: (_, settings) => StoreWriter.Update(inPlace.File, inPlace.Updater, options, settings), inPlace: inPlace);
         }
         catch
         {
@@ -887,11 +887,11 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
         // all the same: the part then grows past a threshold set by the caller, or, past the size the items of a
         // file may fill, the writer refuses the item.
         if (_canRoll && (_itemsInCurrentPart > 0 || _currentPartIsCopy)
-            && OutputPosition + _store.BytesToComplete() + StoreWriter.EstimatedBytes(item) > _rollThreshold)
+            && OutputPosition + _store.BytesToComplete() + StoreSize.OfItem(item) > _rollThreshold)
             RollToNextPart();
 
         ApplySettings();
-        var folder = _store.GetFolder(PathInPart(work.FolderPath), work.ContainerClass, create: _store.CreatesMissingFolders);
+        var folder = _store.Folders.Get(PathInPart(work.FolderPath), work.ContainerClass, create: _store.CreatesMissingFolders);
         if (folder == null)
         {
             var missing = NoFolderAt(work.FolderPath);
@@ -929,7 +929,7 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
     private void MakeFolder(ExportWork.EnsureFolder work)
     {
         ApplySettings();
-        _store.GetOrCreateFolder(PathInPart(work.FolderPath), work.ContainerClass);
+        _store.Folders.GetOrCreate(PathInPart(work.FolderPath), work.ContainerClass);
         _foldersInCurrentPart = true;
     }
 
@@ -937,15 +937,15 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
     {
         ApplySettings();
         string path = PathInPart(work.FolderPath);
-        var folder = _store.GetOrCreateFolder(path, null);
+        var folder = _store.Folders.GetOrCreate(path, null);
         // Remembered so that every later part gives the same folder the same role: by the path it has now, as a path
         // that starts at a role or a node ID may lead elsewhere in a later part.
         lock (_manifestLock)
         {
             _specialFolders.RemoveAll(s => s.Kind == work.Kind);
-            _specialFolders.Add((_store.PathOf(folder) ?? path, work.Kind));
+            _specialFolders.Add((_store.Folders.PathOf(folder) ?? path, work.Kind));
         }
-        _store.SetSpecialFolder(folder, work.Kind);
+        _store.Folders.SetRole(folder, work.Kind);
         SaveManifest();
     }
 
@@ -963,11 +963,13 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
         }
     }
 
+    private StoreSettings SettingsOfStore => new() { DisplayName = _displayName, RegionLimit = _regionLimit };
+
     // Done in the writer's thread for each piece of work, so that what the caller set counts for every part.
     private void ApplySettings()
     {
-        _store.SpoolDirectory = _spoolDirectory;
-        _store.MaxRowsInMemory = _maxRowsInMemory;
+        _store.Listings.SpoolDirectory = _spoolDirectory;
+        _store.Listings.MaxRowsInMemory = _maxRowsInMemory;
     }
 
     // The path of a folder in the current part. A later part is a new store, where a folder of the source is found by
@@ -1024,7 +1026,7 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
         if (Interlocked.Exchange(ref _released, 1) == 1) return;
         try
         {
-            _store.Dispose();
+            _store?.Dispose(); // there is none yet when the store of the first part could not be begun
         }
         finally
         {
@@ -1128,14 +1130,13 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
     {
         // The part counts as the current one only once it is open: until then the last one finished is.
         var output = _openOutput(_partIndex + 1);
-        var store = new StoreWriter { StoreDisplayName = _displayName, RegionLimit = _regionLimit };
+        StoreWriter store;
         try
         {
-            store.Begin(output);
+            store = StoreWriter.Create(output, SettingsOfStore);
         }
         catch
         {
-            store.Dispose();
             if (_ownsOutputs)
             {
                 output.Dispose();
@@ -1149,7 +1150,7 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
         _store = store;
         _currentPartCounted = false;
         foreach (var (path, kind) in _specialFolders)
-            _store.SetSpecialFolder(_store.GetOrCreateFolder(path, null), kind);
+            _store.Folders.SetRole(_store.Folders.GetOrCreate(path, null), kind);
         _itemsInCurrentPart = 0;
         _foldersInCurrentPart = false;
         _currentPartIsCopy = false;

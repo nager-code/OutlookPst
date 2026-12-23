@@ -49,8 +49,8 @@ public static class Pst
         ArgumentNullException.ThrowIfNull(path);
         ArgumentNullException.ThrowIfNull(compose);
 
-        using var store = new StoreWriter { StoreDisplayName = storeDisplayName };
-        compose(store.IpmSubtree);
+        var top = new FolderItem { Name = StoreWriter.TopName };
+        compose(top);
 
         string target = Path.GetFullPath(path);
         string temporary = target + "." + Guid.NewGuid().ToString("N") + ".tmp";
@@ -59,7 +59,9 @@ public static class Pst
             using (var file = new FileStream(temporary, FileMode.CreateNew, FileAccess.ReadWrite))
             using (var output = new PstOutputStream(file))
             {
-                store.Write(output);
+                using var store = StoreWriter.Create(output, new StoreSettings { DisplayName = storeDisplayName });
+                store.AddContents(store.Folders.Top, top);
+                store.Complete();
                 output.FlushToDisk(); // on the disk before it takes the place of the file there
             }
             File.Move(temporary, target, overwrite: true);

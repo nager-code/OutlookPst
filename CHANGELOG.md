@@ -62,6 +62,9 @@ The API of 0.2 changed where it took numbers and long parameter lists; what was 
 
 - A folder of a store written in one call (`Pst.Write`) takes the class of the items added to it, as in an export:
   a folder of contacts had no class, so Outlook took it for a folder of mails.
+- Items for the deleted items folder (`FolderPath.FromSpecialFolder(SpecialFolder.DeletedItems)`) of a file that is
+  copied or changed and names no such folder: they were refused, and now go to a "Deleted Items" that is made for them,
+  as for every other role.
 
 The findings of the review in `docs/review-2026-12.md`, among them:
 
