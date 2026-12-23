@@ -171,17 +171,19 @@ with XstReader.
 ## Reporting on a file
 
 `Inspection.PstReport` reads a file from the header down to the messages and says what it found; `PstInspector`
-does the reading. It uses the reader's layers with their checks turned off and makes the checks itself, so that a
-part that fails one is noted and the parts after it are still looked at:
+does the reading, in stages with a class each. They use the reader's layers with their checks turned off and make the
+checks themselves, so that a part that fails one is noted and the parts after it are still looked at:
 
-* the header: both checksums, the end of the file against its length, the counters against the IDs in use;
-* the two B-trees, walked page by page: type, ID, signature and checksum of every page, the levels, the order of
-  the keys;
-* every block: place, size, ID, signature and checksum, and for the blocks that list blocks every reference; the
-  references are counted and compared with the count each block keeps;
-* the allocation maps of a Unicode PST against a map of the space the pages and blocks take, and the free space
-  for data it still holds;
-* the store, every folder with its three tables, and every message: what each says of the others.
+* `HeaderStage`, the header: both checksums, the end of the file against its length, the counters against the IDs in
+  use;
+* `TreeStage`, the two B-trees, walked page by page: type, ID, signature and checksum of every page, the levels, the
+  order of the keys;
+* `BlockStage`, every block: place, size, ID, signature and checksum, and for the blocks that list blocks every
+  reference; the references are counted and compared with the count each block keeps;
+* `SpaceStage`, the allocation maps of a Unicode PST against a map of the space the pages and blocks take, and the
+  free space for data it still holds;
+* `ContentStage` with `FolderStage` and `MessageStage`, the store, every folder with its three tables, and every
+  message: what each says of the others.
 
 The names in the text of a report come from the file: control characters and the marks that turn the direction of
 text are written as `\uXXXX`, so a name cannot add lines to the report or steer a terminal, and a folder path is
