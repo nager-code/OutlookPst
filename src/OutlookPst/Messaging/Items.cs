@@ -32,7 +32,7 @@ public sealed class PostalAddress
 }
 
 /// <summary>A contact (IPM.Contact).</summary>
-public sealed class ContactItem
+public sealed class ContactItem : IPstItem
 {
     /// <summary>Full display name.</summary>
     public string DisplayName { get; set; } = string.Empty;
@@ -100,6 +100,9 @@ public sealed class ContactItem
     public string? Notes { get; set; }
     /// <summary>Categories.</summary>
     public List<string> Categories { get; } = new List<string>();
+
+    /// <inheritdoc/>
+    public string? ContainerClass => ContainerClasses.Contacts;
 
     /// <summary>Maps this contact to a message property bag.</summary>
     public MessageItem ToMessageItem()
@@ -261,7 +264,7 @@ public sealed class AttendeeItem
 }
 
 /// <summary>A calendar appointment or meeting (IPM.Appointment).</summary>
-public sealed class AppointmentItem
+public sealed class AppointmentItem : IPstItem
 {
     /// <summary>Subject.</summary>
     public string Subject { get; set; } = string.Empty;
@@ -279,8 +282,8 @@ public sealed class AppointmentItem
     /// All-day event. The start and end are then midnight in the appointment's time zone, as UTC.
     /// </summary>
     public bool AllDay { get; set; }
-    /// <summary>Busy status (0=Free,1=Tentative,2=Busy,3=OOF,4=Working elsewhere).</summary>
-    public int BusyStatus { get; set; } = 2;
+    /// <summary>How the time shows in the calendar.</summary>
+    public BusyStatus BusyStatus { get; set; } = BusyStatus.Busy;
     /// <summary>
     /// The time zone the appointment was made in. A repeating appointment is laid out in this zone,
     /// so its occurrences stay at the same local time when the clocks change; when null, a repeating
@@ -301,12 +304,15 @@ public sealed class AppointmentItem
     public MeetingResponse Response { get; set; } = MeetingResponse.None;
     /// <summary>The meeting was cancelled.</summary>
     public bool IsCancelled { get; set; }
-    /// <summary>Importance (0 = low, 1 = normal, 2 = high).</summary>
-    public int Importance { get; set; } = PropertyTags.ImportanceNormal;
-    /// <summary>Sensitivity (0 = normal, 1 = personal, 2 = private, 3 = confidential).</summary>
-    public int Sensitivity { get; set; } = PropertyTags.SensitivityNormal;
+    /// <summary>Importance.</summary>
+    public PstImportance Importance { get; set; } = PstImportance.Normal;
+    /// <summary>Sensitivity.</summary>
+    public PstSensitivity Sensitivity { get; set; } = PstSensitivity.Normal;
     /// <summary>Categories.</summary>
     public List<string> Categories { get; } = new List<string>();
+
+    /// <inheritdoc/>
+    public string? ContainerClass => ContainerClasses.Appointments;
 
     /// <summary>Maps this appointment to a message property bag.</summary>
     public MessageItem ToMessageItem()
@@ -329,11 +335,11 @@ public sealed class AppointmentItem
         m.NamedProperties.Add(NamedProperty.Time(PropertySets.Common, ItemsLids.CommonStart, StartUtc));
         m.NamedProperties.Add(NamedProperty.Time(PropertySets.Common, ItemsLids.CommonEnd, EndUtc));
         m.NamedProperties.Add(NamedProperty.Int32(PropertySets.Appointment, ItemsLids.AppointmentDuration, (int)Math.Max(0, (EndUtc - StartUtc).TotalMinutes)));
-        m.NamedProperties.Add(NamedProperty.Int32(PropertySets.Appointment, ItemsLids.BusyStatus, BusyStatus));
+        m.NamedProperties.Add(NamedProperty.Int32(PropertySets.Appointment, ItemsLids.BusyStatus, (int)BusyStatus));
         m.NamedProperties.Add(NamedProperty.Bool(PropertySets.Appointment, ItemsLids.AppointmentSubType, AllDay));
         if (!string.IsNullOrEmpty(Location))
             m.NamedProperties.Add(NamedProperty.Text(PropertySets.Appointment, ItemsLids.Location, Location!));
-        if (Sensitivity == PropertyTags.SensitivityPrivate)
+        if (Sensitivity == PstSensitivity.Private)
             m.NamedProperties.Add(NamedProperty.Bool(PropertySets.Common, ItemsLids.Private, true));
 
         AddMeeting(m);
@@ -386,7 +392,7 @@ public sealed class AppointmentItem
             string name = string.IsNullOrEmpty(OrganizerName) ? OrganizerEmail! : OrganizerName!;
             m.SenderName = name;
             m.SenderEmail = OrganizerEmail ?? string.Empty;
-            m.Recipients.Add(new RecipientItem { DisplayName = name, EmailAddress = OrganizerEmail ?? string.Empty, RecipientType = PropertyTags.RecipTypeTo, IsOrganizer = true });
+            m.Recipients.Add(new RecipientItem { DisplayName = name, EmailAddress = OrganizerEmail ?? string.Empty, RecipientType = PstRecipientType.To, IsOrganizer = true });
         }
         foreach (var attendee in Attendees)
         {
@@ -394,8 +400,8 @@ public sealed class AppointmentItem
             {
                 DisplayName = string.IsNullOrEmpty(attendee.DisplayName) ? attendee.EmailAddress : attendee.DisplayName,
                 EmailAddress = attendee.EmailAddress,
-                RecipientType = (int)attendee.Type,
-                TrackStatus = attendee.Response == MeetingResponse.None ? (int?)null : (int)attendee.Response,
+                RecipientType = (PstRecipientType)attendee.Type,
+                TrackStatus = attendee.Response == MeetingResponse.None ? null : attendee.Response,
             });
         }
 
@@ -431,14 +437,14 @@ public sealed class AppointmentItem
 }
 
 /// <summary>A task (IPM.Task).</summary>
-public sealed class TaskItem
+public sealed class TaskItem : IPstItem
 {
     /// <summary>Subject.</summary>
     public string Subject { get; set; } = string.Empty;
     /// <summary>Body text.</summary>
     public string? Body { get; set; }
-    /// <summary>Status (0=NotStarted,1=InProgress,2=Complete,3=Waiting,4=Deferred).</summary>
-    public int Status { get; set; }
+    /// <summary>How far the task is.</summary>
+    public TaskItemStatus Status { get; set; }
     /// <summary>Percent complete (0.0–1.0).</summary>
     public double PercentComplete { get; set; }
     /// <summary>Marked complete.</summary>
@@ -464,12 +470,15 @@ public sealed class TaskItem
     /// the due date when there is no start date. Deleted and moved occurrences do not apply to tasks.
     /// </summary>
     public Recurrence? Recurrence { get; set; }
-    /// <summary>Importance (0 = low, 1 = normal, 2 = high).</summary>
-    public int Importance { get; set; } = PropertyTags.ImportanceNormal;
-    /// <summary>Sensitivity (0 = normal, 1 = personal, 2 = private, 3 = confidential).</summary>
-    public int Sensitivity { get; set; } = PropertyTags.SensitivityNormal;
+    /// <summary>Importance.</summary>
+    public PstImportance Importance { get; set; } = PstImportance.Normal;
+    /// <summary>Sensitivity.</summary>
+    public PstSensitivity Sensitivity { get; set; } = PstSensitivity.Normal;
     /// <summary>Categories.</summary>
     public List<string> Categories { get; } = new List<string>();
+
+    /// <inheritdoc/>
+    public string? ContainerClass => ContainerClasses.Tasks;
 
     /// <summary>Maps this task to a message property bag.</summary>
     public MessageItem ToMessageItem()
@@ -483,7 +492,7 @@ public sealed class TaskItem
             Sensitivity = Sensitivity,
         };
         m.Categories.AddRange(Categories);
-        m.NamedProperties.Add(NamedProperty.Int32(PropertySets.Task, ItemsLids.TaskStatus, Status));
+        m.NamedProperties.Add(NamedProperty.Int32(PropertySets.Task, ItemsLids.TaskStatus, (int)Status));
         m.NamedProperties.Add(NamedProperty.Double(PropertySets.Task, ItemsLids.PercentComplete, PercentComplete));
         m.NamedProperties.Add(NamedProperty.Bool(PropertySets.Task, ItemsLids.TaskComplete, Complete));
         // The dates are days: midnight in the zone of the user, stored as it is, with its UTC equivalent beside it
@@ -504,7 +513,7 @@ public sealed class TaskItem
         }
         if (CompletedUtc.HasValue)
             m.NamedProperties.Add(NamedProperty.Time(PropertySets.Task, ItemsLids.TaskDateCompleted, MidnightUtc(Day(CompletedUtc.Value, zone), zone)));
-        if (Sensitivity == PropertyTags.SensitivityPrivate)
+        if (Sensitivity == PstSensitivity.Private)
             m.NamedProperties.Add(NamedProperty.Bool(PropertySets.Common, ItemsLids.Private, true));
 
         DateTime? first = StartUtc ?? DueUtc;
@@ -553,7 +562,7 @@ public sealed class DistributionListMember
 /// A distribution list, or contact group (IPM.DistList). The members are stored by their addresses, not as
 /// links to contacts.
 /// </summary>
-public sealed class DistributionListItem
+public sealed class DistributionListItem : IPstItem
 {
     /// <summary>The name of the list.</summary>
     public string Name { get; set; } = string.Empty;
@@ -563,6 +572,9 @@ public sealed class DistributionListItem
     public string? Notes { get; set; }
     /// <summary>Categories.</summary>
     public List<string> Categories { get; } = new List<string>();
+
+    /// <inheritdoc/>
+    public string? ContainerClass => ContainerClasses.Contacts;
 
     /// <summary>Maps this list to a message property bag.</summary>
     public MessageItem ToMessageItem()
@@ -597,20 +609,23 @@ public sealed class DistributionListItem
 }
 
 /// <summary>A sticky note (IPM.StickyNote).</summary>
-public sealed class NoteItem
+public sealed class NoteItem : IPstItem
 {
     /// <summary>Title (subject).</summary>
     public string Subject { get; set; } = string.Empty;
     /// <summary>Note text (body).</summary>
     public string Body { get; set; } = string.Empty;
-    /// <summary>Color (0=Blue,1=Green,2=Pink,3=Yellow,4=White).</summary>
-    public int Color { get; set; } = 3;
+    /// <summary>Color.</summary>
+    public NoteColor Color { get; set; } = NoteColor.Yellow;
+
+    /// <inheritdoc/>
+    public string? ContainerClass => ContainerClasses.Notes;
 
     /// <summary>Maps this note to a message property bag.</summary>
     public MessageItem ToMessageItem()
     {
         var m = new MessageItem { MessageClass = "IPM.StickyNote", Subject = Subject, Body = Body };
-        m.NamedProperties.Add(NamedProperty.Int32(PropertySets.Note, ItemsLids.NoteColor, Color));
+        m.NamedProperties.Add(NamedProperty.Int32(PropertySets.Note, ItemsLids.NoteColor, (int)Color));
         return m;
     }
 }
@@ -693,24 +708,4 @@ internal static class ItemsLids
 
     /// <summary>The text Outlook stores as the request of a plain follow-up flag.</summary>
     public const string FlagRequestFollowUp = "Follow up";
-}
-
-/// <summary>Convenience methods for adding typed items to a folder.</summary>
-public static class FolderItemExtensions
-{
-    /// <summary>Adds a contact.</summary>
-    public static MessageItem AddContact(this FolderItem folder, ContactItem contact) =>
-        folder.AddMessage(contact.ToMessageItem());
-    /// <summary>Adds an appointment.</summary>
-    public static MessageItem AddAppointment(this FolderItem folder, AppointmentItem appt) =>
-        folder.AddMessage(appt.ToMessageItem());
-    /// <summary>Adds a task.</summary>
-    public static MessageItem AddTask(this FolderItem folder, TaskItem task) =>
-        folder.AddMessage(task.ToMessageItem());
-    /// <summary>Adds a note.</summary>
-    public static MessageItem AddNote(this FolderItem folder, NoteItem note) =>
-        folder.AddMessage(note.ToMessageItem());
-    /// <summary>Adds a distribution list.</summary>
-    public static MessageItem AddDistributionList(this FolderItem folder, DistributionListItem list) =>
-        folder.AddMessage(list.ToMessageItem());
 }

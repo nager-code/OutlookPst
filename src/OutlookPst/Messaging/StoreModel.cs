@@ -14,15 +14,12 @@ public sealed class RecipientItem
     public string EmailAddress { get; set; } = string.Empty;
     /// <summary>Address type (e.g. "SMTP").</summary>
     public string AddressType { get; set; } = "SMTP";
-    /// <summary>Recipient type (1 = To, 2 = Cc, 3 = Bcc; for a meeting: required, optional, resource).</summary>
-    public int RecipientType { get; set; } = PropertyTags.RecipTypeTo;
+    /// <summary>To, Cc or Bcc; for a meeting: required, optional or a resource.</summary>
+    public PstRecipientType RecipientType { get; set; } = PstRecipientType.To;
     /// <summary>The recipient is the organizer of the meeting.</summary>
     public bool IsOrganizer { get; set; }
-    /// <summary>
-    /// For an attendee of a meeting: the answer given (0 = none, 1 = organizer, 2 = tentative,
-    /// 3 = accepted, 4 = declined, 5 = not answered). Not written when null.
-    /// </summary>
-    public int? TrackStatus { get; set; }
+    /// <summary>For an attendee of a meeting: the answer given. Not written when null.</summary>
+    public MeetingResponse? TrackStatus { get; set; }
 }
 
 /// <summary>
@@ -141,8 +138,11 @@ public sealed class MessageItem
     public string SenderName { get; set; } = string.Empty;
     /// <summary>Sender email address.</summary>
     public string SenderEmail { get; set; } = string.Empty;
-    /// <summary>Message flags (0x01 = read).</summary>
-    public int Flags { get; set; } = PropertyTags.MsgFlagRead;
+    /// <summary>
+    /// The state of the message: read by default. What <see cref="IsDraft"/>, <see cref="IsFromMe"/> and the
+    /// attachments say of it is added when it is written.
+    /// </summary>
+    public PstMessageFlags Flags { get; set; } = PstMessageFlags.Read;
     /// <summary>The message is a draft: Outlook opens it for editing instead of for reading.</summary>
     public bool IsDraft { get; set; }
     /// <summary>The message was sent by the owner of the mailbox, as the messages in Sent Items are.</summary>
@@ -163,10 +163,10 @@ public sealed class MessageItem
     public string? References { get; set; }
     /// <summary>The internet headers the message arrived with, as text. Not written when empty.</summary>
     public string? TransportHeaders { get; set; }
-    /// <summary>Importance (0 = low, 1 = normal, 2 = high).</summary>
-    public int Importance { get; set; } = PropertyTags.ImportanceNormal;
-    /// <summary>Sensitivity (0 = normal, 1 = personal, 2 = private, 3 = confidential).</summary>
-    public int Sensitivity { get; set; } = PropertyTags.SensitivityNormal;
+    /// <summary>Importance.</summary>
+    public PstImportance Importance { get; set; } = PstImportance.Normal;
+    /// <summary>Sensitivity.</summary>
+    public PstSensitivity Sensitivity { get; set; } = PstSensitivity.Normal;
     /// <summary>The Message-ID header, including the angle brackets. Not written when empty.</summary>
     public string? InternetMessageId { get; set; }
     /// <summary>Categories (shown as coloured labels in Outlook).</summary>
@@ -229,6 +229,21 @@ public sealed class FolderItem
         return message;
     }
 
-    internal Nid Nid;
-    internal Nid ParentNid;
+    /// <summary>
+    /// Adds a contact, an appointment, a task, a note, a distribution list or an item of the caller's own type, and
+    /// returns the message it is stored as.
+    /// </summary>
+    /// <remarks>
+    /// A folder that does not say yet what it holds (no <see cref="ContainerClass"/>, no <see cref="SpecialFolder"/>
+    /// and no messages) becomes one for such items, as in an export (<see cref="PstExportSession.Add"/>): a folder
+    /// whose first item is a contact is a contacts folder.
+    /// </remarks>
+    public MessageItem Add(IPstItem item)
+    {
+        ArgumentNullException.ThrowIfNull(item);
+        var message = item.ToMessageItem();
+        if (string.IsNullOrEmpty(ContainerClass) && SpecialFolder == null && Messages.Count == 0)
+            ContainerClass = item.ContainerClass;
+        return AddMessage(message);
+    }
 }

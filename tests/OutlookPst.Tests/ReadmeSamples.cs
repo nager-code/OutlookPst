@@ -32,7 +32,7 @@ internal static class ReadmeSamples
 
     internal static void Example2()
     {
-        using var session = Pst.Create("mailbox.pst", "Mailbox of Alice");
+        using var session = Pst.Create("mailbox.pst", new PstExportOptions { StoreDisplayName = "Mailbox of Alice" });
         session.SetSpecialFolder("Inbox", SpecialFolder.Inbox);
         foreach (var file in Directory.EnumerateFiles("mails", "*.eml"))
             session.AddEmlFile("Inbox", file);

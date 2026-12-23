@@ -331,9 +331,9 @@ public static class IcalMapper
         a.IsCancelled = string.Equals(e.Value("STATUS")?.Trim(), "CANCELLED", StringComparison.OrdinalIgnoreCase);
 
         string? busy = e.Value("X-MICROSOFT-CDO-BUSYSTATUS")?.Trim().ToUpperInvariant();
-        if (busy == "FREE" || (busy == null && string.Equals(e.Value("TRANSP")?.Trim(), "TRANSPARENT", StringComparison.OrdinalIgnoreCase))) a.BusyStatus = 0;
-        else if (busy == "TENTATIVE") a.BusyStatus = 1;
-        else if (busy == "OOF") a.BusyStatus = 3;
+        if (busy == "FREE" || (busy == null && string.Equals(e.Value("TRANSP")?.Trim(), "TRANSPARENT", StringComparison.OrdinalIgnoreCase))) a.BusyStatus = BusyStatus.Free;
+        else if (busy == "TENTATIVE") a.BusyStatus = BusyStatus.Tentative;
+        else if (busy == "OOF") a.BusyStatus = BusyStatus.OutOfOffice;
         return a;
     }
 
@@ -389,9 +389,9 @@ public static class IcalMapper
 
         switch (e.Value("STATUS")?.Trim().ToUpperInvariant())
         {
-            case "COMPLETED": t.Complete = true; t.Status = 2; break;
-            case "IN-PROCESS": t.Status = 1; break;
-            case "CANCELLED": t.Status = 4; break;
+            case "COMPLETED": t.Complete = true; t.Status = TaskItemStatus.Complete; break;
+            case "IN-PROCESS": t.Status = TaskItemStatus.InProgress; break;
+            case "CANCELLED": t.Status = TaskItemStatus.Deferred; break;
         }
         if (t.Complete && t.PercentComplete == 0) t.PercentComplete = 1.0;
 
@@ -882,21 +882,21 @@ public static class IcalMapper
         }
     }
 
-    private static int ToSensitivity(string? value)
+    private static PstSensitivity ToSensitivity(string? value)
     {
         switch ((value ?? string.Empty).Trim().ToUpperInvariant())
         {
-            case "PRIVATE": return PropertyTags.SensitivityPrivate;
-            case "CONFIDENTIAL": return PropertyTags.SensitivityConfidential;
-            default: return PropertyTags.SensitivityNormal;
+            case "PRIVATE": return PstSensitivity.Private;
+            case "CONFIDENTIAL": return PstSensitivity.Confidential;
+            default: return PstSensitivity.Normal;
         }
     }
 
     // PRIORITY runs from 1 (highest) to 9 (lowest); 0 means none was given.
-    private static int ToImportance(string? value)
+    private static PstImportance ToImportance(string? value)
     {
-        if (!TryParseInt(value, out int priority) || priority == 0) return PropertyTags.ImportanceNormal;
-        return priority < 5 ? PropertyTags.ImportanceHigh : priority > 5 ? PropertyTags.ImportanceLow : PropertyTags.ImportanceNormal;
+        if (!TryParseInt(value, out int priority) || priority == 0) return PstImportance.Normal;
+        return priority < 5 ? PstImportance.High : priority > 5 ? PstImportance.Low : PstImportance.Normal;
     }
 
     private static void AddCategories(List<string> target, Component e)

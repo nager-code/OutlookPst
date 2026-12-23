@@ -28,9 +28,9 @@ public sealed class FolderClassTests : IDisposable
         var path = _dir.File("new.pst");
         using (var session = Pst.Create(path))
         {
-            session.AddContact("People", Contact());
+            session.Add("People", Contact());
             session.EnsureFolder("Meetings");
-            session.AddAppointment("Meetings", Appointment());
+            session.Add("Meetings", Appointment());
             session.Complete();
         }
 
@@ -40,16 +40,73 @@ public sealed class FolderClassTests : IDisposable
     }
 
     [Fact]
+    public void A_folder_of_a_store_made_in_memory_takes_the_class_of_its_items_as_in_an_export()
+    {
+        // Before, such a folder had no class: Outlook showed the contacts of a store written in one call as mails.
+        var path = _dir.File("graph.pst");
+        Pst.Write(path, top =>
+        {
+            top.AddFolder("People").Add(Contact());
+            top.AddFolder("Meetings").Add(Appointment());
+            top.AddFolder("Work").Add(new TaskItem { Subject = "Task" });
+            top.AddFolder("Slips").Add(new NoteItem { Subject = "Note" });
+            var lists = top.AddFolder("Lists");
+            lists.Add(new DistributionListItem { Name = "All" });
+            lists.Add(Appointment()); // the first item says what the folder holds
+
+            var mails = top.AddFolder("Mails");
+            mails.AddMessage(StoreWriterTests.Mail("Mail", read: true));
+            mails.Add(Contact());
+            var named = top.AddFolder("Named");
+            named.ContainerClass = "IPF.Note";
+            named.Add(Contact());
+            var calendar = top.AddFolder("Agenda");
+            calendar.SpecialFolder = SpecialFolder.Calendar;
+            calendar.Add(Contact());
+        });
+
+        using var pst = PstFile.Open(path);
+        string? Class(string name) => Folder(pst, name).ContainerClass;
+        Assert.Equal(["IPF.Contact", "IPF.Appointment", "IPF.Task", "IPF.StickyNote", "IPF.Contact"],
+            new[] { "People", "Meetings", "Work", "Slips", "Lists" }.Select(Class));
+        Assert.Equal([null, "IPF.Note", "IPF.Appointment"], new[] { "Mails", "Named", "Agenda" }.Select(Class));
+    }
+
+    [Fact]
+    public void An_item_of_the_callers_own_type_is_stored_as_it_says()
+    {
+        var path = _dir.File("journal.pst");
+        using (var session = Pst.Create(path))
+        {
+            session.Add("Calls", new JournalEntry("Call with Erica"));
+            Assert.Empty(session.Complete().Failures);
+        }
+
+        using var pst = PstFile.Open(path);
+        var folder = Folder(pst, "Calls");
+        Assert.Equal("IPF.Journal", folder.ContainerClass);
+        var entry = Assert.Single(folder.EnumerateMessages());
+        Assert.Equal(("IPM.Activity", "Call with Erica"), (entry.MessageClass, entry.Subject));
+    }
+
+    private sealed class JournalEntry(string subject) : IPstItem
+    {
+        public string ContainerClass => "IPF.Journal";
+
+        public MessageItem ToMessageItem() => new() { MessageClass = "IPM.Activity", Subject = subject };
+    }
+
+    [Fact]
     public void A_folder_that_holds_mail_and_Deleted_Items_keep_what_they_are()
     {
         var path = _dir.File("mixed.pst");
         using (var session = Pst.Create(path))
         {
             session.AddMessage("Inbox", StoreWriterTests.Mail("Mail", read: true));
-            session.AddAppointment("Inbox", Appointment());
-            session.AddContact("Deleted Items", Contact());
+            session.Add("Inbox", Appointment());
+            session.Add("Deleted Items", Contact());
             session.SetSpecialFolder("Mail", SpecialFolder.Inbox);
-            session.AddTask("Mail", new TaskItem { Subject = "Task" });
+            session.Add("Mail", new TaskItem { Subject = "Task" });
             session.Complete();
         }
 
@@ -76,16 +133,16 @@ public sealed class FolderClassTests : IDisposable
         using (var source = PstFile.Open(path))
         using (var session = PstExportSession.CreateCopy(source, copy))
         {
-            session.AddTask("Deleted Items", new TaskItem { Subject = "Task" });
-            session.AddContact("Inbox", Contact());
-            session.AddAppointment("Archive", Appointment());
+            session.Add("Deleted Items", new TaskItem { Subject = "Task" });
+            session.Add("Inbox", Contact());
+            session.Add("Archive", Appointment());
             Assert.Empty(session.Complete().Failures);
         }
         using (var session = PstExportSession.Update(path))
         {
-            session.AddTask("Deleted Items", new TaskItem { Subject = "Task" });
-            session.AddContact("Inbox", Contact());
-            session.AddAppointment("Archive", Appointment());
+            session.Add("Deleted Items", new TaskItem { Subject = "Task" });
+            session.Add("Inbox", Contact());
+            session.Add("Archive", Appointment());
             Assert.Empty(session.Complete().Failures);
         }
 

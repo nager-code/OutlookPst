@@ -329,19 +329,19 @@ public sealed class StoreWriterTests : IDisposable
 
             var contacts = top.AddFolder("Contacts");
             contacts.ContainerClass = "IPF.Contact";
-            contacts.AddContact(new ContactItem { DisplayName = "Erica Mustermann", GivenName = "Erica", Surname = "Mustermann", Email = "erica@example.com" });
+            contacts.Add(new ContactItem { DisplayName = "Erica Mustermann", GivenName = "Erica", Surname = "Mustermann", Email = "erica@example.com" });
 
             var calendar = top.AddFolder("Calendar");
             calendar.ContainerClass = "IPF.Appointment";
-            calendar.AddAppointment(new AppointmentItem { Subject = "Review", StartUtc = March, EndUtc = March.AddHours(1) });
+            calendar.Add(new AppointmentItem { Subject = "Review", StartUtc = March, EndUtc = March.AddHours(1) });
 
             var tasks = top.AddFolder("Tasks");
             tasks.ContainerClass = "IPF.Task";
-            tasks.AddTask(new TaskItem { Subject = "Send the offer", DueUtc = March.AddDays(2) });
+            tasks.Add(new TaskItem { Subject = "Send the offer", DueUtc = March.AddDays(2) });
 
             var notes = top.AddFolder("Notes");
             notes.ContainerClass = "IPF.StickyNote";
-            notes.AddNote(new NoteItem { Subject = "Call back", Body = "Call back on Monday" });
+            notes.Add(new NoteItem { Subject = "Call back", Body = "Call back on Monday" });
         });
 
         var store = XstSnapshot.Read(path);
@@ -363,8 +363,8 @@ public sealed class StoreWriterTests : IDisposable
         {
             var mail = Mail("Invoice März", read: false);
             mail.Body = "Dear Erica, the invoice for March is attached. Grüße";
-            mail.Recipients.Add(new RecipientItem { DisplayName = "Erica", EmailAddress = "erica@example.com", RecipientType = PropertyTags.RecipTypeTo });
-            mail.Recipients.Add(new RecipientItem { DisplayName = "Bob", EmailAddress = "bob@example.com", RecipientType = PropertyTags.RecipTypeCc });
+            mail.Recipients.Add(new RecipientItem { DisplayName = "Erica", EmailAddress = "erica@example.com", RecipientType = PstRecipientType.To });
+            mail.Recipients.Add(new RecipientItem { DisplayName = "Bob", EmailAddress = "bob@example.com", RecipientType = PstRecipientType.Cc });
             mail.DisplayTo = "Erica";
             mail.DisplayCc = "Bob";
             mail.Attachments.Add(new AttachmentItem { FileName = "invoice.pdf", Content = pdf, MimeType = "application/pdf" });
@@ -475,7 +475,7 @@ public sealed class StoreWriterTests : IDisposable
         Body = subject,
         SenderName = "Alice",
         SenderEmail = "alice@example.com",
-        Flags = read ? PropertyTags.MsgFlagRead : 0,
+        Flags = read ? PstMessageFlags.Read : PstMessageFlags.None,
         DeliveryTimeUtc = March,
         SubmitTimeUtc = March,
         CreationTimeUtc = March,

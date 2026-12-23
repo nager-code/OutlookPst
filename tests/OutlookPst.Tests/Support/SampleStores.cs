@@ -26,8 +26,8 @@ internal static class SampleStores
 
         var invoice = Mail("Invoice März", read: false);
         invoice.Body = "Dear Erica,\r\nthe invoice for March is attached.\r\nGrüße";
-        invoice.Recipients.Add(new RecipientItem { DisplayName = "Erica", EmailAddress = "erica@example.com", RecipientType = PropertyTags.RecipTypeTo });
-        invoice.Recipients.Add(new RecipientItem { DisplayName = "Bob", EmailAddress = "bob@example.com", RecipientType = PropertyTags.RecipTypeCc });
+        invoice.Recipients.Add(new RecipientItem { DisplayName = "Erica", EmailAddress = "erica@example.com", RecipientType = PstRecipientType.To });
+        invoice.Recipients.Add(new RecipientItem { DisplayName = "Bob", EmailAddress = "bob@example.com", RecipientType = PstRecipientType.Cc });
         invoice.DisplayTo = "Erica";
         invoice.DisplayCc = "Bob";
         invoice.Categories.AddRange(["Finance", "Blue category"]);
@@ -52,11 +52,11 @@ internal static class SampleStores
 
         var contacts = top.AddFolder("Contacts");
         contacts.ContainerClass = "IPF.Contact";
-        contacts.AddContact(new ContactItem { DisplayName = "Erica Mustermann", GivenName = "Erica", Surname = "Mustermann", Email = "erica@example.com" });
+        contacts.Add(new ContactItem { DisplayName = "Erica Mustermann", GivenName = "Erica", Surname = "Mustermann", Email = "erica@example.com" });
 
         var calendar = top.AddFolder("Calendar");
         calendar.ContainerClass = "IPF.Appointment";
-        calendar.AddAppointment(new AppointmentItem { Subject = "Review", StartUtc = March, EndUtc = March.AddHours(1) });
+        calendar.Add(new AppointmentItem { Subject = "Review", StartUtc = March, EndUtc = March.AddHours(1) });
     });
 
     /// <summary>
@@ -92,7 +92,7 @@ internal static class SampleStores
         Body = subject,
         SenderName = "Alice",
         SenderEmail = "alice@example.com",
-        Flags = read ? PropertyTags.MsgFlagRead : 0,
+        Flags = read ? PstMessageFlags.Read : PstMessageFlags.None,
         DeliveryTimeUtc = March,
         SubmitTimeUtc = March,
         CreationTimeUtc = March,

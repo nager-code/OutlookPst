@@ -79,11 +79,11 @@ public static class EmlMapper
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="eml"/> is null.</exception>
     /// <exception cref="FormatException">The bytes are no message MimeKit can read, as when they hold no headers or a header is past its size limit.</exception>
-    public static MessageItem ToMessageItem(byte[] eml, DateTime? receivedUtc = null, DateTime? sentUtc = null, int? flags = null) =>
+    public static MessageItem ToMessageItem(byte[] eml, DateTime? receivedUtc = null, DateTime? sentUtc = null, PstMessageFlags? flags = null) =>
         ToMessageItem(eml, receivedUtc, sentUtc, flags, fileTime: null);
 
     // fileTime: the time the file of the message was written, for a message that has no other.
-    internal static MessageItem ToMessageItem(byte[] eml, DateTime? receivedUtc, DateTime? sentUtc, int? flags, DateTime? fileTime)
+    internal static MessageItem ToMessageItem(byte[] eml, DateTime? receivedUtc, DateTime? sentUtc, PstMessageFlags? flags, DateTime? fileTime)
     {
         if (eml == null) throw new ArgumentNullException(nameof(eml));
         using var stream = new MemoryStream(eml);
@@ -96,14 +96,14 @@ public static class EmlMapper
     /// are copied, so the message can be disposed as soon as this returns.
     /// </summary>
     /// <exception cref="ArgumentNullException"><paramref name="mime"/> is null.</exception>
-    public static MessageItem ToMessageItem(MimeMessage mime, DateTime? receivedUtc = null, DateTime? sentUtc = null, int? flags = null)
+    public static MessageItem ToMessageItem(MimeMessage mime, DateTime? receivedUtc = null, DateTime? sentUtc = null, PstMessageFlags? flags = null)
     {
         if (mime == null) throw new ArgumentNullException(nameof(mime));
         return ToMessageItem(mime, receivedUtc, sentUtc, flags, depth: 0);
     }
 
     // depth: how many messages this one is attached below.
-    private static MessageItem ToMessageItem(MimeMessage mime, DateTime? receivedUtc, DateTime? sentUtc, int? flags, int depth, DateTime? fileTime = null, TnefBudget? budget = null)
+    private static MessageItem ToMessageItem(MimeMessage mime, DateTime? receivedUtc, DateTime? sentUtc, PstMessageFlags? flags, int depth, DateTime? fileTime = null, TnefBudget? budget = null)
     {
         budget ??= new TnefBudget(MaxTnefBytes);
         var msg = MapWithoutAttachments(mime, receivedUtc, sentUtc, flags, fileTime);
@@ -329,7 +329,7 @@ public static class EmlMapper
         if (!string.IsNullOrEmpty(appointment.Location))
             msg.NamedProperties.Add(NamedProperty.Text(PropertySets.Meeting, Where, appointment.Location!));
         msg.NamedProperties.Add(NamedProperty.Int32(PropertySets.Appointment, AppointmentSequence, 0));
-        msg.NamedProperties.Add(NamedProperty.Int32(PropertySets.Appointment, IntendedBusyStatus, appointment.BusyStatus));
+        msg.NamedProperties.Add(NamedProperty.Int32(PropertySets.Appointment, IntendedBusyStatus, (int)appointment.BusyStatus));
 
         if (!string.IsNullOrEmpty(content.Uid))
         {
@@ -355,12 +355,12 @@ public static class EmlMapper
     /// streamed from the file; smaller ones are stored by value. See <see cref="DefaultStreamThreshold"/>.</param>
     /// <remarks>
     /// A message without a Date header takes its times from its Received headers, as in
-    /// <see cref="ToMessageItem(byte[], DateTime?, DateTime?, int?)"/>, and without those from the time
+    /// <see cref="ToMessageItem(byte[], DateTime?, DateTime?, PstMessageFlags?)"/>, and without those from the time
     /// the file was last written.
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="path"/> is null.</exception>
     /// <exception cref="FormatException">The file is no message MimeKit can read, as when it holds no headers or a header is past its size limit.</exception>
-    public static MessageItem ToMessageItemFromFile(string path, DateTime? receivedUtc, DateTime? sentUtc, int? flags, long streamAttachmentsOver)
+    public static MessageItem ToMessageItemFromFile(string path, DateTime? receivedUtc, DateTime? sentUtc, PstMessageFlags? flags, long streamAttachmentsOver)
     {
         if (path == null) throw new ArgumentNullException(nameof(path));
         if (streamAttachmentsOver < 0) throw new ArgumentOutOfRangeException(nameof(streamAttachmentsOver));
@@ -404,7 +404,7 @@ public static class EmlMapper
         return msg;
     }
 
-    private static MessageItem MapWithoutAttachments(MimeMessage mime, DateTime? receivedUtc, DateTime? sentUtc, int? flags, DateTime? fileTime)
+    private static MessageItem MapWithoutAttachments(MimeMessage mime, DateTime? receivedUtc, DateTime? sentUtc, PstMessageFlags? flags, DateTime? fileTime)
     {
         var (delivered, sent) = TimesOf(mime, fileTime);
         var sender = FirstMailbox(mime.From) ?? FirstMailbox(mime.Sender != null ? new InternetAddressList { mime.Sender } : null);
@@ -419,7 +419,7 @@ public static class EmlMapper
             SubmitTimeUtc = sentUtc ?? sent,
             CreationTimeUtc = receivedUtc ?? delivered,
             LastModificationTimeUtc = receivedUtc ?? delivered,
-            Flags = flags ?? PropertyTags.MsgFlagRead,
+            Flags = flags ?? PstMessageFlags.Read,
             Importance = MapImportance(mime),
             Sensitivity = MapSensitivity(mime.Headers["Sensitivity"]),
             SenderName = sender == null ? string.Empty : DisplayNameOf(sender),
@@ -457,9 +457,9 @@ public static class EmlMapper
             });
         }
 
-        AddRecipients(msg, mime.To, PropertyTags.RecipTypeTo);
-        AddRecipients(msg, mime.Cc, PropertyTags.RecipTypeCc);
-        AddRecipients(msg, mime.Bcc, PropertyTags.RecipTypeBcc);
+        AddRecipients(msg, mime.To, PstRecipientType.To);
+        AddRecipients(msg, mime.Cc, PstRecipientType.Cc);
+        AddRecipients(msg, mime.Bcc, PstRecipientType.Bcc);
         return msg;
     }
 
@@ -757,31 +757,31 @@ public static class EmlMapper
         }
     }
 
-    private static int MapImportance(MimeMessage mime)
+    private static PstImportance MapImportance(MimeMessage mime)
     {
-        if (mime.Importance == MessageImportance.High) return PropertyTags.ImportanceHigh;
-        if (mime.Importance == MessageImportance.Low) return PropertyTags.ImportanceLow;
+        if (mime.Importance == MessageImportance.High) return PstImportance.High;
+        if (mime.Importance == MessageImportance.Low) return PstImportance.Low;
 
         // No Importance header: fall back to the older ways of saying the same thing.
         if (mime.XPriority == XMessagePriority.Highest || mime.XPriority == XMessagePriority.High || mime.Priority == MessagePriority.Urgent)
-            return PropertyTags.ImportanceHigh;
+            return PstImportance.High;
         if (mime.XPriority == XMessagePriority.Lowest || mime.XPriority == XMessagePriority.Low || mime.Priority == MessagePriority.NonUrgent)
-            return PropertyTags.ImportanceLow;
-        return PropertyTags.ImportanceNormal;
+            return PstImportance.Low;
+        return PstImportance.Normal;
     }
 
-    private static int MapSensitivity(string? header)
+    private static PstSensitivity MapSensitivity(string? header)
     {
         switch ((header ?? string.Empty).Trim().ToLowerInvariant())
         {
-            case "personal": return PropertyTags.SensitivityPersonal;
-            case "private": return PropertyTags.SensitivityPrivate;
-            case "company-confidential": return PropertyTags.SensitivityConfidential;
-            default: return PropertyTags.SensitivityNormal;
+            case "personal": return PstSensitivity.Personal;
+            case "private": return PstSensitivity.Private;
+            case "company-confidential": return PstSensitivity.Confidential;
+            default: return PstSensitivity.Normal;
         }
     }
 
-    private static void AddRecipients(MessageItem msg, InternetAddressList list, int recipientType)
+    private static void AddRecipients(MessageItem msg, InternetAddressList list, PstRecipientType recipientType)
     {
         if (list == null) return;
         foreach (var mailbox in list.Mailboxes)

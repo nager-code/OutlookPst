@@ -137,3 +137,60 @@ public enum PstAttachMethod
     /// <summary>The attachment refers to a file on the web.</summary>
     ByWebReference = 7,
 }
+
+/// <summary>How the time of an appointment shows in the calendar (PidLidBusyStatus, MS-OXOCAL 2.2.1.2).</summary>
+public enum BusyStatus
+{
+    /// <summary>Free.</summary>
+    Free = 0,
+
+    /// <summary>Tentative.</summary>
+    Tentative = 1,
+
+    /// <summary>Busy.</summary>
+    Busy = 2,
+
+    /// <summary>Out of office.</summary>
+    OutOfOffice = 3,
+
+    /// <summary>Working elsewhere.</summary>
+    WorkingElsewhere = 4,
+}
+
+/// <summary>How far a task is (PidLidTaskStatus, MS-OXOTASK 2.2.2.2.2).</summary>
+public enum TaskItemStatus
+{
+    /// <summary>Not started.</summary>
+    NotStarted = 0,
+
+    /// <summary>In progress.</summary>
+    InProgress = 1,
+
+    /// <summary>Complete.</summary>
+    Complete = 2,
+
+    /// <summary>Waiting on someone else.</summary>
+    WaitingOnOther = 3,
+
+    /// <summary>Deferred.</summary>
+    Deferred = 4,
+}
+
+/// <summary>The color of a note (PidLidNoteColor, MS-OXONOTE 2.2.1.1).</summary>
+public enum NoteColor
+{
+    /// <summary>Blue.</summary>
+    Blue = 0,
+
+    /// <summary>Green.</summary>
+    Green = 1,
+
+    /// <summary>Pink.</summary>
+    Pink = 2,
+
+    /// <summary>Yellow.</summary>
+    Yellow = 3,
+
+    /// <summary>White.</summary>
+    White = 4,
+}

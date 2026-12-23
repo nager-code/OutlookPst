@@ -15,7 +15,7 @@ public static class PimExtensions
     public static MessageItem AddVcard(this FolderItem folder, byte[] vcard)
     {
         if (folder == null) throw new ArgumentNullException(nameof(folder));
-        return folder.AddContact(VcardMapper.ToContactItem(vcard));
+        return folder.Add(VcardMapper.ToContactItem(vcard));
     }
 
     /// <summary>Parses an iCalendar VEVENT/VTODO and adds the appointment or task to this folder.</summary>
@@ -29,20 +29,19 @@ public static class PimExtensions
     public static MessageItem AddIcal(this FolderItem folder, byte[] ics, TimeZoneInfo? timeZone = null)
     {
         if (folder == null) throw new ArgumentNullException(nameof(folder));
-        var content = IcalMapper.Parse(ics, timeZone);
-        return content.Task != null ? folder.AddTask(content.Task) : folder.AddAppointment(Appointment(content));
+        return folder.Add(ItemOf(IcalMapper.Parse(ics, timeZone)));
     }
 
     // An event without a start cannot be stored as an appointment, and making up a start would put it
     // on a day it was never on; so the caller is told, as for a mail that cannot be read.
-    private static AppointmentItem Appointment(IcalContent content) =>
-        content.Appointment ?? throw new FormatException("The iCalendar data holds no task and no event with a start that can be read.");
+    private static IPstItem ItemOf(IcalContent content) =>
+        content.Task ?? (IPstItem?)content.Appointment ?? throw new FormatException("The iCalendar data holds no task and no event with a start that can be read.");
 
     /// <summary>Parses a vCard and queues the contact into the export session. Thread-safe.</summary>
     public static void AddVcard(this PstExportSession session, string folderPath, byte[] vcard)
     {
         if (session == null) throw new ArgumentNullException(nameof(session));
-        session.AddContact(folderPath, VcardMapper.ToContactItem(vcard));
+        session.Add(folderPath, VcardMapper.ToContactItem(vcard));
     }
 
     /// <summary>Parses an iCalendar item and queues it into the export session. Thread-safe.</summary>
@@ -57,9 +56,7 @@ public static class PimExtensions
     public static void AddIcal(this PstExportSession session, string folderPath, byte[] ics, TimeZoneInfo? timeZone = null)
     {
         if (session == null) throw new ArgumentNullException(nameof(session));
-        var content = IcalMapper.Parse(ics, timeZone);
-        if (content.Task != null) session.AddTask(folderPath, content.Task);
-        else session.AddAppointment(folderPath, Appointment(content));
+        session.Add(folderPath, ItemOf(IcalMapper.Parse(ics, timeZone)));
     }
 
     /// <summary>Awaitable counterpart to <see cref="AddVcard(PstExportSession,string,byte[])"/>.</summary>
@@ -67,7 +64,7 @@ public static class PimExtensions
         CancellationToken cancellationToken = default)
     {
         if (session == null) throw new ArgumentNullException(nameof(session));
-        return session.AddContactAsync(folderPath, VcardMapper.ToContactItem(vcard), cancellationToken);
+        return session.AddAsync(folderPath, VcardMapper.ToContactItem(vcard), cancellationToken);
     }
 
     /// <summary>Awaitable counterpart to <see cref="AddIcal(PstExportSession,string,byte[],TimeZoneInfo)"/>.</summary>
@@ -86,10 +83,7 @@ public static class PimExtensions
         CancellationToken cancellationToken = default)
     {
         if (session == null) throw new ArgumentNullException(nameof(session));
-        var content = IcalMapper.Parse(ics, timeZone);
-        return content.Task != null
-            ? session.AddTaskAsync(folderPath, content.Task, cancellationToken)
-            : session.AddAppointmentAsync(folderPath, Appointment(content), cancellationToken);
+        return session.AddAsync(folderPath, ItemOf(IcalMapper.Parse(ics, timeZone)), cancellationToken);
     }
 
     /// <summary>Reads a .vcf file and adds the contact to this folder.</summary>

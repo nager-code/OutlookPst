@@ -121,7 +121,7 @@ public sealed class PartSizeTests : IDisposable
         var copy = _dir.File("copy.pst");
         PstExportResult result;
         using (var pst = PstFile.Open(source))
-        using (var session = PstExportSession.CreateCopyWithRegionLimit(pst, copy, null, 1024, null, 256, Regions))
+        using (var session = PstExportSession.CreateCopyWithRegionLimit(pst, copy, null, Regions))
         {
             for (int i = 0; i < 20_000; i++)
                 session.AddMessage("Inbox", StoreWriterTests.Mail($"Added {i:D5}", read: true), "IPF.Note");
@@ -153,7 +153,7 @@ public sealed class PartSizeTests : IDisposable
         var copy = _dir.File("copy.pst");
         PstExportResult result;
         using (var pst = PstFile.Open(source))
-        using (var session = PstExportSession.CreateCopyWithRegionLimit(pst, copy, null, 1024, null, 256, Regions))
+        using (var session = PstExportSession.CreateCopyWithRegionLimit(pst, copy, null, Regions))
         {
             // Nothing was added to the copy yet, but it does not take the item any more.
             session.AddMessage("Inbox", WithAttachment("Added", 8_000_000), "IPF.Note");

@@ -80,7 +80,7 @@ public sealed class UpdateTests : IDisposable
         {
             session.AddMessage("Inbox", StoreWriterTests.Mail("New in the Inbox", read: false));
             session.AddMessage(FolderPath.FromNames("Inbox", "Projects", "2027"), StoreWriterTests.Mail("Plan", read: true));
-            session.AddContact("Contacts", new ContactItem { DisplayName = "Max Muster", Email = "max@example.com" });
+            session.Add("Contacts", new ContactItem { DisplayName = "Max Muster", Email = "max@example.com" });
         });
 
         using var pst = PstFile.Open(updated);

@@ -38,7 +38,30 @@ The first release. OutlookPst started from the writer of [PST Builder](https://g
   folder with a home page (`folder-home-page`, CVE-2017-11774), custom forms (`folder-forms`) and rules
   (`folder-rules`), and a damaged attachment (`attachment-unreadable`).
 
+### Changed
+
+The API of 0.2 changed where it took numbers and long parameter lists; what was written before is written the same.
+
+- `PstExportSession.Add` and `AddAsync` take every item that is not a mail (`IPstItem`: contacts, appointments, tasks,
+  notes, distribution lists and types of the caller's own). They replace `AddContact`, `AddAppointment`, `AddTask`,
+  `AddNote`, `AddDistributionList` and their `Async` counterparts; `FolderItem.Add` replaces the same methods of
+  `FolderItemExtensions`.
+- Enumerations instead of numbers: `MessageItem.Flags` (`PstMessageFlags`), `Importance` (`PstImportance`) and
+  `Sensitivity` (`PstSensitivity`) of messages, appointments and tasks, `RecipientItem.RecipientType`
+  (`PstRecipientType`) and `TrackStatus` (`MeetingResponse`), `AppointmentItem.BusyStatus` (`BusyStatus`),
+  `TaskItem.Status` (`TaskItemStatus`), `NoteItem.Color` (`NoteColor`), and the `flags` of the `EmlMapper` and
+  `EmlExtensions` methods. The values are the same, so a number of one's own can be cast. The constants
+  `PropertyTags.MsgFlag*`, `RecipType*`, `Importance*` and `Sensitivity*` with the same values are gone.
+- `PstExportOptions` holds what `Create`, `CreateSplit`, `CreateResumable` and `Resume` took as parameters: the name of
+  the store, the size of the queue, the progress and the compression, as in
+  `Pst.Create("out.pst", new PstExportOptions { StoreDisplayName = "Archive", Compress = true })`. For `CreateCopy` and
+  `Update`, the queue and the progress of the items added are in `PstCopyOptions` and `PstUpdateOptions`
+  (`QueueCapacity`, `ItemProgress`, `ItemProgressInterval`).
+
 ### Fixed
+
+- A folder of a store written in one call (`Pst.Write`) takes the class of the items added to it, as in an export:
+  a folder of contacts had no class, so Outlook took it for a folder of mails.
 
 The findings of the review in `docs/review-2026-12.md`, among them:
 

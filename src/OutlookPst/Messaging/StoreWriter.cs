@@ -334,12 +334,12 @@ internal sealed partial class StoreWriter : IDisposable
     {
         switch (kind)
         {
-            case SpecialFolder.Calendar: return "IPF.Appointment";
-            case SpecialFolder.Contacts: return "IPF.Contact";
-            case SpecialFolder.Tasks: return "IPF.Task";
-            case SpecialFolder.Notes: return "IPF.StickyNote";
-            case SpecialFolder.Journal: return "IPF.Journal";
-            default: return "IPF.Note";
+            case SpecialFolder.Calendar: return ContainerClasses.Appointments;
+            case SpecialFolder.Contacts: return ContainerClasses.Contacts;
+            case SpecialFolder.Tasks: return ContainerClasses.Tasks;
+            case SpecialFolder.Notes: return ContainerClasses.Notes;
+            case SpecialFolder.Journal: return ContainerClasses.Journal;
+            default: return ContainerClasses.Mail;
         }
     }
 
@@ -453,15 +453,15 @@ internal sealed partial class StoreWriter : IDisposable
             ConversationTopic = topic,
             ConversationIndex = m.ConversationIndex,
             Flags = flags,
-            Importance = m.Importance,
-            Sensitivity = m.Sensitivity,
+            Importance = (int)m.Importance,
+            Sensitivity = (int)m.Sensitivity,
             DeliveryFileTime = m.DeliveryTimeUtc.ToFileTimeUtc(),
             SubmitFileTime = m.SubmitTimeUtc.ToFileTimeUtc(),
             LastModFileTime = m.LastModificationTimeUtc.ToFileTimeUtc(),
             Size = messageSize, // must equal the message's PidTagMessageSize (scanpst compares them)
         };
         folder.MessageCount++;
-        if ((m.Flags & PropertyTags.MsgFlagRead) == 0) folder.UnreadCount++;
+        if ((m.Flags & PstMessageFlags.Read) == 0) folder.UnreadCount++;
         folder.Rows.Add(row);
         _rowsInMemory++;
         _pendingRowBytes += RowBytes(row);
@@ -560,13 +560,13 @@ internal sealed partial class StoreWriter : IDisposable
 
     private static int EffectiveFlags(MessageItem m)
     {
-        int flags = m.Flags;
+        var flags = m.Flags;
         // Every attachment counts, also a picture the body shows: scanpst derives the flag from the
         // attachment table. What keeps such a picture out of the attachment list is its hidden flag.
-        if (m.Attachments.Count > 0) flags |= PropertyTags.MsgFlagHasAttach;
-        if (m.IsDraft) flags |= PropertyTags.MsgFlagUnsent;
-        if (m.IsFromMe) flags |= PropertyTags.MsgFlagFromMe;
-        return flags;
+        if (m.Attachments.Count > 0) flags |= PstMessageFlags.HasAttachments;
+        if (m.IsDraft) flags |= PstMessageFlags.Unsent;
+        if (m.IsFromMe) flags |= PstMessageFlags.FromMe;
+        return (int)flags;
     }
 
     // Moves the rows held in memory to the temporary file. Where that cannot be done (no room, no directory for
@@ -765,8 +765,8 @@ internal sealed partial class StoreWriter : IDisposable
         {
             Property.Unicode(PropertyTags.MessageClass, m.MessageClass),
             Property.Int32(PropertyTags.MessageFlags, flags),
-            Property.Int32(PropertyTags.Importance, m.Importance),
-            Property.Int32(PropertyTags.Sensitivity, m.Sensitivity),
+            Property.Int32(PropertyTags.Importance, (int)m.Importance),
+            Property.Int32(PropertyTags.Sensitivity, (int)m.Sensitivity),
             Property.Int32(PropertyTags.MessageStatus, 0),
             Property.Unicode(PropertyTags.ConversationTopic, topic),
             Property.Unicode(PropertyTags.Subject, m.Subject),
@@ -1058,7 +1058,7 @@ internal sealed partial class StoreWriter : IDisposable
                 [Col(PropertyTags.RecordKey, PropertyType.Binary)] = entryId,
                 [Col(PropertyTags.EntryId, PropertyType.Binary)] = entryId,
                 [Col(PropertyTags.SearchKey, PropertyType.Binary)] = EntryId.SearchKey(r.AddressType, r.EmailAddress),
-                [Col(PropertyTags.RecipientType, PropertyType.Integer32)] = BitConverter.GetBytes(r.RecipientType),
+                [Col(PropertyTags.RecipientType, PropertyType.Integer32)] = BitConverter.GetBytes((int)r.RecipientType),
                 [Col(PropertyTags.ObjectType, PropertyType.Integer32)] = BitConverter.GetBytes(PropertyTags.ObjectTypeMailUser),
                 [Col(PropertyTags.RecipientFlags, PropertyType.Integer32)] = BitConverter.GetBytes(
                     PropertyTags.RecipFlagSendable | (r.IsOrganizer ? PropertyTags.RecipFlagOrganizer : 0)),
@@ -1071,7 +1071,7 @@ internal sealed partial class StoreWriter : IDisposable
                 [Col(PropertyTags.SendRichInfo, PropertyType.Boolean)] = new byte[] { 0 },
             };
             if (r.TrackStatus.HasValue)
-                cells[Col(PropertyTags.RecipientTrackStatus, PropertyType.Integer32)] = BitConverter.GetBytes(r.TrackStatus.Value);
+                cells[Col(PropertyTags.RecipientTrackStatus, PropertyType.Integer32)] = BitConverter.GetBytes((int)r.TrackStatus.Value);
             tc.AddRow(_nextRecipientRowId++, cells);
         }
         return tc.Build();

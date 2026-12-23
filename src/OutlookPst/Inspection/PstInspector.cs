@@ -1052,13 +1052,13 @@ internal sealed class PstInspector
                     uint id = row.RowId;
                     report.MessageCount++;
                     if ((report.MessageCount & 0xFF) == 0) Cancel();
-                    int flags = PropertyTags.MsgFlagRead;
+                    var flags = PstMessageFlags.Read;
                     long size = 0;
                     DateTime? time = null;
                     string messageClass = "(none)";
                     try
                     {
-                        flags = ValueReader.Int32(Cell(row, PropertyTags.MessageFlags)) ?? PropertyTags.MsgFlagRead;
+                        flags = (PstMessageFlags?)ValueReader.Int32(Cell(row, PropertyTags.MessageFlags)) ?? PstMessageFlags.Read;
                         size = ValueReader.Int64(Cell(row, PropertyTags.MessageSize)) ?? 0;
                         time = ValueReader.Time(Cell(row, PropertyTags.MessageDeliveryTime)) ?? ValueReader.Time(Cell(row, PropertyTags.ClientSubmitTime));
                         if (!search)
@@ -1071,7 +1071,7 @@ internal sealed class PstInspector
                     {
                         if (rowsDamaged++ == 0) rowDamage = $"message 0x{id:X}: {ex.Message}";
                     }
-                    if ((flags & PropertyTags.MsgFlagRead) == 0) report.UnreadCount++;
+                    if ((flags & PstMessageFlags.Read) == 0) report.UnreadCount++;
                     report.MessageBytes += Math.Max(0, size);
                     if (time is { } t && t.Year > 1601)
                     {
@@ -1095,7 +1095,7 @@ internal sealed class PstInspector
                     if (message.ParentNid != nid)
                         Add("message-in-other-folder", PstFindingSeverity.Warning, PstFindingArea.Content,
                             $"The folder {name} lists message 0x{id:X}, which belongs to folder 0x{message.ParentNid.Value:X}.");
-                    if ((flags & PropertyTags.MsgFlagHasAttach) != 0) content.MessagesWithAttachments++;
+                    if ((flags & PstMessageFlags.HasAttachments) != 0) content.MessagesWithAttachments++;
                     var byClass = (Dictionary<string, int>)content.MessagesByClass;
                     if (!byClass.ContainsKey(messageClass) && byClass.Count >= MaxClasses) messageClass = "(other)";
                     byClass[messageClass] = byClass.GetValueOrDefault(messageClass) + 1;

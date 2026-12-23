@@ -44,7 +44,8 @@ The writer streams a new file from front to back:
 
 The item models (`MessageItem`, `ContactItem`, `AppointmentItem`, `TaskItem`, `NoteItem`, `DistributionListItem`)
 cover what Outlook needs to show and edit an item; `MessageItem.Properties` and `NamedProperties` take any further
-property as it is.
+property as it is. Every model but the message itself is an `IPstItem`: it says as which message it is stored and
+what a folder made for such items holds. Nothing below knows the models, so a further type needs no change there.
 
 ## The reader
 

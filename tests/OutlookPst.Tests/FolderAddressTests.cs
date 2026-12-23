@@ -27,7 +27,7 @@ public sealed class FolderAddressTests : IDisposable
             session.AddMessage(FolderPath.FromSpecialFolder(SpecialFolder.Inbox), Mail("Neu", read: false));
             session.AddMessage(FolderPath.FromSpecialFolder(SpecialFolder.Inbox, "Projekte", "2026/27"), Mail("Plan", read: true));
             session.AddMessage(FolderPath.FromSpecialFolder(SpecialFolder.DeletedItems), Mail("Weg", read: true));
-            session.AddAppointment(FolderPath.FromSpecialFolder(SpecialFolder.Calendar),
+            session.Add(FolderPath.FromSpecialFolder(SpecialFolder.Calendar),
                 new AppointmentItem { Subject = "Termin", StartUtc = March, EndUtc = March.AddHours(1) });
             Assert.Empty(session.Complete().Failures);
         }
@@ -214,7 +214,7 @@ public sealed class FolderAddressTests : IDisposable
         using (var pst = PstFile.Open(source))
         {
             var projects = Below(pst.Store.IpmSubtree!, "Inbox", "Projects").Nid;
-            using var session = PstExportSession.CreateCopyWithRegionLimit(pst, _dir.File("copy.pst"), null, 1024, null, 256, regionLimit: 64);
+            using var session = PstExportSession.CreateCopyWithRegionLimit(pst, _dir.File("copy.pst"), null, regionLimit: 64);
             for (int i = 0; i < 40; i++)
             {
                 var mail = Mail($"Added {i:D2}", read: true);

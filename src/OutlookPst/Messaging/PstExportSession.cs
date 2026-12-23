@@ -91,7 +91,7 @@ public sealed class PstExportResult
 /// <para><b>Splitting.</b> Use <see cref="CreateSplit"/> with a byte threshold to roll over to a new
 /// PST file once the current one reaches that size; each part is a standalone PST that recreates the
 /// folder tree for the items it holds. <see cref="Complete"/> returns one <see cref="PstPart"/> per file.
-/// Even a plain <see cref="Create(string,string,int,IProgress{ExportProgress},int,bool)"/> (single-file) export
+/// Even a plain <see cref="Create(string, PstExportOptions)"/> (single-file) export
 /// rolls into numbered parts automatically if it would otherwise exceed the writer's ~47 GB single-file
 /// limit, so a large import never fails on size. Only a caller-owned output stream cannot roll.</para>
 ///
@@ -107,7 +107,7 @@ public sealed class PstExportResult
 /// that was being written is removed again: it would look like a PST and be none. Parts finished before stay,
 /// and so does a stream the caller gave.</para>
 ///
-/// <para><b>Compression.</b> Pass <c>compress: true</c> to any file-backed factory and each part is
+/// <para><b>Compression.</b> With <see cref="PstExportOptions.Compress"/> each part of an export to files is
 /// zipped into a sibling <c>.pst.zip</c> the moment it closes, on a background task — the writer moves
 /// straight on to the next part without waiting. The raw <c>.pst</c> is deleted only once its archive
 /// is fully written, so nothing is ever lost to a crash mid-compression. <see cref="Complete"/> /
@@ -223,23 +223,19 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
     private int _completed;
 
     private PstExportSession(Func<int, PstOutputStream> openOutput, Func<int, string> partName,
-        bool ownsOutputs, long maxBytes, string storeDisplayName, int queueCapacity,
-        IProgress<ExportProgress>? progress, int progressInterval,
+        bool ownsOutputs, PstExportOptions options, long maxBytes = 0,
         bool supportsCheckpoint = false, int startPartIndex = 1, long autoRollBytes = 0,
-        bool compress = false, Action<StoreWriter, PstOutputStream?>? begin = null, InPlaceFile? inPlace = null,
+        Action<StoreWriter, PstOutputStream?>? begin = null, InPlaceFile? inPlace = null,
         int regionLimit = PstConstants.MaxAMapRegions)
     {
-        // Checked before a file is opened, which a failure would leave behind.
-        if (queueCapacity < 1)
-            throw new ArgumentOutOfRangeException(nameof(queueCapacity), queueCapacity, "The queue needs room for one item at least.");
         _openOutput = openOutput;
         _partName = partName;
         _ownsOutputs = ownsOutputs;
-        _compress = compress;
+        _compress = options.Compress;
         _maxBytes = maxBytes;
-        _displayName = storeDisplayName;
-        _progress = progress;
-        _progressInterval = progressInterval > 0 ? progressInterval : 1;
+        _displayName = options.StoreDisplayName;
+        _progress = options.Progress;
+        _progressInterval = Math.Max(1, options.ProgressInterval);
         _supportsCheckpoint = supportsCheckpoint;
         // A part stays below the caller's split size if given, otherwise below the default, and never grows past the
         // regions the items of a file may fill. A caller-owned output stream can't roll; the writer refuses what
@@ -275,7 +271,7 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
             Release();
             throw;
         }
-        _queue = new WorkQueue<WorkItem>(queueCapacity);
+        _queue = new WorkQueue<WorkItem>(options.QueueCapacity);
         // The consumer does synchronous, potentially long block writes and waits for items without the thread
         // pool, so producers that block pool threads on a full queue cannot starve it.
         new Thread(ConsumeLoop) { IsBackground = true, Name = "OutlookPst writer" }.Start();
@@ -284,36 +280,20 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
     /// <summary>Creates a session that writes a PST file at <paramref name="path"/>. Stays a single
     /// file for ordinary exports; if the data would exceed the writer's ~47 GB single-file limit it
     /// rolls into numbered parts (<paramref name="path"/>, "name-002.ext", …) automatically rather than
-    /// failing. Pass <paramref name="progress"/> to receive periodic <see cref="ExportProgress"/> updates
-    /// (every <paramref name="progressInterval"/> items, plus a final snapshot). Pass
-    /// <paramref name="compress"/> to zip each part in the background as it closes.</summary>
-    public static PstExportSession Create(string path, string storeDisplayName = "Personal Folders",
-        int queueCapacity = 1024, IProgress<ExportProgress>? progress = null, int progressInterval = 256,
-        bool compress = false)
-    {
-        return new PstExportSession(
-            OpenPartAt(path),
-            i => PartPath(path, i), ownsOutputs: true, maxBytes: 0, storeDisplayName, queueCapacity,
-            progress, progressInterval, compress: compress);
-    }
+    /// failing.</summary>
+    public static PstExportSession Create(string path, PstExportOptions? options = null) =>
+        new PstExportSession(OpenPartAt(path), i => PartPath(path, i), ownsOutputs: true, options ?? PstExportOptions.Default);
 
     // Test seam: a file-backed session that rolls at a caller-chosen (small) size, or whose files may fill fewer
     // regions, so the auto-roll behavior can be exercised without generating multiple gigabytes.
-    internal static PstExportSession CreateWithAutoRoll(string path, long autoRollBytes,
-        string storeDisplayName = "Personal Folders", int queueCapacity = 1024, bool compress = false,
-        int regionLimit = PstConstants.MaxAMapRegions)
-    {
-        return new PstExportSession(
-            OpenPartAt(path),
-            i => PartPath(path, i), ownsOutputs: true, maxBytes: 0, storeDisplayName, queueCapacity,
-            progress: null, progressInterval: 256, autoRollBytes: autoRollBytes, compress: compress,
-            regionLimit: regionLimit);
-    }
+    internal static PstExportSession CreateWithAutoRoll(string path, long autoRollBytes, PstExportOptions? options = null,
+        int regionLimit = PstConstants.MaxAMapRegions) =>
+        new PstExportSession(OpenPartAt(path), i => PartPath(path, i), ownsOutputs: true, options ?? PstExportOptions.Default,
+            autoRollBytes: autoRollBytes, regionLimit: regionLimit);
 
     // Test seam: a session over outputs the test makes, which it owns as it owns the files it makes itself.
     internal static PstExportSession CreateOver(Func<int, PstOutputStream> openOutput, Func<int, string> partName) =>
-        new PstExportSession(openOutput, partName, ownsOutputs: true, maxBytes: 0, "Personal Folders", queueCapacity: 1024,
-            progress: null, progressInterval: 256);
+        new PstExportSession(openOutput, partName, ownsOutputs: true, PstExportOptions.Default);
 
     /// <summary>
     /// Creates a session that writes a copy of <paramref name="source"/> to <paramref name="path"/> and adds the
@@ -327,7 +307,7 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
     /// read, and must stay open until <see cref="Complete"/> returns. <paramref name="path"/> must be another file;
     /// it is opened for this session alone, and an existing file there is replaced only once it is.
     /// When the items added make the file grow past the size at which an export rolls into a new part, that part
-    /// is a new store, as with <see cref="Create(string,string,int,IProgress{ExportProgress},int,bool)"/>; the
+    /// is a new store, as with <see cref="Create(string, PstExportOptions)"/>; the
     /// roles of the source go with it.
     /// </remarks>
     /// <exception cref="NotSupportedException">The source is an OST file, or an ANSI PST of Outlook 97 to 2002.</exception>
@@ -340,13 +320,11 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
     /// link, a short name, a folder reached twice). Nothing is written to it.
     /// </exception>
     /// <exception cref="PstFormatException">The source is damaged. The file at <paramref name="path"/> is removed again.</exception>
-    public static PstExportSession CreateCopy(PstFile source, string path, PstCopyOptions? options = null,
-        int queueCapacity = 1024, IProgress<ExportProgress>? progress = null, int progressInterval = 256) =>
-        CreateCopyWithRegionLimit(source, path, options, queueCapacity, progress, progressInterval, PstConstants.MaxAMapRegions);
+    public static PstExportSession CreateCopy(PstFile source, string path, PstCopyOptions? options = null) =>
+        CreateCopyWithRegionLimit(source, path, options, PstConstants.MaxAMapRegions);
 
     // Test seam: a copy whose files may fill fewer regions.
-    internal static PstExportSession CreateCopyWithRegionLimit(PstFile source, string path, PstCopyOptions? options,
-        int queueCapacity, IProgress<ExportProgress>? progress, int progressInterval, int regionLimit)
+    internal static PstExportSession CreateCopyWithRegionLimit(PstFile source, string path, PstCopyOptions? options, int regionLimit)
     {
         if (source == null) throw new ArgumentNullException(nameof(source));
         if (path == null) throw new ArgumentNullException(nameof(path));
@@ -365,8 +343,7 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
                     if (i <= 1) opened = true;
                     return part;
                 },
-                i => PartPath(path, i), ownsOutputs: true, maxBytes: 0, options?.StoreDisplayName ?? string.Empty,
-                queueCapacity, progress, progressInterval,
+                i => PartPath(path, i), ownsOutputs: true, ExportOptionsOf(options),
                 begin: (store, output) => store.BeginCopy(output!, source, options), regionLimit: regionLimit);
         }
         catch
@@ -376,6 +353,15 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
             throw;
         }
     }
+
+    // How the items added to a copy, or to a file changed in place, are written.
+    private static PstExportOptions ExportOptionsOf(PstChangeOptions? options) => new()
+    {
+        StoreDisplayName = options?.StoreDisplayName ?? string.Empty,
+        QueueCapacity = options?.QueueCapacity ?? PstExportOptions.DefaultQueueCapacity,
+        Progress = options?.ItemProgress,
+        ProgressInterval = options?.ItemProgressInterval ?? PstExportOptions.DefaultProgressInterval,
+    };
 
     // A part of a copy is opened without being cut, and only by this session. The source is open for reading while
     // the copy is written, so if the part is the source under another name, the source holds it against this and
@@ -469,13 +455,11 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
     /// </exception>
     /// <exception cref="PstFormatException">The file is damaged. It is left as it is.</exception>
     /// <exception cref="IOException">The file cannot be opened for writing, for instance because Outlook has it open.</exception>
-    public static PstExportSession Update(string path, PstUpdateOptions? options = null, int queueCapacity = 1024,
-        IProgress<ExportProgress>? progress = null, int progressInterval = 256) =>
-        Update(path, options, handle => new UpdateTarget(handle, ownsHandle: false), queueCapacity, progress, progressInterval);
+    public static PstExportSession Update(string path, PstUpdateOptions? options = null) =>
+        Update(path, options, handle => new UpdateTarget(handle, ownsHandle: false));
 
     // Test seam: the tests put a target in place that stops writing at a chosen point, as a crash would.
-    internal static PstExportSession Update(string path, PstUpdateOptions? options, Func<SafeFileHandle, UpdateTarget> openTarget,
-        int queueCapacity = 1024, IProgress<ExportProgress>? progress = null, int progressInterval = 256)
+    internal static PstExportSession Update(string path, PstUpdateOptions? options, Func<SafeFileHandle, UpdateTarget> openTarget)
     {
         if (path == null) throw new ArgumentNullException(nameof(path));
         var inPlace = InPlaceFile.Open(Path.GetFullPath(path), openTarget, options?.VerifyReferenceCounts ?? false);
@@ -483,8 +467,7 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
         {
             return new PstExportSession(
                 _ => throw new InvalidOperationException("A file changed in place does not roll into further parts."),
-                _ => inPlace.Path, ownsOutputs: false, maxBytes: 0, options?.StoreDisplayName ?? string.Empty,
-                queueCapacity, progress, progressInterval,
+                _ => inPlace.Path, ownsOutputs: false, ExportOptionsOf(options),
                 begin: (store, _) => store.BeginUpdate(inPlace.File, inPlace.Updater, options), inPlace: inPlace);
         }
         catch
@@ -549,15 +532,19 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
     /// empty. The caller keeps the stream: it is neither closed nor removed, also when the export fails, and the
     /// export does not roll into parts.
     /// </summary>
-    /// <exception cref="ArgumentException"><paramref name="output"/> cannot be written or cannot seek.</exception>
-    public static PstExportSession Create(Stream output, string storeDisplayName = "Personal Folders",
-        int queueCapacity = 1024, IProgress<ExportProgress>? progress = null, int progressInterval = 256)
+    /// <exception cref="ArgumentException">
+    /// <paramref name="output"/> cannot be written or cannot seek, or <paramref name="options"/> asks to compress it.
+    /// </exception>
+    public static PstExportSession Create(Stream output, PstExportOptions? options = null)
     {
         if (output == null) throw new ArgumentNullException(nameof(output));
+        options ??= PstExportOptions.Default;
+        if (options.Compress)
+            throw new ArgumentException("Only an export to files can be compressed, not one to a stream of the caller.", nameof(options));
         var wrapped = new PstOutputStream(output, leaveOpen: true);
         return new PstExportSession(
             i => i == 1 ? wrapped : throw new InvalidOperationException("Caller-owned output cannot be split."),
-            _ => "(stream)", ownsOutputs: false, maxBytes: 0, storeDisplayName, queueCapacity, progress, progressInterval);
+            _ => "(stream)", ownsOutputs: false, options);
     }
 
     /// <summary>
@@ -566,15 +553,12 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
     /// <paramref name="maxBytesPerFile"/> once it is completed, so every file stays below it, except one that holds
     /// a single item larger than that. A threshold above the size a PST may grow to (about 47 GB) counts as that.
     /// </summary>
-    public static PstExportSession CreateSplit(string path, long maxBytesPerFile,
-        string storeDisplayName = "Personal Folders", int queueCapacity = 1024,
-        IProgress<ExportProgress>? progress = null, int progressInterval = 256, bool compress = false)
+    public static PstExportSession CreateSplit(string path, long maxBytesPerFile, PstExportOptions? options = null)
     {
         CheckSizeLimit(maxBytesPerFile, optional: false);
         return new PstExportSession(
-            OpenPartAt(path),
-            i => PartPath(path, i), ownsOutputs: true, maxBytesPerFile, storeDisplayName, queueCapacity,
-            progress, progressInterval, supportsCheckpoint: true, compress: compress);
+            OpenPartAt(path), i => PartPath(path, i), ownsOutputs: true, options ?? PstExportOptions.Default,
+            maxBytesPerFile, supportsCheckpoint: true);
     }
 
     /// <summary>
@@ -589,15 +573,12 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
     /// the roles of its folders, for <see cref="Resume"/>. A new export at the same place starts a new list, so it
     /// never goes on with the parts of an earlier one, though it does not delete them.
     /// </remarks>
-    public static PstExportSession CreateResumable(string path, long maxBytesPerFile = 0,
-        string storeDisplayName = "Personal Folders", int queueCapacity = 1024,
-        IProgress<ExportProgress>? progress = null, int progressInterval = 256, bool compress = false)
+    public static PstExportSession CreateResumable(string path, long maxBytesPerFile = 0, PstExportOptions? options = null)
     {
         CheckSizeLimit(maxBytesPerFile, optional: true);
         var session = new PstExportSession(
-            OpenPartAt(path),
-            i => PartPath(path, i), ownsOutputs: true, maxBytesPerFile, storeDisplayName, queueCapacity,
-            progress, progressInterval, supportsCheckpoint: true, compress: compress);
+            OpenPartAt(path), i => PartPath(path, i), ownsOutputs: true, options ?? PstExportOptions.Default,
+            maxBytesPerFile, supportsCheckpoint: true);
         // A new export takes over neither the parts nor the roles of an earlier one at the same place.
         session._manifestFile = ManifestPath(path);
         session.SaveManifest();
@@ -618,18 +599,15 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
     /// the first that is missing or was not finished (no header, or a file still being written next to an archive of
     /// the same name).
     /// </remarks>
-    public static PstExportSession Resume(string path, long maxBytesPerFile = 0,
-        string storeDisplayName = "Personal Folders", int queueCapacity = 1024,
-        IProgress<ExportProgress>? progress = null, int progressInterval = 256, bool compress = false)
+    public static PstExportSession Resume(string path, long maxBytesPerFile = 0, PstExportOptions? options = null)
     {
         CheckSizeLimit(maxBytesPerFile, optional: true);
         var manifest = ReadManifest(ManifestPath(path));
         var finished = manifest?.Parts ?? ScanFinishedParts(path);
         int next = finished.Count == 0 ? 1 : finished.Max(p => p.Index) + 1;
         var session = new PstExportSession(
-            OpenPartAt(path),
-            i => PartPath(path, i), ownsOutputs: true, maxBytesPerFile, storeDisplayName, queueCapacity,
-            progress, progressInterval, supportsCheckpoint: true, startPartIndex: next, compress: compress);
+            OpenPartAt(path), i => PartPath(path, i), ownsOutputs: true, options ?? PstExportOptions.Default,
+            maxBytesPerFile, supportsCheckpoint: true, startPartIndex: next);
         lock (session._manifestLock) session._manifestParts.AddRange(finished);
         session._manifestFile = ManifestPath(path);
         session.SaveManifest();
@@ -738,21 +716,16 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
         Enqueue(new WorkItem { FolderPath = folderPath, Item = item, ContainerClass = containerClass });
     }
 
-    /// <summary>Queues a contact. Thread-safe.</summary>
-    public void AddContact(string folderPath, ContactItem contact) =>
-        AddMessage(folderPath, NotNull(contact).ToMessageItem(), "IPF.Contact");
-
-    /// <summary>Queues a calendar appointment. Thread-safe.</summary>
-    public void AddAppointment(string folderPath, AppointmentItem appointment) =>
-        AddMessage(folderPath, NotNull(appointment).ToMessageItem(), "IPF.Appointment");
-
-    /// <summary>Queues a task. Thread-safe.</summary>
-    public void AddTask(string folderPath, TaskItem task) =>
-        AddMessage(folderPath, NotNull(task).ToMessageItem(), "IPF.Task");
-
-    /// <summary>Queues a sticky note. Thread-safe.</summary>
-    public void AddNote(string folderPath, NoteItem note) =>
-        AddMessage(folderPath, NotNull(note).ToMessageItem(), "IPF.StickyNote");
+    /// <summary>
+    /// Queues a contact, an appointment, a task, a note, a distribution list or an item of the caller's own type. A
+    /// new folder becomes one for such items (<see cref="IPstItem.ContainerClass"/>). Thread-safe; blocks if the queue
+    /// is full.
+    /// </summary>
+    public void Add(string folderPath, IPstItem item)
+    {
+        ArgumentNullException.ThrowIfNull(item);
+        AddMessage(folderPath, item.ToMessageItem(), item.ContainerClass);
+    }
 
     /// <summary>
     /// Pre-creates a folder and sets its container class. A folder that exists keeps its class when it has one, holds
@@ -781,29 +754,12 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
         return EnqueueAsync(new WorkItem { FolderPath = folderPath, Item = item, ContainerClass = containerClass }, cancellationToken);
     }
 
-    /// <summary>Awaitably queues a contact. Thread-safe.</summary>
-    public Task AddContactAsync(string folderPath, ContactItem contact, CancellationToken cancellationToken = default) =>
-        AddMessageAsync(folderPath, NotNull(contact).ToMessageItem(), "IPF.Contact", cancellationToken);
-
-    /// <summary>Queues a distribution list into a contacts folder. Thread-safe.</summary>
-    public void AddDistributionList(string folderPath, DistributionListItem list) =>
-        AddMessage(folderPath, NotNull(list).ToMessageItem(), "IPF.Contact");
-
-    /// <summary>Awaitably queues a distribution list into a contacts folder. Thread-safe.</summary>
-    public Task AddDistributionListAsync(string folderPath, DistributionListItem list, CancellationToken cancellationToken) =>
-        AddMessageAsync(folderPath, NotNull(list).ToMessageItem(), "IPF.Contact", cancellationToken);
-
-    /// <summary>Awaitably queues a calendar appointment. Thread-safe.</summary>
-    public Task AddAppointmentAsync(string folderPath, AppointmentItem appointment, CancellationToken cancellationToken = default) =>
-        AddMessageAsync(folderPath, NotNull(appointment).ToMessageItem(), "IPF.Appointment", cancellationToken);
-
-    /// <summary>Awaitably queues a task. Thread-safe.</summary>
-    public Task AddTaskAsync(string folderPath, TaskItem task, CancellationToken cancellationToken = default) =>
-        AddMessageAsync(folderPath, NotNull(task).ToMessageItem(), "IPF.Task", cancellationToken);
-
-    /// <summary>Awaitably queues a sticky note. Thread-safe.</summary>
-    public Task AddNoteAsync(string folderPath, NoteItem note, CancellationToken cancellationToken = default) =>
-        AddMessageAsync(folderPath, NotNull(note).ToMessageItem(), "IPF.StickyNote", cancellationToken);
+    /// <summary>Awaitable counterpart to <see cref="Add"/>, awaiting free queue space instead of blocking. Thread-safe.</summary>
+    public Task AddAsync(string folderPath, IPstItem item, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(item);
+        return AddMessageAsync(folderPath, item.ToMessageItem(), item.ContainerClass, cancellationToken);
+    }
 
     /// <summary>Awaitably pre-creates a folder and sets its container class. Thread-safe.</summary>
     public Task EnsureFolderAsync(string folderPath, string? containerClass = null, CancellationToken cancellationToken = default) =>
@@ -835,10 +791,6 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
         await EnqueueAsync(new WorkItem { Checkpoint = barrier }, cancellationToken).ConfigureAwait(false);
         return await barrier.Task.ConfigureAwait(false);
     }
-
-    private static T NotNull<T>(T item, [System.Runtime.CompilerServices.CallerArgumentExpression(nameof(item))] string? name = null)
-        where T : class =>
-        item ?? throw new ArgumentNullException(name);
 
     private TaskCompletionSource<PstPart?> NewCheckpointBarrier()
     {

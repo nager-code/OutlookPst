@@ -10,7 +10,7 @@ namespace OutlookPst.Messaging;
 
 /// <summary>
 /// What to change in a file: when it is copied (<see cref="PstCopyOptions"/>, <see cref="PstExportSession.CreateCopy"/>)
-/// or changed in place (<see cref="PstUpdateOptions"/>, <see cref="PstExportSession.Update(string, PstUpdateOptions, int, IProgress{ExportProgress}, int)"/>). Messages and folders
+/// or changed in place (<see cref="PstUpdateOptions"/>, <see cref="PstExportSession.Update(string, PstUpdateOptions)"/>). Messages and folders
 /// are named by their node IDs (<see cref="PstMessageSummary.Nid"/>, <see cref="PstFolder.Nid"/>), which stay the
 /// same from one opening of the file to the next.
 /// </summary>
@@ -36,6 +36,20 @@ public abstract class PstChangeOptions
     /// <see cref="OperationCanceledException"/>.
     /// </summary>
     public CancellationToken CancellationToken { get; set; }
+
+    /// <summary>
+    /// How many items added to the file may wait to be written (see <see cref="PstExportOptions.QueueCapacity"/>).
+    /// </summary>
+    public int QueueCapacity { get; set => field = PstExportOptions.CheckQueueCapacity(value); } = PstExportOptions.DefaultQueueCapacity;
+
+    /// <summary>
+    /// Told about the items added to the file, every <see cref="ItemProgressInterval"/> items and once more when the
+    /// file is finished (see <see cref="PstExportOptions.Progress"/>).
+    /// </summary>
+    public IProgress<ExportProgress>? ItemProgress { get; set; }
+
+    /// <summary>After how many items <see cref="ItemProgress"/> is told; less than 1 counts as 1.</summary>
+    public int ItemProgressInterval { get; set; } = PstExportOptions.DefaultProgressInterval;
 
     internal Dictionary<uint, Nid> Moves { get; } = new Dictionary<uint, Nid>();
 
@@ -133,7 +147,7 @@ public sealed class PstCopyOptions : PstChangeOptions
 }
 
 /// <summary>
-/// What to change when a file is changed in place (see <see cref="PstExportSession.Update(string, PstUpdateOptions, int, IProgress{ExportProgress}, int)"/>). Messages and folders
+/// What to change when a file is changed in place (see <see cref="PstExportSession.Update(string, PstUpdateOptions)"/>). Messages and folders
 /// that are not named stay where they are, block for block.
 /// </summary>
 public sealed class PstUpdateOptions : PstChangeOptions
@@ -631,7 +645,7 @@ internal sealed partial class StoreWriter
                     flags = PropertyContext.Read(source.Nodes.OpenNode(message)).TryGetValue(PropertyTags.MessageFlags, out var value)
                         ? ValueReader.Int32(value) ?? 0
                         : 0;
-                flags = read ? flags | PropertyTags.MsgFlagRead : flags & ~PropertyTags.MsgFlagRead;
+                flags = read ? flags | (int)PstMessageFlags.Read : flags & ~(int)PstMessageFlags.Read;
                 properties[PropertyTags.MessageFlags] = Property.Int32(PropertyTags.MessageFlags, flags);
             }
             if (properties.Count == 0) continue;
@@ -802,7 +816,7 @@ internal sealed partial class StoreWriter
                         copied.HasChangedRows |= Shows(table, changes);
                         if (changes.TryGetValue(PropertyTags.MessageFlags, out var set)) flags = FlagsOf(set);
                     }
-                    if (flags is { } f && (f & PropertyTags.MsgFlagRead) == 0) unread++;
+                    if (flags is { } f && (f & (int)PstMessageFlags.Read) == 0) unread++;
                 }
             }
             foreach (var row in copied.MovedIn)
@@ -813,7 +827,7 @@ internal sealed partial class StoreWriter
                     : null;
                 if (_cellChanges.TryGetValue(row.RowId, out var changes) && changes.TryGetValue(PropertyTags.MessageFlags, out var set))
                     flags = FlagsOf(set);
-                if (flags is { } f && (f & PropertyTags.MsgFlagRead) == 0) unread++;
+                if (flags is { } f && (f & (int)PstMessageFlags.Read) == 0) unread++;
             }
             if (copied.RemovedRows.Count == 0 && copied.MovedIn.Count == 0 && !copied.HasChangedRows) continue;
             folder.MessageCount = count;

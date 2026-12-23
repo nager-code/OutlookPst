@@ -175,22 +175,8 @@ public static class PropertyTags
     public const ushort NameidBucketBase = 0x1000;      // hash buckets: 0x1000 + index (PtypBinary)
 
     // Common values.
-    public const int MsgFlagRead = 0x01;
-    public const int MsgFlagUnsent = 0x08;   // a draft: Outlook opens it for editing
-    public const int MsgFlagFromMe = 0x20;   // sent by the owner of the mailbox
-    public const int MsgFlagHasAttach = 0x10;
-    public const int RecipTypeTo = 0x01;
     public const int RecipFlagSendable = 0x01;
     public const int RecipFlagOrganizer = 0x02;
-    public const int RecipTypeCc = 0x02;
-    public const int RecipTypeBcc = 0x03;
-    public const int ImportanceLow = 0;
-    public const int ImportanceNormal = 1;
-    public const int ImportanceHigh = 2;
-    public const int SensitivityNormal = 0;
-    public const int SensitivityPersonal = 1;
-    public const int SensitivityPrivate = 2;
-    public const int SensitivityConfidential = 3;
     public const int FlagStatusComplete = 1;
     public const int FlagStatusFlagged = 2;
     public const int FollowupIconRed = 6;
