@@ -28,24 +28,17 @@ internal sealed class SpaceMap
     private const int PageUnits = PstConstants.PageSize / Unit;         // 8
     private const int MaxBlockUnits = PstConstants.MaxBlockSize / Unit; // 128
 
-    private sealed class Region
+    private sealed class Region(byte[] map, bool isNew)
     {
-        public Region(byte[] map, bool isNew)
-        {
-            Map = map;
-            IsNew = isNew;
-            FreeAtStart = isNew ? 0 : FreeUnits(map);
-        }
-
-        public readonly byte[] Map;
-        public readonly bool IsNew;
+        public readonly byte[] Map = map;
+        public readonly bool IsNew = isNew;
         // Free units when the change began; a new region was not counted in the file's free space then.
-        public readonly int FreeAtStart;
+        public readonly int FreeAtStart = isNew ? 0 : FreeUnits(map);
         public bool Changed;
     }
 
     private readonly NdbReader _reader;
-    private readonly Dictionary<int, Region> _regions = new Dictionary<int, Region>();
+    private readonly Dictionary<int, Region> _regions = [];
     private readonly int _initialRegions;
     private int _regionCount;
     private long _initialFree;
@@ -53,7 +46,7 @@ internal sealed class SpaceMap
     private readonly byte[][]? _usedByTrees;
     private readonly int[] _blockCursor = new int[MaxBlockUnits + 1];
     private int _pageCursor;
-    private readonly List<(long Offset, int Size)> _released = new List<(long, int)>();
+    private readonly List<(long Offset, int Size)> _released = [];
 
     public SpaceMap(NdbReader reader)
     {

@@ -46,11 +46,11 @@ public static class Pst
     /// <exception cref="IOException">The file cannot be written.</exception>
     public static void Write(string path, Action<FolderItem> compose, string storeDisplayName = "Personal Folders")
     {
-        if (path == null) throw new ArgumentNullException(nameof(path));
-        if (compose == null) throw new ArgumentNullException(nameof(compose));
+        ArgumentNullException.ThrowIfNull(path);
+        ArgumentNullException.ThrowIfNull(compose);
 
-        using var store = new StoreWriter { StoreDisplayName = storeDisplayName };
-        compose(store.IpmSubtree);
+        var top = new FolderItem { Name = StoreWriter.TopName };
+        compose(top);
 
         string target = Path.GetFullPath(path);
         string temporary = target + "." + Guid.NewGuid().ToString("N") + ".tmp";
@@ -59,7 +59,9 @@ public static class Pst
             using (var file = new FileStream(temporary, FileMode.CreateNew, FileAccess.ReadWrite))
             using (var output = new PstOutputStream(file))
             {
-                store.Write(output);
+                using var store = StoreWriter.Create(output, new StoreSettings { DisplayName = storeDisplayName });
+                store.AddContents(store.Folders.Top, top);
+                store.Complete();
                 output.FlushToDisk(); // on the disk before it takes the place of the file there
             }
             File.Move(temporary, target, overwrite: true);
@@ -79,18 +81,11 @@ public static class Pst
     }
 
     /// <summary>Opens a streaming export writing a single PST at <paramref name="path"/> (shortcut for
-    /// <see cref="PstExportSession.Create(string,string,int,IProgress{ExportProgress},int,bool)"/>). Pass
-    /// <paramref name="compress"/> to zip each part in the background as it closes.</summary>
-    public static PstExportSession Create(string path, string storeDisplayName = "Personal Folders",
-        int queueCapacity = 1024, IProgress<ExportProgress>? progress = null, int progressInterval = 256,
-        bool compress = false) =>
-        PstExportSession.Create(path, storeDisplayName, queueCapacity, progress, progressInterval, compress);
+    /// <see cref="PstExportSession.Create(string, PstExportOptions)"/>).</summary>
+    public static PstExportSession Create(string path, PstExportOptions? options = null) => PstExportSession.Create(path, options);
 
     /// <summary>Opens a streaming export that rolls over to a new PST file once the current one reaches
-    /// <paramref name="maxBytesPerFile"/> (shortcut for <see cref="PstExportSession.CreateSplit"/>). Pass
-    /// <paramref name="compress"/> to zip each part in the background as it closes.</summary>
-    public static PstExportSession CreateSplit(string path, long maxBytesPerFile,
-        string storeDisplayName = "Personal Folders", int queueCapacity = 1024,
-        IProgress<ExportProgress>? progress = null, int progressInterval = 256, bool compress = false) =>
-        PstExportSession.CreateSplit(path, maxBytesPerFile, storeDisplayName, queueCapacity, progress, progressInterval, compress);
+    /// <paramref name="maxBytesPerFile"/> (shortcut for <see cref="PstExportSession.CreateSplit"/>).</summary>
+    public static PstExportSession CreateSplit(string path, long maxBytesPerFile, PstExportOptions? options = null) =>
+        PstExportSession.CreateSplit(path, maxBytesPerFile, options);
 }

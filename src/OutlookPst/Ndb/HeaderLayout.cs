@@ -95,28 +95,28 @@ internal static class HeaderLayout
     {
         if (h.Rgnid == null || h.Rgnid.Length != 32)
             throw new ArgumentException("Rgnid must contain exactly 32 entries.", nameof(h));
-        BinaryPrimitives.WriteUInt64LittleEndian(header.Slice(NextPageId), h.BidNextP);
-        BinaryPrimitives.WriteUInt32LittleEndian(header.Slice(Unique), h.DwUnique);
-        for (int i = 0; i < 32; i++) BinaryPrimitives.WriteUInt32LittleEndian(header.Slice(Rgnid + 4 * i), h.Rgnid[i]);
-        BinaryPrimitives.WriteUInt64LittleEndian(header.Slice(FileEnd), h.IbFileEof);
-        BinaryPrimitives.WriteUInt64LittleEndian(header.Slice(LastAMap), h.IbAMapLast);
-        BinaryPrimitives.WriteUInt64LittleEndian(header.Slice(AMapFree), h.CbAMapFree);
-        WriteBref(header.Slice(NbtRoot), h.BrefNbt);
-        WriteBref(header.Slice(BbtRoot), h.BrefBbt);
+        BinaryPrimitives.WriteUInt64LittleEndian(header[NextPageId..], h.BidNextP);
+        BinaryPrimitives.WriteUInt32LittleEndian(header[Unique..], h.DwUnique);
+        for (int i = 0; i < 32; i++) BinaryPrimitives.WriteUInt32LittleEndian(header[(Rgnid + 4 * i)..], h.Rgnid[i]);
+        BinaryPrimitives.WriteUInt64LittleEndian(header[FileEnd..], h.IbFileEof);
+        BinaryPrimitives.WriteUInt64LittleEndian(header[LastAMap..], h.IbAMapLast);
+        BinaryPrimitives.WriteUInt64LittleEndian(header[AMapFree..], h.CbAMapFree);
+        WriteBref(header[NbtRoot..], h.BrefNbt);
+        WriteBref(header[BbtRoot..], h.BrefBbt);
         header[AMapValid] = h.AMapValid;
-        BinaryPrimitives.WriteUInt64LittleEndian(header.Slice(NextBlockId), h.BidNextB);
+        BinaryPrimitives.WriteUInt64LittleEndian(header[NextBlockId..], h.BidNextB);
     }
 
     /// <summary>Sets both checksums of a Unicode header to what its bytes give.</summary>
     public static void Seal(Span<byte> header)
     {
-        BinaryPrimitives.WriteUInt32LittleEndian(header.Slice(PartialCrc), ComputePartialCrc(header));
-        BinaryPrimitives.WriteUInt32LittleEndian(header.Slice(FullCrc), ComputeFullCrc(header));
+        BinaryPrimitives.WriteUInt32LittleEndian(header[PartialCrc..], ComputePartialCrc(header));
+        BinaryPrimitives.WriteUInt32LittleEndian(header[FullCrc..], ComputeFullCrc(header));
     }
 
     private static void WriteBref(Span<byte> at, Bref bref)
     {
         BinaryPrimitives.WriteUInt64LittleEndian(at, bref.Bid.Value);
-        BinaryPrimitives.WriteUInt64LittleEndian(at.Slice(8), bref.Ib);
+        BinaryPrimitives.WriteUInt64LittleEndian(at[8..], bref.Ib);
     }
 }

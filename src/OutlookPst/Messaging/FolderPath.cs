@@ -19,7 +19,7 @@ public static class FolderPath
     // path built from exact names; the second marks a path that starts at a folder given by its role or node ID.
     private const char ExactSeparator = '\u001F';
     private const char StartMarker = '\u001E';
-    private static readonly char[] Separators = { '/', '\\' };
+    private static readonly char[] Separators = ['/', '\\'];
     private const string RolePrefix = "role:";
     private const string NidPrefix = "nid:";
 
@@ -84,23 +84,23 @@ public static class FolderPath
     internal static string[] Parse(string? path, out Start start)
     {
         start = new Start(StartKind.Top);
-        if (string.IsNullOrEmpty(path)) return Array.Empty<string>();
+        if (string.IsNullOrEmpty(path)) return [];
         if (path[0] == ExactSeparator) return path.Split(ExactSeparator, StringSplitOptions.RemoveEmptyEntries);
         if (path[0] != StartMarker) return path.Split(Separators, StringSplitOptions.RemoveEmptyEntries);
 
         int end = path.IndexOf(ExactSeparator);
         var token = path.AsSpan(1, (end < 0 ? path.Length : end) - 1);
         if (token.StartsWith(RolePrefix, StringComparison.Ordinal)
-            && Enum.TryParse<SpecialFolder>(token.Slice(RolePrefix.Length), ignoreCase: false, out var role)
+            && Enum.TryParse<SpecialFolder>(token[RolePrefix.Length..], ignoreCase: false, out var role)
             && Enum.IsDefined(role))
             start = new Start(StartKind.Role, Role: role);
         else if (token.StartsWith(NidPrefix, StringComparison.Ordinal)
-                 && uint.TryParse(token.Slice(NidPrefix.Length), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out uint nid))
+                 && uint.TryParse(token[NidPrefix.Length..], NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out uint nid))
             start = new Start(StartKind.Nid, Nid: new Nid(nid));
         else
             throw new ArgumentException("The folder path starts with a mark that only FolderPath writes, and is not one it wrote.", nameof(path));
 
-        return end < 0 ? Array.Empty<string>() : path.Substring(end).Split(ExactSeparator, StringSplitOptions.RemoveEmptyEntries);
+        return end < 0 ? [] : path[end..].Split(ExactSeparator, StringSplitOptions.RemoveEmptyEntries);
     }
 
     // The path that goes from the folder at path `at` (as FromNames gives it) down through the names of `path`.
@@ -151,7 +151,7 @@ public static class FolderPath
             names.Add(name);
             at = colon + 1 + length;
         }
-        return FromNames(names.ToArray());
+        return FromNames([.. names]);
     }
 
     private static string Below(string[] names)
@@ -162,7 +162,7 @@ public static class FolderPath
 
     private static string Join(string[] names)
     {
-        if (names == null) throw new ArgumentNullException(nameof(names));
+        ArgumentNullException.ThrowIfNull(names);
         var parts = new List<string>();
         foreach (var name in names)
         {

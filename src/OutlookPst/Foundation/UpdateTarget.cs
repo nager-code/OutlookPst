@@ -10,32 +10,31 @@ namespace OutlookPst.Foundation;
 /// </summary>
 internal class UpdateTarget : IDisposable
 {
-    private readonly SafeFileHandle _handle;
     private readonly bool _ownsHandle;
 
     public UpdateTarget(SafeFileHandle handle, bool ownsHandle)
     {
-        _handle = handle ?? throw new ArgumentNullException(nameof(handle));
+        Handle = handle ?? throw new ArgumentNullException(nameof(handle));
         _ownsHandle = ownsHandle;
     }
 
     /// <summary>The handle the file is read and written through.</summary>
-    public SafeFileHandle Handle => _handle;
+    public SafeFileHandle Handle { get; }
 
     /// <summary>The length of the file now.</summary>
-    public long Length => RandomAccess.GetLength(_handle);
+    public long Length => RandomAccess.GetLength(Handle);
 
     /// <summary>Writes <paramref name="data"/> at <paramref name="offset"/>; a write past the end makes the file longer.</summary>
-    public virtual void Write(long offset, ReadOnlySpan<byte> data) => RandomAccess.Write(_handle, data, offset);
+    public virtual void Write(long offset, ReadOnlySpan<byte> data) => RandomAccess.Write(Handle, data, offset);
 
     /// <summary>Waits until everything written so far is on the disk.</summary>
-    public virtual void Flush() => RandomAccess.FlushToDisk(_handle);
+    public virtual void Flush() => RandomAccess.FlushToDisk(Handle);
 
     /// <summary>Cuts the file back, or makes it longer.</summary>
-    public virtual void SetLength(long length) => RandomAccess.SetLength(_handle, length);
+    public virtual void SetLength(long length) => RandomAccess.SetLength(Handle, length);
 
     public void Dispose()
     {
-        if (_ownsHandle) _handle.Dispose();
+        if (_ownsHandle) Handle.Dispose();
     }
 }

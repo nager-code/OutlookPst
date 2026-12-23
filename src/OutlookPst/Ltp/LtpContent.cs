@@ -44,22 +44,14 @@ internal readonly struct LtpSubnode
 /// A Table Context row matrix spilled to a subnode. Unlike a generic subnode value this MUST be
 /// blocked on row boundaries (MS-PST 2.3.4.3.1): each data block holds an integral number of rows.
 /// </summary>
-internal readonly struct RowMatrixSpill
+internal readonly struct RowMatrixSpill(Nid nid, byte[] rows, int rowSize)
 {
     /// <summary>Local subnode NID (= TCINFO.hnidRows).</summary>
-    public Nid Nid { get; }
+    public Nid Nid { get; } = nid;
     /// <summary>The packed row bytes.</summary>
-    public byte[] Rows { get; }
+    public byte[] Rows { get; } = rows;
     /// <summary>Size of one row in bytes.</summary>
-    public int RowSize { get; }
-
-    /// <summary>Creates a row-matrix spill.</summary>
-    public RowMatrixSpill(Nid nid, byte[] rows, int rowSize)
-    {
-        Nid = nid;
-        Rows = rows;
-        RowSize = rowSize;
-    }
+    public int RowSize { get; } = rowSize;
 }
 
 /// <summary>
@@ -67,20 +59,12 @@ internal readonly struct RowMatrixSpill
 /// subnode tree. The caller stages <see cref="MainBlocks"/> as the node's data (single block, or a
 /// data-tree when the HN spans multiple blocks) and wires the subnodes via an SLBLOCK.
 /// </summary>
-internal sealed class LtpContent
+internal sealed class LtpContent(IReadOnlyList<byte[]> mainBlocks, IReadOnlyList<LtpSubnode> subnodes, RowMatrixSpill? rowMatrix = null)
 {
     /// <summary>The HN block payloads (one entry = single block; more = a data-tree).</summary>
-    public IReadOnlyList<byte[]> MainBlocks { get; }
+    public IReadOnlyList<byte[]> MainBlocks { get; } = mainBlocks ?? throw new ArgumentNullException(nameof(mainBlocks));
     /// <summary>Generic byte-stream values stored in the node's subnode tree.</summary>
-    public IReadOnlyList<LtpSubnode> Subnodes { get; }
+    public IReadOnlyList<LtpSubnode> Subnodes { get; } = subnodes ?? [];
     /// <summary>Optional row-matrix spill (TC only), blocked on row boundaries.</summary>
-    public RowMatrixSpill? RowMatrix { get; }
-
-    /// <summary>Creates LTP content.</summary>
-    public LtpContent(IReadOnlyList<byte[]> mainBlocks, IReadOnlyList<LtpSubnode> subnodes, RowMatrixSpill? rowMatrix = null)
-    {
-        MainBlocks = mainBlocks ?? throw new ArgumentNullException(nameof(mainBlocks));
-        Subnodes = subnodes ?? Array.Empty<LtpSubnode>();
-        RowMatrix = rowMatrix;
-    }
+    public RowMatrixSpill? RowMatrix { get; } = rowMatrix;
 }

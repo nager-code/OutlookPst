@@ -20,9 +20,9 @@ namespace OutlookPst.Messaging;
         + "disposing them would turn an item added after the end into an ObjectDisposedException instead of a refusal.")]
 internal sealed class WorkQueue<T>
 {
-    private readonly Queue<T> _items = new Queue<T>();
+    private readonly Queue<T> _items = new();
     private readonly SemaphoreSlim _space;
-    private readonly SemaphoreSlim _signals = new SemaphoreSlim(0, int.MaxValue);
+    private readonly SemaphoreSlim _signals = new(0, int.MaxValue);
     private bool _closed;
 
     public WorkQueue(int capacity)
@@ -81,7 +81,7 @@ internal sealed class WorkQueue<T>
         List<T> left;
         lock (_items)
         {
-            left = new List<T>(_items);
+            left = [.. _items];
             _items.Clear();
             if (_closed) return left;
             _closed = true;

@@ -14,15 +14,12 @@ public sealed class RecipientItem
     public string EmailAddress { get; set; } = string.Empty;
     /// <summary>Address type (e.g. "SMTP").</summary>
     public string AddressType { get; set; } = "SMTP";
-    /// <summary>Recipient type (1 = To, 2 = Cc, 3 = Bcc; for a meeting: required, optional, resource).</summary>
-    public int RecipientType { get; set; } = PropertyTags.RecipTypeTo;
+    /// <summary>To, Cc or Bcc; for a meeting: required, optional or a resource.</summary>
+    public PstRecipientType RecipientType { get; set; } = PstRecipientType.To;
     /// <summary>The recipient is the organizer of the meeting.</summary>
     public bool IsOrganizer { get; set; }
-    /// <summary>
-    /// For an attendee of a meeting: the answer given (0 = none, 1 = organizer, 2 = tentative,
-    /// 3 = accepted, 4 = declined, 5 = not answered). Not written when null.
-    /// </summary>
-    public int? TrackStatus { get; set; }
+    /// <summary>For an attendee of a meeting: the answer given. Not written when null.</summary>
+    public PstMeetingResponse? TrackStatus { get; set; }
 }
 
 /// <summary>
@@ -44,7 +41,7 @@ public sealed class AttachmentItem
     /// </summary>
     public string FileName { get; set; } = string.Empty;
     /// <summary>Raw attachment bytes (stored by value). Ignored when <see cref="OpenContent"/> is set.</summary>
-    public byte[] Content { get; set; } = Array.Empty<byte>();
+    public byte[] Content { get; set; } = [];
     /// <summary>
     /// Opens a fresh, readable stream over the attachment content. When set, the bytes are read on
     /// demand and streamed to disk (never fully buffered), and <see cref="ContentLength"/> must give the
@@ -74,7 +71,7 @@ public sealed class AttachmentItem
     /// </summary>
     public static AttachmentItem FromFile(string path, string? fileName = null, string? mimeType = null)
     {
-        if (path == null) throw new ArgumentNullException(nameof(path));
+        ArgumentNullException.ThrowIfNull(path);
         long length = new FileInfo(path).Length;
         return new AttachmentItem
         {
@@ -91,8 +88,8 @@ public sealed class AttachmentItem
     /// </summary>
     public static AttachmentItem FromStream(string fileName, Func<Stream> open, long length, string? mimeType = null)
     {
-        if (open == null) throw new ArgumentNullException(nameof(open));
-        if (length < 0) throw new ArgumentOutOfRangeException(nameof(length));
+        ArgumentNullException.ThrowIfNull(open);
+        ArgumentOutOfRangeException.ThrowIfNegative(length);
         return new AttachmentItem
         {
             FileName = fileName ?? string.Empty,
@@ -101,17 +98,6 @@ public sealed class AttachmentItem
             OpenContent = open,
         };
     }
-}
-
-/// <summary>The follow-up flag on a message.</summary>
-public enum FollowUpFlag
-{
-    /// <summary>The message is not flagged.</summary>
-    None = 0,
-    /// <summary>The message is flagged for follow-up.</summary>
-    Flagged = 1,
-    /// <summary>The follow-up is marked complete.</summary>
-    Complete = 2,
 }
 
 /// <summary>A mail message to place in a folder.</summary>
@@ -141,8 +127,11 @@ public sealed class MessageItem
     public string SenderName { get; set; } = string.Empty;
     /// <summary>Sender email address.</summary>
     public string SenderEmail { get; set; } = string.Empty;
-    /// <summary>Message flags (0x01 = read).</summary>
-    public int Flags { get; set; } = PropertyTags.MsgFlagRead;
+    /// <summary>
+    /// The state of the message: read by default. What <see cref="IsDraft"/>, <see cref="IsFromMe"/> and the
+    /// attachments say of it is added when it is written.
+    /// </summary>
+    public PstMessageFlags Flags { get; set; } = PstMessageFlags.Read;
     /// <summary>The message is a draft: Outlook opens it for editing instead of for reading.</summary>
     public bool IsDraft { get; set; }
     /// <summary>The message was sent by the owner of the mailbox, as the messages in Sent Items are.</summary>
@@ -163,20 +152,20 @@ public sealed class MessageItem
     public string? References { get; set; }
     /// <summary>The internet headers the message arrived with, as text. Not written when empty.</summary>
     public string? TransportHeaders { get; set; }
-    /// <summary>Importance (0 = low, 1 = normal, 2 = high).</summary>
-    public int Importance { get; set; } = PropertyTags.ImportanceNormal;
-    /// <summary>Sensitivity (0 = normal, 1 = personal, 2 = private, 3 = confidential).</summary>
-    public int Sensitivity { get; set; } = PropertyTags.SensitivityNormal;
+    /// <summary>Importance.</summary>
+    public PstImportance Importance { get; set; } = PstImportance.Normal;
+    /// <summary>Sensitivity.</summary>
+    public PstSensitivity Sensitivity { get; set; } = PstSensitivity.Normal;
     /// <summary>The Message-ID header, including the angle brackets. Not written when empty.</summary>
     public string? InternetMessageId { get; set; }
     /// <summary>Categories (shown as coloured labels in Outlook).</summary>
-    public List<string> Categories { get; } = new List<string>();
+    public List<string> Categories { get; } = [];
     /// <summary>
     /// Follow-up flag. The flag shows in the message list; the start and due dates that drive the
     /// To-Do bar are not written.
     /// </summary>
-    public FollowUpFlag FollowUpFlag { get; set; } = FollowUpFlag.None;
-    /// <summary>When the follow-up was completed (UTC). Only used with <see cref="Messaging.FollowUpFlag.Complete"/>.</summary>
+    public PstFollowUpFlag FollowUpFlag { get; set; } = PstFollowUpFlag.None;
+    /// <summary>When the follow-up was completed (UTC). Only used with <see cref="PstFollowUpFlag.Complete"/>.</summary>
     public DateTime? FlagCompleteTimeUtc { get; set; }
     /// <summary>Delivery time (UTC).</summary>
     public DateTime DeliveryTimeUtc { get; set; } = DateTime.UtcNow;
@@ -187,15 +176,15 @@ public sealed class MessageItem
     /// <summary>Last modification time (UTC).</summary>
     public DateTime LastModificationTimeUtc { get; set; } = DateTime.UtcNow;
     /// <summary>Recipients.</summary>
-    public List<RecipientItem> Recipients { get; } = new List<RecipientItem>();
+    public List<RecipientItem> Recipients { get; } = [];
     /// <summary>The addresses a reply goes to when they are not the sender's (the Reply-To header).</summary>
-    public List<RecipientItem> ReplyTo { get; } = new List<RecipientItem>();
+    public List<RecipientItem> ReplyTo { get; } = [];
     /// <summary>Attachments.</summary>
-    public List<AttachmentItem> Attachments { get; } = new List<AttachmentItem>();
+    public List<AttachmentItem> Attachments { get; } = [];
     /// <summary>Additional standard (already-resolved) properties, e.g. for non-mail item types.</summary>
-    public List<Ltp.Property> Properties { get; } = new List<Ltp.Property>();
+    public List<Ltp.Property> Properties { get; } = [];
     /// <summary>Named properties (resolved to NPIDs at write time), e.g. contact/calendar/task fields.</summary>
-    public List<NamedProperty> NamedProperties { get; } = new List<NamedProperty>();
+    public List<NamedProperty> NamedProperties { get; } = [];
 
     internal Nid Nid;
 }
@@ -210,9 +199,9 @@ public sealed class FolderItem
     /// <summary>The role of the folder, if Outlook is to treat it as one of its standard folders.</summary>
     public SpecialFolder? SpecialFolder { get; set; }
     /// <summary>Child folders.</summary>
-    public List<FolderItem> Subfolders { get; } = new List<FolderItem>();
+    public List<FolderItem> Subfolders { get; } = [];
     /// <summary>Messages contained directly in this folder.</summary>
-    public List<MessageItem> Messages { get; } = new List<MessageItem>();
+    public List<MessageItem> Messages { get; } = [];
 
     /// <summary>Adds and returns a child folder.</summary>
     public FolderItem AddFolder(string name)
@@ -229,6 +218,21 @@ public sealed class FolderItem
         return message;
     }
 
-    internal Nid Nid;
-    internal Nid ParentNid;
+    /// <summary>
+    /// Adds a contact, an appointment, a task, a note, a distribution list or an item of the caller's own type, and
+    /// returns the message it is stored as.
+    /// </summary>
+    /// <remarks>
+    /// A folder that does not say yet what it holds (no <see cref="ContainerClass"/>, no <see cref="SpecialFolder"/>
+    /// and no messages) becomes one for such items, as in an export (<see cref="PstExportSession.Add"/>): a folder
+    /// whose first item is a contact is a contacts folder.
+    /// </remarks>
+    public MessageItem Add(IPstItem item)
+    {
+        ArgumentNullException.ThrowIfNull(item);
+        var message = item.ToMessageItem();
+        if (string.IsNullOrEmpty(ContainerClass) && SpecialFolder == null && Messages.Count == 0)
+            ContainerClass = item.ContainerClass;
+        return AddMessage(message);
+    }
 }

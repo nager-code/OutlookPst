@@ -72,10 +72,10 @@ internal static class HeaderWriter
 
         var buffer = new byte[PstConstants.HeaderSize];
         var span = buffer.AsSpan();
-        BinaryPrimitives.WriteUInt32LittleEndian(span.Slice(HeaderLayout.Magic), PstConstants.Magic);
-        BinaryPrimitives.WriteUInt16LittleEndian(span.Slice(HeaderLayout.MagicClient), PstConstants.MagicClient);
-        BinaryPrimitives.WriteUInt16LittleEndian(span.Slice(HeaderLayout.Version), PstConstants.VersionUnicode);
-        BinaryPrimitives.WriteUInt16LittleEndian(span.Slice(HeaderLayout.ClientVersion), PstConstants.VersionClient);
+        BinaryPrimitives.WriteUInt32LittleEndian(span[..], PstConstants.Magic);
+        BinaryPrimitives.WriteUInt16LittleEndian(span[HeaderLayout.MagicClient..], PstConstants.MagicClient);
+        BinaryPrimitives.WriteUInt16LittleEndian(span[HeaderLayout.Version..], PstConstants.VersionUnicode);
+        BinaryPrimitives.WriteUInt16LittleEndian(span[HeaderLayout.ClientVersion..], PstConstants.VersionClient);
         span[HeaderLayout.PlatformCreate] = PstConstants.PlatformCreate;
         span[HeaderLayout.PlatformAccess] = PstConstants.PlatformAccess;
         span.Slice(HeaderLayout.FreeMaps, 256).Fill(0xFF); // rgbFM and rgbFP, no longer used

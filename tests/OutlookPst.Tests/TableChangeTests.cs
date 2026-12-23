@@ -437,7 +437,7 @@ public sealed class TableChangeTests : IDisposable
 
         // Nothing writes a table so, and no file was seen to have one: the row after is made to name the subnode
         // by hand.
-        using (var file = PstExportSession.InPlaceFile.Open(path, handle => new UpdateTarget(handle, ownsHandle: false)))
+        using (var file = InPlaceFile.Open(path, handle => new UpdateTarget(handle, ownsHandle: false)))
         {
             var nodes = file.File.Nodes;
             Assert.True(nodes.TryFindNode(TableNid, out var node));
@@ -732,7 +732,7 @@ public sealed class TableChangeTests : IDisposable
         var appended = new HashSet<uint>();
         var added = new List<(uint Id, string? Subject)>();
         for (int i = 0; i < 5; i++) added.Add((new Nid(NidType.NormalMessage, (uint)(0x3000000 + i)).Value, i == 2 ? null : $"Added to the table {i}"));
-        using (var file = PstExportSession.InPlaceFile.Open(path, handle => new UpdateTarget(handle, ownsHandle: false)))
+        using (var file = InPlaceFile.Open(path, handle => new UpdateTarget(handle, ownsHandle: false)))
         {
             foreach (var node in file.File.Nodes.EnumerateNodes().Where(n => n.Nid.Type == NidType.ContentsTable).ToList())
             {
@@ -816,7 +816,7 @@ public sealed class TableChangeTests : IDisposable
         // come with IDs below, between and above the ones it has.
         var expected = new Dictionary<uint, List<(uint Id, string? Subject)>>();
         var touched = new Dictionary<uint, HashSet<uint>>();
-        using (var file = PstExportSession.InPlaceFile.Open(path, handle => new UpdateTarget(handle, ownsHandle: false)))
+        using (var file = InPlaceFile.Open(path, handle => new UpdateTarget(handle, ownsHandle: false)))
         {
             foreach (var node in file.File.Nodes.EnumerateNodes().Where(n => before.ContainsKey(n.Nid.Value)).ToList())
             {
@@ -898,7 +898,7 @@ public sealed class TableChangeTests : IDisposable
     {
         var path = _dir.File(name);
         SampleStores.WriteMixed(path);
-        using var file = PstExportSession.InPlaceFile.Open(path, handle => new UpdateTarget(handle, ownsHandle: false));
+        using var file = InPlaceFile.Open(path, handle => new UpdateTarget(handle, ownsHandle: false));
         var updater = file.Updater;
         var builder = Columns();
         foreach (var row in rows) builder.AddRow(row.Id, row.Cells);
@@ -936,7 +936,7 @@ public sealed class TableChangeTests : IDisposable
     // Changes the table in place; false, with nothing written, when the table cannot be changed so or the change says so.
     private static bool Apply(string path, Func<TableChange, bool> change)
     {
-        using var file = PstExportSession.InPlaceFile.Open(path, handle => new UpdateTarget(handle, ownsHandle: false));
+        using var file = InPlaceFile.Open(path, handle => new UpdateTarget(handle, ownsHandle: false));
         Assert.True(file.File.Nodes.TryFindNode(TableNid, out var node));
         var table = TableChange.Open(file.File.Nodes, node);
         if (table == null || !change(table)) return false;

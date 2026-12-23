@@ -7,23 +7,16 @@ namespace OutlookPst.Foundation;
 /// followed by an 8-byte absolute file offset (IB). Used by NBT/BBT entries and header roots
 /// to locate a block or page on disk.
 /// </summary>
-internal readonly struct Bref : IEquatable<Bref>
+internal readonly struct Bref(Bid bid, ulong ib) : IEquatable<Bref>
 {
     /// <summary>Serialized size in bytes (Unicode).</summary>
     public const int Size = 16;
 
     /// <summary>The block identifier.</summary>
-    public Bid Bid { get; }
+    public Bid Bid { get; } = bid;
 
     /// <summary>The absolute byte offset (IB) of the referenced block/page in the file.</summary>
-    public ulong Ib { get; }
-
-    /// <summary>Creates a BREF from a BID and a file offset.</summary>
-    public Bref(Bid bid, ulong ib)
-    {
-        Bid = bid;
-        Ib = ib;
-    }
+    public ulong Ib { get; } = ib;
 
     /// <inheritdoc/>
     public bool Equals(Bref other) => Bid == other.Bid && Ib == other.Ib;

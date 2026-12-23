@@ -124,7 +124,7 @@ internal sealed class ContentLine
     /// </summary>
     public static IEnumerable<ContentLine> Parse(byte[] bytes)
     {
-        if (bytes == null) throw new ArgumentNullException(nameof(bytes));
+        ArgumentNullException.ThrowIfNull(bytes);
         if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF)
             return Parse(Encoding.UTF8.GetString(bytes, 3, bytes.Length - 3), false);
         if (bytes.Length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE)
@@ -153,22 +153,22 @@ internal sealed class ContentLine
         {
             int colon = IndexOfValueColon(raw);
             if (colon < 0) continue;
-            string head = raw.Substring(0, colon);
-            string value = raw.Substring(colon + 1);
+            string head = raw[..colon];
+            string value = raw[(colon + 1)..];
 
             var pieces = SplitParameters(head);
             string name = pieces[0].Trim().ToUpperInvariant();
             // "item1.EMAIL" is a grouped property; the group name is not part of the property name.
             int dot = name.IndexOf('.');
-            if (dot >= 0) name = name.Substring(dot + 1);
+            if (dot >= 0) name = name[(dot + 1)..];
             // Most lines have no parameters; they share one empty set, which nothing adds to.
             var parameters = pieces.Count > 1 ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) : NoParameters;
             Dictionary<string, StringBuilder>? repeated = null;
             for (int i = 1; i < pieces.Count; i++)
             {
                 int eq = pieces[i].IndexOf('=');
-                string key = eq > 0 ? pieces[i].Substring(0, eq).Trim() : "TYPE"; // "TEL;WORK:" is the old way to write TYPE=WORK
-                string val = eq > 0 ? pieces[i].Substring(eq + 1).Trim() : pieces[i].Trim();
+                string key = eq > 0 ? pieces[i][..eq].Trim() : "TYPE"; // "TEL;WORK:" is the old way to write TYPE=WORK
+                string val = eq > 0 ? pieces[i][(eq + 1)..].Trim() : pieces[i].Trim();
                 if (!parameters.TryGetValue(key, out var earlier)) { parameters[key] = val; continue; }
                 // A parameter given twice ("TYPE=WORK;TYPE=VOICE") is the same as one with a list. The
                 // list is put together once at the end, not copied again for each further value.
@@ -198,13 +198,13 @@ internal sealed class ContentLine
         {
             char c = head[i];
             if (c == '"') inQuotes = !inQuotes;
-            else if (c == ';' && !inQuotes) { pieces.Add(head.Substring(start, i - start)); start = i + 1; }
+            else if (c == ';' && !inQuotes) { pieces.Add(head[start..i]); start = i + 1; }
         }
-        pieces.Add(head.Substring(start));
+        pieces.Add(head[start..]);
         return pieces;
     }
 
-    private static readonly Dictionary<string, string> NoParameters = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+    private static readonly Dictionary<string, string> NoParameters = new(StringComparer.OrdinalIgnoreCase);
 
     // Lines folded per RFC: a CRLF followed by a space or tab continues the previous line. A value in
     // quoted-printable (vCard 2.1, vCalendar 1.0) is continued the way that encoding does it instead:
@@ -218,7 +218,7 @@ internal sealed class ContentLine
         using var reader = new StringReader(text);
         while (reader.ReadLine() is { } line)
         {
-            if (quotedPrintable && sb.Length > 0 && sb[sb.Length - 1] == '=')
+            if (quotedPrintable && sb.Length > 0 && sb[^1] == '=')
             {
                 sb.Length--;
                 sb.Append(line);

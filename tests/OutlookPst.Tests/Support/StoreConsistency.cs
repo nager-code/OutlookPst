@@ -35,7 +35,7 @@ internal static class StoreConsistency
             {
                 var rows = pst.ReadTableContext(tableNid).Rows.ToList();
                 if (rows.Count != count) problems.Add($"{folder.Nid} counts {count} messages, its table lists {rows.Count}");
-                int unreadRows = rows.Count(r => r.TryGetValue(PropertyTags.MessageFlags, out var f) && (f.GetInt32() & PropertyTags.MsgFlagRead) == 0);
+                int unreadRows = rows.Count(r => r.TryGetValue(PropertyTags.MessageFlags, out var f) && (f.GetInt32() & (int)PstMessageFlags.Read) == 0);
                 if (unreadRows != unread) problems.Add($"{folder.Nid} counts {unread} unread, its table {unreadRows}");
                 foreach (var row in rows)
                     if (!nodes.ContainsKey(row.RowId)) problems.Add($"{folder.Nid} lists {row.RowId:X}, which the file does not have");

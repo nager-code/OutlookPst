@@ -7,7 +7,7 @@ namespace OutlookPst.Foundation;
 /// <summary>Encodings by Windows code page, as messages and RTF name them.</summary>
 internal static class CodePages
 {
-    private static readonly ConcurrentDictionary<int, Encoding?> Cache = new ConcurrentDictionary<int, Encoding?>();
+    private static readonly ConcurrentDictionary<int, Encoding?> Cache = new();
 
     /// <summary>
     /// The encoding of <paramref name="codePage"/>, or null for a code page .NET does not know. Characters that do

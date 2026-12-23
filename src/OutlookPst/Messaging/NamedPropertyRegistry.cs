@@ -25,11 +25,11 @@ internal sealed class NamedPropertyRegistry
         public ushort PropIdx;    // wPropIdx: the property ID is 0x8000 + PropIdx
     }
 
-    private readonly List<Entry> _entries = new List<Entry>();
-    private readonly List<Guid> _guids = new List<Guid>();              // custom GUIDs (wGuid >= 3)
-    private readonly List<byte> _stringStream = new List<byte>();
-    private readonly Dictionary<(Guid, uint), ushort> _numericCache = new Dictionary<(Guid, uint), ushort>();
-    private readonly Dictionary<(Guid, string), ushort> _stringCache = new Dictionary<(Guid, string), ushort>();
+    private readonly List<Entry> _entries = [];
+    private readonly List<Guid> _guids = [];              // custom GUIDs (wGuid >= 3)
+    private readonly List<byte> _stringStream = [];
+    private readonly Dictionary<(Guid, uint), ushort> _numericCache = [];
+    private readonly Dictionary<(Guid, string), ushort> _stringCache = [];
     private int _nextPropIdx;
     private int _takenOver;
 
@@ -44,7 +44,7 @@ internal sealed class NamedPropertyRegistry
     /// </summary>
     public static NamedPropertyRegistry From(NamedPropertyMap map)
     {
-        if (map == null) throw new ArgumentNullException(nameof(map));
+        ArgumentNullException.ThrowIfNull(map);
         var registry = new NamedPropertyRegistry();
         var entries = new List<KeyValuePair<ushort, PropertyName>>(map.Entries);
         entries.Sort(static (a, b) => a.Key.CompareTo(b.Key));
@@ -162,7 +162,7 @@ internal sealed class NamedPropertyRegistry
     }
 
     /// <summary>The String stream (PidTagNameidStreamString, 0x0004).</summary>
-    public byte[] StringStream() => _stringStream.ToArray();
+    public byte[] StringStream() => [.. _stringStream];
 
     /// <summary>
     /// The non-empty hash buckets, keyed by bucket index (property id = 0x1000 + index). Each value
@@ -176,13 +176,13 @@ internal sealed class NamedPropertyRegistry
             var e = _entries[i];
             ushort guidField = (ushort)((e.GuidIndex << 1) | (e.IsString ? 1 : 0));
             int bucket = (int)((e.BucketKey ^ guidField) % BucketCount);
-            if (!map.TryGetValue(bucket, out var list)) { list = new List<byte>(); map[bucket] = list; }
+            if (!map.TryGetValue(bucket, out var list)) { list = []; map[bucket] = list; }
             AppendUInt32(list, e.BucketKey);
             list.Add((byte)guidField); list.Add((byte)(guidField >> 8));
             list.Add((byte)e.PropIdx); list.Add((byte)(e.PropIdx >> 8)); // wPropIdx
         }
         foreach (var kv in map)
-            yield return new KeyValuePair<int, byte[]>(kv.Key, kv.Value.ToArray());
+            yield return new KeyValuePair<int, byte[]>(kv.Key, [.. kv.Value]);
     }
 
     private static void AppendUInt32(List<byte> dest, uint value)

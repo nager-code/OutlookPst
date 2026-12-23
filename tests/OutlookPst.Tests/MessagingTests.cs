@@ -151,10 +151,10 @@ public sealed class MessagingTests : IDisposable
             mail.DisplayTo = "Erica; Bob";
             mail.DisplayCc = "Carol";
             mail.DisplayBcc = "Dave";
-            mail.Recipients.Add(new RecipientItem { DisplayName = "Erica", EmailAddress = "erica@example.com", RecipientType = PropertyTags.RecipTypeTo });
-            mail.Recipients.Add(new RecipientItem { DisplayName = "Bob", EmailAddress = "/O=EXAMPLE/OU=SITE/CN=RECIPIENTS/CN=BOB", AddressType = "EX", RecipientType = PropertyTags.RecipTypeTo });
-            mail.Recipients.Add(new RecipientItem { DisplayName = "Carol", EmailAddress = "carol@example.com", RecipientType = PropertyTags.RecipTypeCc });
-            mail.Recipients.Add(new RecipientItem { DisplayName = "Dave", EmailAddress = "dave@example.com", RecipientType = PropertyTags.RecipTypeBcc });
+            mail.Recipients.Add(new RecipientItem { DisplayName = "Erica", EmailAddress = "erica@example.com", RecipientType = PstRecipientType.To });
+            mail.Recipients.Add(new RecipientItem { DisplayName = "Bob", EmailAddress = "/O=EXAMPLE/OU=SITE/CN=RECIPIENTS/CN=BOB", AddressType = "EX", RecipientType = PstRecipientType.To });
+            mail.Recipients.Add(new RecipientItem { DisplayName = "Carol", EmailAddress = "carol@example.com", RecipientType = PstRecipientType.Cc });
+            mail.Recipients.Add(new RecipientItem { DisplayName = "Dave", EmailAddress = "dave@example.com", RecipientType = PstRecipientType.Bcc });
             mail.ReplyTo.Add(new RecipientItem { DisplayName = "Team", EmailAddress = "team@example.com" });
             mail.ReplyTo.Add(new RecipientItem { DisplayName = "Größe", EmailAddress = "groesse@example.com" });
             mail.Categories.AddRange(["Red category", "Finance"]);
@@ -164,9 +164,9 @@ public sealed class MessagingTests : IDisposable
             mail.TransportHeaders = "Received: from example.com\r\nSubject: Quarterly figures\r\n";
             mail.ConversationTopic = "Figures";
             mail.ConversationIndex = index;
-            mail.Importance = PropertyTags.ImportanceHigh;
-            mail.Sensitivity = PropertyTags.SensitivityPrivate;
-            mail.FollowUpFlag = FollowUpFlag.Flagged;
+            mail.Importance = PstImportance.High;
+            mail.Sensitivity = PstSensitivity.Private;
+            mail.FollowUpFlag = PstFollowUpFlag.Flagged;
             mail.IsDraft = true;
             mail.IsFromMe = true;
             mail.SubmitTimeUtc = SampleStores.March.AddMinutes(-5);
@@ -212,7 +212,7 @@ public sealed class MessagingTests : IDisposable
         Assert.Equal(index, message.ConversationIndex);
         Assert.Equal(PstImportance.High, message.Importance);
         Assert.Equal(PstSensitivity.Private, message.Sensitivity);
-        Assert.Equal(FollowUpFlag.Flagged, message.FollowUpFlag);
+        Assert.Equal(PstFollowUpFlag.Flagged, message.FollowUpFlag);
         Assert.True(message.IsDraft);
         Assert.False(message.IsRead);
         Assert.Equal(PstMessageFlags.Unsent | PstMessageFlags.FromMe, message.Flags & (PstMessageFlags.Unsent | PstMessageFlags.FromMe));
@@ -389,7 +389,7 @@ public sealed class MessagingTests : IDisposable
             var contacts = top.AddFolder("Contacts");
             contacts.ContainerClass = "IPF.Contact";
             var contact = new ContactItem { DisplayName = "Erica Mustermann", Email = "erica@example.com", Photo = [9, 8, 7] };
-            contacts.AddContact(contact);
+            contacts.Add(contact);
         });
 
         using var pst = PstFile.Open(path);

@@ -12,80 +12,79 @@ namespace OutlookPst.Foundation;
 internal ref struct SpanWriter
 {
     private readonly Span<byte> _buffer;
-    private int _pos;
 
     /// <summary>Creates a writer over <paramref name="buffer"/> starting at offset 0.</summary>
     public SpanWriter(Span<byte> buffer)
     {
         _buffer = buffer;
-        _pos = 0;
+        Position = 0;
     }
 
     /// <summary>Current write position (bytes from the start of the buffer).</summary>
-    public int Position => _pos;
+    public int Position { get; private set; }
 
     /// <summary>Remaining capacity in bytes.</summary>
-    public int Remaining => _buffer.Length - _pos;
+    public int Remaining => _buffer.Length - Position;
 
     /// <summary>Moves the cursor to an absolute offset within the buffer.</summary>
     public void Seek(int position)
     {
         if ((uint)position > (uint)_buffer.Length)
             throw new ArgumentOutOfRangeException(nameof(position));
-        _pos = position;
+        Position = position;
     }
 
     /// <summary>Advances the cursor by <paramref name="count"/> bytes, leaving them unchanged.</summary>
     public void Skip(int count)
     {
-        if (count < 0 || _pos + count > _buffer.Length)
+        if (count < 0 || Position + count > _buffer.Length)
             throw new ArgumentOutOfRangeException(nameof(count));
-        _pos += count;
+        Position += count;
     }
 
     /// <summary>Writes a single byte.</summary>
-    public void WriteByte(byte value) => _buffer[_pos++] = value;
+    public void WriteByte(byte value) => _buffer[Position++] = value;
 
     /// <summary>Writes a little-endian unsigned 16-bit integer.</summary>
     public void WriteUInt16(ushort value)
     {
-        BinaryPrimitives.WriteUInt16LittleEndian(_buffer.Slice(_pos), value);
-        _pos += sizeof(ushort);
+        BinaryPrimitives.WriteUInt16LittleEndian(_buffer[Position..], value);
+        Position += sizeof(ushort);
     }
 
     /// <summary>Writes a little-endian unsigned 32-bit integer.</summary>
     public void WriteUInt32(uint value)
     {
-        BinaryPrimitives.WriteUInt32LittleEndian(_buffer.Slice(_pos), value);
-        _pos += sizeof(uint);
+        BinaryPrimitives.WriteUInt32LittleEndian(_buffer[Position..], value);
+        Position += sizeof(uint);
     }
 
     /// <summary>Writes a little-endian signed 32-bit integer.</summary>
     public void WriteInt32(int value)
     {
-        BinaryPrimitives.WriteInt32LittleEndian(_buffer.Slice(_pos), value);
-        _pos += sizeof(int);
+        BinaryPrimitives.WriteInt32LittleEndian(_buffer[Position..], value);
+        Position += sizeof(int);
     }
 
     /// <summary>Writes a little-endian unsigned 64-bit integer.</summary>
     public void WriteUInt64(ulong value)
     {
-        BinaryPrimitives.WriteUInt64LittleEndian(_buffer.Slice(_pos), value);
-        _pos += sizeof(ulong);
+        BinaryPrimitives.WriteUInt64LittleEndian(_buffer[Position..], value);
+        Position += sizeof(ulong);
     }
 
     /// <summary>Writes a little-endian signed 64-bit integer.</summary>
     public void WriteInt64(long value)
     {
-        BinaryPrimitives.WriteInt64LittleEndian(_buffer.Slice(_pos), value);
-        _pos += sizeof(long);
+        BinaryPrimitives.WriteInt64LittleEndian(_buffer[Position..], value);
+        Position += sizeof(long);
     }
 
     /// <summary>Writes a raw byte sequence.</summary>
     public void WriteBytes(ReadOnlySpan<byte> bytes)
     {
-        bytes.CopyTo(_buffer.Slice(_pos));
-        _pos += bytes.Length;
+        bytes.CopyTo(_buffer[Position..]);
+        Position += bytes.Length;
     }
 
     /// <summary>Writes a NID as its 32-bit on-disk value.</summary>

@@ -28,7 +28,7 @@ internal sealed class Block
     /// <summary>Creates a staged block.</summary>
     public Block(Bid bid, byte[] data, ushort refCount = NdbFormat.DefaultRefCount)
     {
-        if (data == null) throw new ArgumentNullException(nameof(data));
+        ArgumentNullException.ThrowIfNull(data);
         if (data.Length > PstConstants.MaxBlockDataSize)
             throw new ArgumentException($"Block payload {data.Length} exceeds max {PstConstants.MaxBlockDataSize}.", nameof(data));
         Bid = bid;

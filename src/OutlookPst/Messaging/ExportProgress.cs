@@ -3,9 +3,8 @@ namespace OutlookPst.Messaging;
 /// <summary>
 /// Progress of an export: the items written, the bytes on disk and the part being written.
 ///
-/// <para>Reported through the optional <see cref="System.IProgress{T}"/> passed to
-/// <see cref="PstExportSession.Create(string,string,int,System.IProgress{ExportProgress},int,bool)"/> and its
-/// siblings. Callbacks are raised from the internal writer, so keep the handler quick and thread-safe;
+/// <para>Reported to <see cref="PstExportOptions.Progress"/>, or <see cref="PstChangeOptions.ItemProgress"/> for a file
+/// that is copied or changed. Callbacks are raised from the internal writer, so keep the handler quick and thread-safe;
 /// a final snapshot is always reported once the file(s) are finalized.</para>
 /// </summary>
 public readonly struct ExportProgress

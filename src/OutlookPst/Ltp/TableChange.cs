@@ -42,33 +42,18 @@ internal sealed class TableChange
     private const int MaxLevels = 6;
     private const long MaxBytes = 16 << 20; // what is read to be changed and what is added is held until it is written
 
-    private readonly struct Column
+    private readonly struct Column(int offset, int size, int bit, bool inRow, bool usable)
     {
-        public Column(int offset, int size, int bit, bool inRow, bool usable)
-        {
-            Offset = offset;
-            Size = size;
-            Bit = bit;
-            InRow = inRow;
-            Usable = usable;
-        }
-
-        public readonly int Offset, Size, Bit;
-        public readonly bool InRow;  // the value lies in the row; else the row names an item of the heap
-        public readonly bool Usable; // the cells are as large as the type of the column has them
+        public readonly int Offset = offset, Size = size, Bit = bit;
+        public readonly bool InRow = inRow;  // the value lies in the row; else the row names an item of the heap
+        public readonly bool Usable = usable; // the cells are as large as the type of the column has them
     }
 
     // An item of the index on the way to a record, and the record in it.
-    private readonly struct Step
+    private readonly struct Step(Hid hid, int index)
     {
-        public Step(Hid hid, int index)
-        {
-            Hid = hid;
-            Index = index;
-        }
-
-        public readonly Hid Hid;
-        public readonly int Index;
+        public readonly Hid Hid = hid;
+        public readonly int Index = index;
     }
 
     private readonly NdbReader _reader;
@@ -77,21 +62,19 @@ internal sealed class TableChange
     private readonly HeapChange _heap;
     private readonly DataTreeChange _rowData;
     private readonly Nid _rowsNid;
-    private readonly Dictionary<uint, Column> _columns = new Dictionary<uint, Column>();
-    private readonly List<Column> _valueColumns = new List<Column>();
+    private readonly Dictionary<uint, Column> _columns = [];
+    private readonly List<Column> _valueColumns = [];
     private readonly int _rowSize;
     private readonly int _cebOffset;
     private readonly int _rowsPerBlock;
     private readonly int _blocksBefore;
     private readonly int _rowsInLastBlockBefore;
     private readonly Hid _indexHeader;
-    private readonly Dictionary<int, byte[]> _blocks = new Dictionary<int, byte[]>(); // the blocks of rows read or made, each with room for all its rows
-    private readonly HashSet<int> _changedBlocks = new HashSet<int>();
-    private readonly List<Step> _path = new List<Step>();
+    private readonly Dictionary<int, byte[]> _blocks = []; // the blocks of rows read or made, each with room for all its rows
+    private readonly HashSet<int> _changedBlocks = [];
+    private readonly List<Step> _path = [];
     private readonly Dictionary<Nid, SlEntry> _subnodes;
-    private readonly HashSet<uint> _givenUp = new HashSet<uint>(); // the subnodes with values that the rows named which went or changed
-    private int _count;
-    private bool _failed;
+    private readonly HashSet<uint> _givenUp = []; // the subnodes with values that the rows named which went or changed
 
     private TableChange(NdbReader reader, NodeEntry node)
     {
@@ -142,7 +125,7 @@ internal sealed class TableChange
         long count = (long)last * _rowsPerBlock + _rowsInLastBlockBefore;
         if (count > int.MaxValue / 2)
             throw new NotSupportedException();
-        _count = (int)count;
+        RowCount = (int)count;
 
         // The index of the rows (BTHHEADER, MS-PST 2.3.2.1): bType, cbKey, cbEnt, bIdxLevels, hidRoot. Room is
         // kept for the last item of each level, where the rows with rising IDs go.
@@ -167,7 +150,7 @@ internal sealed class TableChange
     /// </summary>
     public static TableChange? Open(NdbReader reader, NodeEntry node)
     {
-        if (reader == null) throw new ArgumentNullException(nameof(reader));
+        ArgumentNullException.ThrowIfNull(reader);
         if (node.DataBid.Value == 0 || node.SubnodeBid.Value == 0) return null;
         try
         {
@@ -187,7 +170,7 @@ internal sealed class TableChange
     public bool HasColumn(uint tag) => _columns.ContainsKey(tag);
 
     /// <summary>The number of rows the table has now.</summary>
-    public int RowCount => _count;
+    public int RowCount { get; private set; }
 
     /// <summary>The number of rows added.</summary>
     public int RowsAdded { get; private set; }
@@ -199,7 +182,7 @@ internal sealed class TableChange
     public int RowsChanged { get; private set; }
 
     /// <summary>True when a change could not be made: the table has to be written as a whole.</summary>
-    public bool Failed => _failed;
+    public bool Failed { get; private set; }
 
     /// <summary>True when there is something to write.</summary>
     public bool Changed => RowsAdded + RowsRemoved + RowsChanged > 0;
@@ -244,16 +227,16 @@ internal sealed class TableChange
 
     private bool Try(Func<bool> change)
     {
-        if (_failed) return false;
+        if (Failed) return false;
         try
         {
-            if (!change()) _failed = true;
+            if (!change()) Failed = true;
         }
         catch (Exception e) when (e is NotSupportedException or PstFormatException)
         {
-            _failed = true;
+            Failed = true;
         }
-        return !_failed;
+        return !Failed;
     }
 
     // What is held until it is written stays within bounds; a table of which that much changes is written as a whole.
@@ -263,11 +246,11 @@ internal sealed class TableChange
     {
         if (Find(rowId, out _)) return false;
         var path = new List<Step>(_path);
-        int position = _count;
+        int position = RowCount;
         var row = Row(position, change: true);
         row.Clear();
         BinaryPrimitives.WriteUInt32LittleEndian(row, rowId);
-        BinaryPrimitives.WriteUInt32LittleEndian(row.Slice(4), (uint)position);
+        BinaryPrimitives.WriteUInt32LittleEndian(row[4..], (uint)position);
         Mark(row, _columns[TableContextBuilder.TagLtpRowId], true);
         Mark(row, _columns[TableContextBuilder.TagLtpRowVer], true);
 
@@ -277,24 +260,24 @@ internal sealed class TableChange
             if (!_columns.TryGetValue(tag, out var column) || !column.Usable) return false;
             if (tag == TableContextBuilder.TagLtpRowVer)
             {
-                if (data != null && data.Length >= 4) data.AsSpan(0, 4).CopyTo(row.Slice(4));
+                if (data != null && data.Length >= 4) data.AsSpan(0, 4).CopyTo(row[4..]);
                 continue;
             }
             Mark(row, column, true);
             if (data == null || data.Length == 0) continue;
             if (column.InRow)
             {
-                data.AsSpan(0, Math.Min(data.Length, column.Size)).CopyTo(row.Slice(column.Offset));
+                data.AsSpan(0, Math.Min(data.Length, column.Size)).CopyTo(row[column.Offset..]);
             }
             else
             {
                 if (data.Length > HeapChange.MaxItemSize) return false; // it would need a subnode of its own
-                BinaryPrimitives.WriteUInt32LittleEndian(row.Slice(column.Offset), _heap.Add(data).Value);
+                BinaryPrimitives.WriteUInt32LittleEndian(row[column.Offset..], _heap.Add(data).Value);
             }
         }
 
         if (!Insert(path, rowId, (uint)position)) return false;
-        _count++;
+        RowCount++;
         RowsAdded++;
         return Within();
     }
@@ -302,7 +285,7 @@ internal sealed class TableChange
     private bool TryRemove(uint rowId)
     {
         // A table without rows names no rows and no items of an index: it is laid out anew.
-        if (_count <= 1 || !Find(rowId, out uint value)) return false;
+        if (RowCount <= 1 || !Find(rowId, out uint value)) return false;
         var path = new List<Step>(_path);
         int position = PositionOf(value, rowId);
 
@@ -311,7 +294,7 @@ internal sealed class TableChange
         foreach (var column in _valueColumns)
         {
             if (!Has(row, column)) continue;
-            uint hnid = BinaryPrimitives.ReadUInt32LittleEndian(row.Slice(column.Offset));
+            uint hnid = BinaryPrimitives.ReadUInt32LittleEndian(row[column.Offset..]);
             if (hnid == 0) continue;
             if (Hnid.IsHid(hnid)) _heap.Free(new Hid(hnid));
             else GiveUp(hnid);
@@ -319,7 +302,7 @@ internal sealed class TableChange
         Delete(path);
 
         // The last row takes its place, and the index names it there.
-        int last = _count - 1;
+        int last = RowCount - 1;
         if (position != last)
         {
             var moved = Row(last, change: false);
@@ -327,12 +310,12 @@ internal sealed class TableChange
             moved.CopyTo(Row(position, change: true));
             if (!Find(movedId, out uint was) || was != (uint)last)
                 throw new PstFormatException("The file is damaged: the index of a table does not name its last row.");
-            var leaf = _path[_path.Count - 1];
+            var leaf = _path[^1];
             var item = (byte[])_heap.Get(leaf.Hid).Clone();
             BinaryPrimitives.WriteUInt32LittleEndian(item.AsSpan(leaf.Index * RecordSize + 4), (uint)position);
             _heap.Set(leaf.Hid, item);
         }
-        _count--;
+        RowCount--;
         RowsRemoved++;
         return Within();
     }
@@ -352,7 +335,7 @@ internal sealed class TableChange
             var inRow = row.Slice(column.Offset, column.Size);
             if (column.InRow)
             {
-                var now = cell.Slice(0, column.Size);
+                var now = cell[..column.Size];
                 now.Clear();
                 if (data != null) data.AsSpan(0, Math.Min(data.Length, column.Size)).CopyTo(now);
                 if (has == (data != null) && inRow.SequenceEqual(now)) continue;
@@ -453,7 +436,7 @@ internal sealed class TableChange
     // The position the index gives for a row, which is where the row lies.
     private int PositionOf(uint value, uint rowId)
     {
-        if (value >= (uint)_count || BinaryPrimitives.ReadUInt32LittleEndian(Row((int)value, change: false)) != rowId)
+        if (value >= (uint)RowCount || BinaryPrimitives.ReadUInt32LittleEndian(Row((int)value, change: false)) != rowId)
             throw new PstFormatException("The file is damaged: the index of a table names a row where it is not.");
         return (int)value;
     }
@@ -530,7 +513,7 @@ internal sealed class TableChange
     private bool Insert(List<Step> path, uint key, uint value)
     {
         byte[] record = Record(key, value);
-        int index = path[path.Count - 1].Index;
+        int index = path[^1].Index;
         for (int depth = path.Count - 1; ; depth--)
         {
             int level = path.Count - 1 - depth;
@@ -654,30 +637,30 @@ internal sealed class TableChange
     /// </summary>
     public (Bid Data, Bid Subnodes) Write(NdbUpdater updater)
     {
-        if (updater == null) throw new ArgumentNullException(nameof(updater));
-        if (_failed) throw new InvalidOperationException("A change could not be made; the table has to be written as a whole.");
+        ArgumentNullException.ThrowIfNull(updater);
+        if (Failed) throw new InvalidOperationException("A change could not be made; the table has to be written as a whole.");
 
         // A subnode with a value goes when no row names it any more. Each such value has a subnode of its own
         // in the files Outlook wrote, but nothing says that it must: the rows are gone through once to make sure.
-        int blocks = (_count + _rowsPerBlock - 1) / _rowsPerBlock;
+        int blocks = (RowCount + _rowsPerBlock - 1) / _rowsPerBlock;
         for (int at = 0; at < blocks && _givenUp.Count > 0; at++)
         {
             ReadOnlySpan<byte> block = _blocks.TryGetValue(at, out var held) ? held : _rowData.Read(at);
-            int rows = Math.Min(_rowsPerBlock, _count - at * _rowsPerBlock);
+            int rows = Math.Min(_rowsPerBlock, RowCount - at * _rowsPerBlock);
             if (block.Length < rows * _rowSize)
                 throw new PstFormatException("The file is damaged: a block of the rows of a table is shorter than its rows.");
             for (int i = 0; i < rows; i++)
             {
                 var row = block.Slice(i * _rowSize, _rowSize);
                 foreach (var column in _valueColumns)
-                    if (Has(row, column)) _givenUp.Remove(BinaryPrimitives.ReadUInt32LittleEndian(row.Slice(column.Offset)));
+                    if (Has(row, column)) _givenUp.Remove(BinaryPrimitives.ReadUInt32LittleEndian(row[column.Offset..]));
             }
         }
 
         // Every block of rows before the last one is a full block; the last one is as long as its rows.
         for (int at = 0; at < blocks; at++)
         {
-            int size = at < blocks - 1 ? PstConstants.MaxBlockDataSize : (_count - at * _rowsPerBlock) * _rowSize;
+            int size = at < blocks - 1 ? PstConstants.MaxBlockDataSize : (RowCount - at * _rowsPerBlock) * _rowSize;
             bool there = at < _blocksBefore;
             if (there && !_changedBlocks.Contains(at) && _rowData.SizeOf(at) == size) continue;
             Row(at * _rowsPerBlock, change: false);

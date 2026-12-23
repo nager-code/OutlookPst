@@ -67,15 +67,13 @@ public sealed class NodeData
 
     internal long BlockStart(int index) => _starts[index];
 
-    private sealed class NodeDataStream : Stream
+    private sealed class NodeDataStream(NodeData data) : Stream
     {
-        private readonly NodeData _data;
+        private readonly NodeData _data = data;
         private long _position;
         private int _blockIndex = -1;
-        private byte[] _block = Array.Empty<byte>();
+        private byte[] _block = [];
         private bool _disposed;
-
-        public NodeDataStream(NodeData data) => _data = data;
 
         public override bool CanRead => !_disposed;
         public override bool CanSeek => !_disposed;
@@ -106,7 +104,7 @@ public sealed class NodeData
                 int n = Math.Min(buffer.Length - done, _block.Length - within);
                 if (n <= 0)
                     throw new PstFormatException("The file is damaged: a data block is shorter than its entry says.");
-                _block.AsSpan(within, n).CopyTo(buffer.Slice(done));
+                _block.AsSpan(within, n).CopyTo(buffer[done..]);
                 done += n;
                 _position += n;
             }
@@ -137,7 +135,7 @@ public sealed class NodeData
         protected override void Dispose(bool disposing)
         {
             _disposed = true;
-            _block = Array.Empty<byte>();
+            _block = [];
             base.Dispose(disposing);
         }
     }

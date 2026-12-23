@@ -17,9 +17,9 @@ internal sealed class NdbWriter : NdbOutput
     private const ulong FirstPageBid = 4;     // page counter advances by 1
 
     private readonly PstOutputStream _output;
-    private readonly List<BbtLeafEntry> _bbtEntries = new List<BbtLeafEntry>();
-    private readonly List<NbtLeafEntry> _nodes = new List<NbtLeafEntry>();
-    private readonly Dictionary<uint, uint> _maxNidIndexByType = new Dictionary<uint, uint>();
+    private readonly List<BbtLeafEntry> _bbtEntries = [];
+    private readonly List<NbtLeafEntry> _nodes = [];
+    private readonly Dictionary<uint, uint> _maxNidIndexByType = [];
     private readonly uint[] _nidFloor = PstHeader.CreateDefaultRgnid();
 
     private ulong _nextBlockBidRaw = FirstBlockBidRaw;
@@ -27,7 +27,7 @@ internal sealed class NdbWriter : NdbOutput
 
     // AMap streaming state. The gaps are the padding in front of pages aligned to 512 bytes: inside the extent
     // an AMap marks as used, but used by nothing, so it leaves them free.
-    private readonly List<(long Start, long End)> _gaps = new List<(long Start, long End)>();
+    private readonly List<(long Start, long End)> _gaps = [];
     private long _regionStart;
     private long _curAMapOffset;
     private long _cbAMapFree;
@@ -42,8 +42,8 @@ internal sealed class NdbWriter : NdbOutput
     // FMap patching state: each FMap page's file offset + the AMap region it starts covering, and the
     // per-region free-slot count (min(freeBytes/64, 255)) recorded as each AMap closes. FMap bytes are
     // filled in at Finalize because an FMap is written before the regions it covers exist.
-    private readonly List<(long offset, int coverStart)> _fmaps = new List<(long, int)>();
-    private readonly List<int> _regionFreeSlots = new List<int>();
+    private readonly List<(long offset, int coverStart)> _fmaps = [];
+    private readonly List<int> _regionFreeSlots = [];
 
     /// <summary>Begins a streaming write: reserves the header and the first region's map pages.</summary>
     public NdbWriter(PstOutputStream output) : this(output, PstConstants.MaxAMapRegions) { }
@@ -110,7 +110,7 @@ internal sealed class NdbWriter : NdbOutput
     }
 
     /// <inheritdoc/>
-    public override NdbMark CreateMark() => new NdbMark(new Mark(_output.Position, _regionStart, _curAMapOffset, _cbAMapFree, _lastAMapIb,
+    public override NdbMark CreateMark() => new(new Mark(_output.Position, _regionStart, _curAMapOffset, _cbAMapFree, _lastAMapIb,
         _bbtEntries.Count, _nodes.Count, _regionIndex, _fmaps.Count, _regionFreeSlots.Count, _nextBlockBidRaw));
 
     /// <summary>
@@ -165,7 +165,7 @@ internal sealed class NdbWriter : NdbOutput
     /// </summary>
     public void ReserveNids(IReadOnlyList<uint> rgnid)
     {
-        if (rgnid == null) throw new ArgumentNullException(nameof(rgnid));
+        ArgumentNullException.ThrowIfNull(rgnid);
         for (int type = 0; type < Math.Min(32, rgnid.Count); type++)
             _nidFloor[type] = Math.Max(_nidFloor[type], rgnid[type]);
     }
@@ -251,7 +251,7 @@ internal sealed class NdbWriter : NdbOutput
         return new Bid(isInternal ? raw | Bid.InternalMask : raw);
     }
 
-    private Bid AllocPageBid() => new Bid(_nextPageBid++);
+    private Bid AllocPageBid() => new(_nextPageBid++);
 
     private void StreamPage(BTreePageNode page)
     {

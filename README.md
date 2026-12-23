@@ -78,7 +78,7 @@ is kept in memory. A file that would grow past the size Outlook accepts continue
 ```csharp
 using OutlookPst.Eml;
 
-using var session = Pst.Create("mailbox.pst", "Mailbox of Alice");
+using var session = Pst.Create("mailbox.pst", new PstExportOptions { StoreDisplayName = "Mailbox of Alice" });
 session.SetSpecialFolder("Inbox", SpecialFolder.Inbox);
 foreach (var file in Directory.EnumerateFiles("mails", "*.eml"))
     session.AddEmlFile("Inbox", file);

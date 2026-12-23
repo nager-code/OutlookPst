@@ -67,7 +67,7 @@ public sealed class ReaderRoundTripTests : IDisposable
         Assert.Equal("Dear Erica,\r\nthe invoice for March is attached.\r\nGrüße", message.Get(PropertyTags.Body).GetString());
         Assert.Equal(SampleStores.March, message.Get(PropertyTags.MessageDeliveryTime).GetDateTime());
         Assert.Equal(DateTimeKind.Utc, message.Get(PropertyTags.MessageDeliveryTime).GetDateTime().Kind);
-        Assert.Equal(0, message.Get(PropertyTags.MessageFlags).GetInt32() & PropertyTags.MsgFlagRead);
+        Assert.Equal(0, message.Get(PropertyTags.MessageFlags).GetInt32() & (int)PstMessageFlags.Read);
         Assert.Equal("IPM.Note", message.Get(PropertyTags.MessageClass).GetString());
         Assert.Equal(message.Values.Select(v => v.Id).Distinct().Count(), message.Count);
         Assert.Throws<InvalidOperationException>(() => subject.GetInt32());
@@ -91,7 +91,7 @@ public sealed class ReaderRoundTripTests : IDisposable
             .ToList();
 
         Assert.Equal(
-            [("Erica", "erica@example.com", PropertyTags.RecipTypeTo), ("Bob", "bob@example.com", PropertyTags.RecipTypeCc)],
+            [("Erica", "erica@example.com", (int)PstRecipientType.To), ("Bob", "bob@example.com", (int)PstRecipientType.Cc)],
             recipients);
     }
 

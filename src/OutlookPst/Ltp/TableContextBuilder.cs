@@ -17,8 +17,8 @@ internal sealed class TableContextBuilder
     /// <summary>PidTagLtpRowVer property tag (Integer32) — the required second column.</summary>
     public const uint TagLtpRowVer = 0x67F30003;
 
-    private readonly List<(uint Tag, PropertyType Type)> _columns = new List<(uint, PropertyType)>();
-    private readonly List<(uint RowId, Dictionary<uint, byte[]> Cells)> _rows = new List<(uint, Dictionary<uint, byte[]>)>();
+    private readonly List<(uint Tag, PropertyType Type)> _columns = [];
+    private readonly List<(uint RowId, Dictionary<uint, byte[]> Cells)> _rows = [];
 
     /// <summary>Creates a TC with the two mandatory columns (PidTagLtpRowId, PidTagLtpRowVer).</summary>
     public TableContextBuilder()
@@ -72,7 +72,7 @@ internal sealed class TableContextBuilder
     public TableContextBuilder AddRow(uint rowId, IEnumerable<KeyValuePair<uint, byte[]>> cells)
     {
         var row = new Dictionary<uint, byte[]>();
-        foreach (var c in cells) row[c.Key] = c.Value ?? Array.Empty<byte>();
+        foreach (var c in cells) row[c.Key] = c.Value ?? [];
         _rows.Add((rowId, row));
         return this;
     }
@@ -114,11 +114,11 @@ internal sealed class TableContextBuilder
 
     private sealed class Parts : TableContextWriter.ISink
     {
-        private readonly SortedList<int, byte[]> _heap = new SortedList<int, byte[]>();
-        public readonly List<byte[]> RowBlocks = new List<byte[]>();
-        public readonly List<LtpSubnode> Subnodes = new List<LtpSubnode>();
+        private readonly SortedList<int, byte[]> _heap = [];
+        public readonly List<byte[]> RowBlocks = [];
+        public readonly List<LtpSubnode> Subnodes = [];
 
-        public IReadOnlyList<byte[]> HeapBlocks => _heap.Values.ToList();
+        public IReadOnlyList<byte[]> HeapBlocks => [.. _heap.Values];
 
         public void HeapBlock(int index, byte[] block) => _heap.Add(index, block);
 
