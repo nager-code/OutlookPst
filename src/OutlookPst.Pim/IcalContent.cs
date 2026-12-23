@@ -20,5 +20,5 @@ public sealed class IcalContent
     /// <summary>The task; null if there is none.</summary>
     public TaskItem? Task { get; internal set; }
     /// <summary>For a REPLY: the answer of the attendee who sent it.</summary>
-    public MeetingResponse ReplyResponse { get; internal set; }
+    public PstMeetingResponse ReplyResponse { get; internal set; }
 }

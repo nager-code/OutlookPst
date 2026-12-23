@@ -54,10 +54,13 @@ The API of 0.2 changed where it took numbers and long parameter lists; what was 
   `FolderItemExtensions`.
 - Enumerations instead of numbers: `MessageItem.Flags` (`PstMessageFlags`), `Importance` (`PstImportance`) and
   `Sensitivity` (`PstSensitivity`) of messages, appointments and tasks, `RecipientItem.RecipientType`
-  (`PstRecipientType`) and `TrackStatus` (`MeetingResponse`), `AppointmentItem.BusyStatus` (`BusyStatus`),
-  `TaskItem.Status` (`TaskItemStatus`), `NoteItem.Color` (`NoteColor`), and the `flags` of the `EmlMapper` and
+  (`PstRecipientType`) and `TrackStatus` (`PstMeetingResponse`), `AppointmentItem.BusyStatus` (`PstBusyStatus`),
+  `TaskItem.Status` (`PstTaskStatus`), `NoteItem.Color` (`PstNoteColor`), and the `flags` of the `EmlMapper` and
   `EmlExtensions` methods. The values are the same, so a number of one's own can be cast. The constants
   `PropertyTags.MsgFlag*`, `RecipType*`, `Importance*` and `Sensitivity*` with the same values are gone.
+- The enumerations for the values of messages and items all begin with `Pst`, as `PstImportance` did before:
+  `AttendeeType`, `MeetingResponse` and `FollowUpFlag` are now `PstAttendeeType`, `PstMeetingResponse` and
+  `PstFollowUpFlag`. Their members and values are the same.
 - `PstExportOptions` holds what `Create`, `CreateSplit`, `CreateResumable` and `Resume` took as parameters: the name of
   the store, the size of the queue, the progress and the compression, as in
   `Pst.Create("out.pst", new PstExportOptions { StoreDisplayName = "Archive", Compress = true })`. For `CreateCopy` and

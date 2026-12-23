@@ -259,8 +259,8 @@ public sealed class PimMapperTests : IDisposable
             jane =>
             {
                 Assert.Equal("Roe, Jane; PhD", jane.DisplayName);
-                Assert.Equal(AttendeeType.Optional, jane.Type);
-                Assert.Equal(MeetingResponse.Accepted, jane.Response);
+                Assert.Equal(PstAttendeeType.Optional, jane.Type);
+                Assert.Equal(PstMeetingResponse.Accepted, jane.Response);
             },
             bud => Assert.Equal("George \"Bud\" Herbert", bud.DisplayName)); // RFC 6868
     }

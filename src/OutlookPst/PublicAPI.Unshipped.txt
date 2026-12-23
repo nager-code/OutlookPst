@@ -287,7 +287,7 @@ OutlookPst.Messaging.AppointmentItem.Body.get -> string?
 OutlookPst.Messaging.AppointmentItem.Body.set -> void
 OutlookPst.Messaging.AppointmentItem.BodyHtml.get -> string?
 OutlookPst.Messaging.AppointmentItem.BodyHtml.set -> void
-OutlookPst.Messaging.AppointmentItem.BusyStatus.get -> OutlookPst.Messaging.BusyStatus
+OutlookPst.Messaging.AppointmentItem.BusyStatus.get -> OutlookPst.Messaging.PstBusyStatus
 OutlookPst.Messaging.AppointmentItem.BusyStatus.set -> void
 OutlookPst.Messaging.AppointmentItem.Categories.get -> System.Collections.Generic.List<string!>!
 OutlookPst.Messaging.AppointmentItem.EndUtc.get -> System.DateTime
@@ -306,7 +306,7 @@ OutlookPst.Messaging.AppointmentItem.Recurrence.get -> OutlookPst.Messaging.Recu
 OutlookPst.Messaging.AppointmentItem.Recurrence.set -> void
 OutlookPst.Messaging.AppointmentItem.ReminderMinutesBeforeStart.get -> int?
 OutlookPst.Messaging.AppointmentItem.ReminderMinutesBeforeStart.set -> void
-OutlookPst.Messaging.AppointmentItem.Response.get -> OutlookPst.Messaging.MeetingResponse
+OutlookPst.Messaging.AppointmentItem.Response.get -> OutlookPst.Messaging.PstMeetingResponse
 OutlookPst.Messaging.AppointmentItem.Response.set -> void
 OutlookPst.Messaging.AppointmentItem.Sensitivity.get -> OutlookPst.Messaging.PstSensitivity
 OutlookPst.Messaging.AppointmentItem.Sensitivity.set -> void
@@ -342,20 +342,10 @@ OutlookPst.Messaging.AttendeeItem.DisplayName.get -> string!
 OutlookPst.Messaging.AttendeeItem.DisplayName.set -> void
 OutlookPst.Messaging.AttendeeItem.EmailAddress.get -> string!
 OutlookPst.Messaging.AttendeeItem.EmailAddress.set -> void
-OutlookPst.Messaging.AttendeeItem.Response.get -> OutlookPst.Messaging.MeetingResponse
+OutlookPst.Messaging.AttendeeItem.Response.get -> OutlookPst.Messaging.PstMeetingResponse
 OutlookPst.Messaging.AttendeeItem.Response.set -> void
-OutlookPst.Messaging.AttendeeItem.Type.get -> OutlookPst.Messaging.AttendeeType
+OutlookPst.Messaging.AttendeeItem.Type.get -> OutlookPst.Messaging.PstAttendeeType
 OutlookPst.Messaging.AttendeeItem.Type.set -> void
-OutlookPst.Messaging.AttendeeType
-OutlookPst.Messaging.AttendeeType.Optional = 2 -> OutlookPst.Messaging.AttendeeType
-OutlookPst.Messaging.AttendeeType.Required = 1 -> OutlookPst.Messaging.AttendeeType
-OutlookPst.Messaging.AttendeeType.Resource = 3 -> OutlookPst.Messaging.AttendeeType
-OutlookPst.Messaging.BusyStatus
-OutlookPst.Messaging.BusyStatus.Busy = 2 -> OutlookPst.Messaging.BusyStatus
-OutlookPst.Messaging.BusyStatus.Free = 0 -> OutlookPst.Messaging.BusyStatus
-OutlookPst.Messaging.BusyStatus.OutOfOffice = 3 -> OutlookPst.Messaging.BusyStatus
-OutlookPst.Messaging.BusyStatus.Tentative = 1 -> OutlookPst.Messaging.BusyStatus
-OutlookPst.Messaging.BusyStatus.WorkingElsewhere = 4 -> OutlookPst.Messaging.BusyStatus
 OutlookPst.Messaging.ContactItem
 OutlookPst.Messaging.ContactItem.Anniversary.get -> System.DateTime?
 OutlookPst.Messaging.ContactItem.Anniversary.set -> void
@@ -465,21 +455,10 @@ OutlookPst.Messaging.FolderItem.SpecialFolder.get -> OutlookPst.Messaging.Specia
 OutlookPst.Messaging.FolderItem.SpecialFolder.set -> void
 OutlookPst.Messaging.FolderItem.Subfolders.get -> System.Collections.Generic.List<OutlookPst.Messaging.FolderItem!>!
 OutlookPst.Messaging.FolderPath
-OutlookPst.Messaging.FollowUpFlag
-OutlookPst.Messaging.FollowUpFlag.Complete = 2 -> OutlookPst.Messaging.FollowUpFlag
-OutlookPst.Messaging.FollowUpFlag.Flagged = 1 -> OutlookPst.Messaging.FollowUpFlag
-OutlookPst.Messaging.FollowUpFlag.None = 0 -> OutlookPst.Messaging.FollowUpFlag
 OutlookPst.Messaging.GlobalObjectId
 OutlookPst.Messaging.IPstItem
 OutlookPst.Messaging.IPstItem.ContainerClass.get -> string?
 OutlookPst.Messaging.IPstItem.ToMessageItem() -> OutlookPst.Messaging.MessageItem!
-OutlookPst.Messaging.MeetingResponse
-OutlookPst.Messaging.MeetingResponse.Accepted = 3 -> OutlookPst.Messaging.MeetingResponse
-OutlookPst.Messaging.MeetingResponse.Declined = 4 -> OutlookPst.Messaging.MeetingResponse
-OutlookPst.Messaging.MeetingResponse.None = 0 -> OutlookPst.Messaging.MeetingResponse
-OutlookPst.Messaging.MeetingResponse.NotResponded = 5 -> OutlookPst.Messaging.MeetingResponse
-OutlookPst.Messaging.MeetingResponse.Organizer = 1 -> OutlookPst.Messaging.MeetingResponse
-OutlookPst.Messaging.MeetingResponse.Tentative = 2 -> OutlookPst.Messaging.MeetingResponse
 OutlookPst.Messaging.MessageItem
 OutlookPst.Messaging.MessageItem.Attachments.get -> System.Collections.Generic.List<OutlookPst.Messaging.AttachmentItem!>!
 OutlookPst.Messaging.MessageItem.Body.get -> string!
@@ -505,7 +484,7 @@ OutlookPst.Messaging.MessageItem.FlagCompleteTimeUtc.get -> System.DateTime?
 OutlookPst.Messaging.MessageItem.FlagCompleteTimeUtc.set -> void
 OutlookPst.Messaging.MessageItem.Flags.get -> OutlookPst.Messaging.PstMessageFlags
 OutlookPst.Messaging.MessageItem.Flags.set -> void
-OutlookPst.Messaging.MessageItem.FollowUpFlag.get -> OutlookPst.Messaging.FollowUpFlag
+OutlookPst.Messaging.MessageItem.FollowUpFlag.get -> OutlookPst.Messaging.PstFollowUpFlag
 OutlookPst.Messaging.MessageItem.FollowUpFlag.set -> void
 OutlookPst.Messaging.MessageItem.Importance.get -> OutlookPst.Messaging.PstImportance
 OutlookPst.Messaging.MessageItem.Importance.set -> void
@@ -553,16 +532,10 @@ OutlookPst.Messaging.NamedPropertyMap.Count.get -> int
 OutlookPst.Messaging.NamedPropertyMap.Entries.get -> System.Collections.Generic.IEnumerable<System.Collections.Generic.KeyValuePair<ushort, OutlookPst.Messaging.PropertyName>>!
 OutlookPst.Messaging.NamedPropertyMap.TryGetId(OutlookPst.Messaging.PropertyName name, out ushort id) -> bool
 OutlookPst.Messaging.NamedPropertyMap.TryGetName(ushort id, out OutlookPst.Messaging.PropertyName name) -> bool
-OutlookPst.Messaging.NoteColor
-OutlookPst.Messaging.NoteColor.Blue = 0 -> OutlookPst.Messaging.NoteColor
-OutlookPst.Messaging.NoteColor.Green = 1 -> OutlookPst.Messaging.NoteColor
-OutlookPst.Messaging.NoteColor.Pink = 2 -> OutlookPst.Messaging.NoteColor
-OutlookPst.Messaging.NoteColor.White = 4 -> OutlookPst.Messaging.NoteColor
-OutlookPst.Messaging.NoteColor.Yellow = 3 -> OutlookPst.Messaging.NoteColor
 OutlookPst.Messaging.NoteItem
 OutlookPst.Messaging.NoteItem.Body.get -> string!
 OutlookPst.Messaging.NoteItem.Body.set -> void
-OutlookPst.Messaging.NoteItem.Color.get -> OutlookPst.Messaging.NoteColor
+OutlookPst.Messaging.NoteItem.Color.get -> OutlookPst.Messaging.PstNoteColor
 OutlookPst.Messaging.NoteItem.Color.set -> void
 OutlookPst.Messaging.NoteItem.NoteItem() -> void
 OutlookPst.Messaging.NoteItem.Subject.get -> string!
@@ -623,12 +596,22 @@ OutlookPst.Messaging.PstAttachment.Properties.get -> OutlookPst.Ltp.PropertyCont
 OutlookPst.Messaging.PstAttachment.RenderingPosition.get -> int
 OutlookPst.Messaging.PstAttachment.SafeFileName.get -> string!
 OutlookPst.Messaging.PstAttachment.Size.get -> long
+OutlookPst.Messaging.PstAttendeeType
+OutlookPst.Messaging.PstAttendeeType.Optional = 2 -> OutlookPst.Messaging.PstAttendeeType
+OutlookPst.Messaging.PstAttendeeType.Required = 1 -> OutlookPst.Messaging.PstAttendeeType
+OutlookPst.Messaging.PstAttendeeType.Resource = 3 -> OutlookPst.Messaging.PstAttendeeType
 OutlookPst.Messaging.PstBodyFormat
 OutlookPst.Messaging.PstBodyFormat.ClearSigned = 4 -> OutlookPst.Messaging.PstBodyFormat
 OutlookPst.Messaging.PstBodyFormat.Html = 3 -> OutlookPst.Messaging.PstBodyFormat
 OutlookPst.Messaging.PstBodyFormat.PlainText = 1 -> OutlookPst.Messaging.PstBodyFormat
 OutlookPst.Messaging.PstBodyFormat.Rtf = 2 -> OutlookPst.Messaging.PstBodyFormat
 OutlookPst.Messaging.PstBodyFormat.Undefined = 0 -> OutlookPst.Messaging.PstBodyFormat
+OutlookPst.Messaging.PstBusyStatus
+OutlookPst.Messaging.PstBusyStatus.Busy = 2 -> OutlookPst.Messaging.PstBusyStatus
+OutlookPst.Messaging.PstBusyStatus.Free = 0 -> OutlookPst.Messaging.PstBusyStatus
+OutlookPst.Messaging.PstBusyStatus.OutOfOffice = 3 -> OutlookPst.Messaging.PstBusyStatus
+OutlookPst.Messaging.PstBusyStatus.Tentative = 1 -> OutlookPst.Messaging.PstBusyStatus
+OutlookPst.Messaging.PstBusyStatus.WorkingElsewhere = 4 -> OutlookPst.Messaging.PstBusyStatus
 OutlookPst.Messaging.PstChangeOptions
 OutlookPst.Messaging.PstChangeOptions.CancellationToken.get -> System.Threading.CancellationToken
 OutlookPst.Messaging.PstChangeOptions.CancellationToken.init -> void
@@ -715,6 +698,10 @@ OutlookPst.Messaging.PstFolder.Properties.get -> OutlookPst.Ltp.PropertyContext!
 OutlookPst.Messaging.PstFolder.SpecialFolder.get -> OutlookPst.Messaging.SpecialFolder?
 OutlookPst.Messaging.PstFolder.Store.get -> OutlookPst.Messaging.PstStore!
 OutlookPst.Messaging.PstFolder.UnreadCount.get -> int
+OutlookPst.Messaging.PstFollowUpFlag
+OutlookPst.Messaging.PstFollowUpFlag.Complete = 2 -> OutlookPst.Messaging.PstFollowUpFlag
+OutlookPst.Messaging.PstFollowUpFlag.Flagged = 1 -> OutlookPst.Messaging.PstFollowUpFlag
+OutlookPst.Messaging.PstFollowUpFlag.None = 0 -> OutlookPst.Messaging.PstFollowUpFlag
 OutlookPst.Messaging.PstImportance
 OutlookPst.Messaging.PstImportance.High = 2 -> OutlookPst.Messaging.PstImportance
 OutlookPst.Messaging.PstImportance.Low = 0 -> OutlookPst.Messaging.PstImportance
@@ -727,6 +714,13 @@ OutlookPst.Messaging.PstItem.LastModificationTimeUtc.set -> void
 OutlookPst.Messaging.PstItem.Tag.get -> object?
 OutlookPst.Messaging.PstItem.Tag.set -> void
 OutlookPst.Messaging.PstItem.ToMessageItem() -> OutlookPst.Messaging.MessageItem!
+OutlookPst.Messaging.PstMeetingResponse
+OutlookPst.Messaging.PstMeetingResponse.Accepted = 3 -> OutlookPst.Messaging.PstMeetingResponse
+OutlookPst.Messaging.PstMeetingResponse.Declined = 4 -> OutlookPst.Messaging.PstMeetingResponse
+OutlookPst.Messaging.PstMeetingResponse.None = 0 -> OutlookPst.Messaging.PstMeetingResponse
+OutlookPst.Messaging.PstMeetingResponse.NotResponded = 5 -> OutlookPst.Messaging.PstMeetingResponse
+OutlookPst.Messaging.PstMeetingResponse.Organizer = 1 -> OutlookPst.Messaging.PstMeetingResponse
+OutlookPst.Messaging.PstMeetingResponse.Tentative = 2 -> OutlookPst.Messaging.PstMeetingResponse
 OutlookPst.Messaging.PstMessage
 OutlookPst.Messaging.PstMessage.BodyFormat.get -> OutlookPst.Messaging.PstBodyFormat
 OutlookPst.Messaging.PstMessage.Categories.get -> System.Collections.Generic.IReadOnlyList<string!>!
@@ -737,7 +731,7 @@ OutlookPst.Messaging.PstMessage.DisplayBcc.get -> string?
 OutlookPst.Messaging.PstMessage.DisplayCc.get -> string?
 OutlookPst.Messaging.PstMessage.DisplayTo.get -> string?
 OutlookPst.Messaging.PstMessage.Flags.get -> OutlookPst.Messaging.PstMessageFlags
-OutlookPst.Messaging.PstMessage.FollowUpFlag.get -> OutlookPst.Messaging.FollowUpFlag
+OutlookPst.Messaging.PstMessage.FollowUpFlag.get -> OutlookPst.Messaging.PstFollowUpFlag
 OutlookPst.Messaging.PstMessage.From.get -> OutlookPst.Messaging.PstAddress?
 OutlookPst.Messaging.PstMessage.GetAttachments() -> System.Collections.Generic.IReadOnlyList<OutlookPst.Messaging.PstAttachment!>!
 OutlookPst.Messaging.PstMessage.GetBodyHtml() -> string?
@@ -803,6 +797,12 @@ OutlookPst.Messaging.PstMessageSummary.Sensitivity.get -> OutlookPst.Messaging.P
 OutlookPst.Messaging.PstMessageSummary.SentTime.get -> System.DateTime?
 OutlookPst.Messaging.PstMessageSummary.Size.get -> long?
 OutlookPst.Messaging.PstMessageSummary.Subject.get -> string?
+OutlookPst.Messaging.PstNoteColor
+OutlookPst.Messaging.PstNoteColor.Blue = 0 -> OutlookPst.Messaging.PstNoteColor
+OutlookPst.Messaging.PstNoteColor.Green = 1 -> OutlookPst.Messaging.PstNoteColor
+OutlookPst.Messaging.PstNoteColor.Pink = 2 -> OutlookPst.Messaging.PstNoteColor
+OutlookPst.Messaging.PstNoteColor.White = 4 -> OutlookPst.Messaging.PstNoteColor
+OutlookPst.Messaging.PstNoteColor.Yellow = 3 -> OutlookPst.Messaging.PstNoteColor
 OutlookPst.Messaging.PstPart
 OutlookPst.Messaging.PstPart.Length.get -> long
 OutlookPst.Messaging.PstPart.Name.get -> string!
@@ -831,6 +831,12 @@ OutlookPst.Messaging.PstStore.Properties.get -> OutlookPst.Ltp.PropertyContext!
 OutlookPst.Messaging.PstStore.RootFolder.get -> OutlookPst.Messaging.PstFolder!
 OutlookPst.Messaging.PstStore.TryGetFolder(OutlookPst.Foundation.Nid nid, out OutlookPst.Messaging.PstFolder? folder) -> bool
 OutlookPst.Messaging.PstStore.TryGetNid(System.ReadOnlySpan<byte> entryId, out OutlookPst.Foundation.Nid nid) -> bool
+OutlookPst.Messaging.PstTaskStatus
+OutlookPst.Messaging.PstTaskStatus.Complete = 2 -> OutlookPst.Messaging.PstTaskStatus
+OutlookPst.Messaging.PstTaskStatus.Deferred = 4 -> OutlookPst.Messaging.PstTaskStatus
+OutlookPst.Messaging.PstTaskStatus.InProgress = 1 -> OutlookPst.Messaging.PstTaskStatus
+OutlookPst.Messaging.PstTaskStatus.NotStarted = 0 -> OutlookPst.Messaging.PstTaskStatus
+OutlookPst.Messaging.PstTaskStatus.WaitingOnOther = 3 -> OutlookPst.Messaging.PstTaskStatus
 OutlookPst.Messaging.PstTimeZone
 OutlookPst.Messaging.PstTimeZone.BiasMinutes.get -> int
 OutlookPst.Messaging.PstTimeZone.DaylightBiasMinutes.get -> int
@@ -869,7 +875,7 @@ OutlookPst.Messaging.RecipientItem.IsOrganizer.set -> void
 OutlookPst.Messaging.RecipientItem.RecipientItem() -> void
 OutlookPst.Messaging.RecipientItem.RecipientType.get -> OutlookPst.Messaging.PstRecipientType
 OutlookPst.Messaging.RecipientItem.RecipientType.set -> void
-OutlookPst.Messaging.RecipientItem.TrackStatus.get -> OutlookPst.Messaging.MeetingResponse?
+OutlookPst.Messaging.RecipientItem.TrackStatus.get -> OutlookPst.Messaging.PstMeetingResponse?
 OutlookPst.Messaging.RecipientItem.TrackStatus.set -> void
 OutlookPst.Messaging.Recurrence
 OutlookPst.Messaging.Recurrence.Count.get -> int
@@ -954,19 +960,13 @@ OutlookPst.Messaging.TaskItem.Sensitivity.get -> OutlookPst.Messaging.PstSensiti
 OutlookPst.Messaging.TaskItem.Sensitivity.set -> void
 OutlookPst.Messaging.TaskItem.StartUtc.get -> System.DateTime?
 OutlookPst.Messaging.TaskItem.StartUtc.set -> void
-OutlookPst.Messaging.TaskItem.Status.get -> OutlookPst.Messaging.TaskItemStatus
+OutlookPst.Messaging.TaskItem.Status.get -> OutlookPst.Messaging.PstTaskStatus
 OutlookPst.Messaging.TaskItem.Status.set -> void
 OutlookPst.Messaging.TaskItem.Subject.get -> string!
 OutlookPst.Messaging.TaskItem.Subject.set -> void
 OutlookPst.Messaging.TaskItem.TaskItem() -> void
 OutlookPst.Messaging.TaskItem.TimeZone.get -> OutlookPst.Messaging.PstTimeZone?
 OutlookPst.Messaging.TaskItem.TimeZone.set -> void
-OutlookPst.Messaging.TaskItemStatus
-OutlookPst.Messaging.TaskItemStatus.Complete = 2 -> OutlookPst.Messaging.TaskItemStatus
-OutlookPst.Messaging.TaskItemStatus.Deferred = 4 -> OutlookPst.Messaging.TaskItemStatus
-OutlookPst.Messaging.TaskItemStatus.InProgress = 1 -> OutlookPst.Messaging.TaskItemStatus
-OutlookPst.Messaging.TaskItemStatus.NotStarted = 0 -> OutlookPst.Messaging.TaskItemStatus
-OutlookPst.Messaging.TaskItemStatus.WaitingOnOther = 3 -> OutlookPst.Messaging.TaskItemStatus
 OutlookPst.Ndb.BlockEncoding
 OutlookPst.Ndb.BlockEncoding.Cyclic = 2 -> OutlookPst.Ndb.BlockEncoding
 OutlookPst.Ndb.BlockEncoding.None = 0 -> OutlookPst.Ndb.BlockEncoding

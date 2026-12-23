@@ -289,9 +289,9 @@ public static class EmlMapper
             "CANCEL" => "IPM.Schedule.Meeting.Canceled",
             "REPLY" => content.ReplyResponse switch
             {
-                MeetingResponse.Accepted => "IPM.Schedule.Meeting.Resp.Pos",
-                MeetingResponse.Declined => "IPM.Schedule.Meeting.Resp.Neg",
-                MeetingResponse.Tentative => "IPM.Schedule.Meeting.Resp.Tent",
+                PstMeetingResponse.Accepted => "IPM.Schedule.Meeting.Resp.Pos",
+                PstMeetingResponse.Declined => "IPM.Schedule.Meeting.Resp.Neg",
+                PstMeetingResponse.Tentative => "IPM.Schedule.Meeting.Resp.Tent",
                 _ => null,
             },
             _ => null,
@@ -299,8 +299,8 @@ public static class EmlMapper
         if (messageClass == null) return;
 
         var appointment = content.Appointment;
-        if (content.Method == "REQUEST" && appointment.Response == MeetingResponse.None)
-            appointment.Response = MeetingResponse.NotResponded;
+        if (content.Method == "REQUEST" && appointment.Response == PstMeetingResponse.None)
+            appointment.Response = PstMeetingResponse.NotResponded;
         MessageItem item;
         try
         {

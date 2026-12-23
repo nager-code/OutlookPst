@@ -132,11 +132,11 @@ public sealed class PstMessage
     public PstSensitivity Sensitivity => (PstSensitivity)(ValueReader.Int32(Find(PropertyTags.Sensitivity)) ?? 0);
 
     /// <summary>The follow-up flag (PidTagFlagStatus).</summary>
-    public FollowUpFlag FollowUpFlag => ValueReader.Int32(Find(PropertyTags.FlagStatus)) switch
+    public PstFollowUpFlag FollowUpFlag => ValueReader.Int32(Find(PropertyTags.FlagStatus)) switch
     {
-        PropertyTags.FlagStatusFlagged => FollowUpFlag.Flagged,
-        PropertyTags.FlagStatusComplete => FollowUpFlag.Complete,
-        _ => FollowUpFlag.None,
+        PropertyTags.FlagStatusFlagged => PstFollowUpFlag.Flagged,
+        PropertyTags.FlagStatusComplete => PstFollowUpFlag.Complete,
+        _ => PstFollowUpFlag.None,
     };
 
     /// <summary>The Message-ID header (PidTagInternetMessageId), with its angle brackets.</summary>

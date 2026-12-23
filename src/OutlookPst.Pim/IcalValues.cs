@@ -24,13 +24,13 @@ internal static class IcalValues
     }
 
     /// <summary>What a PARTSTAT says.</summary>
-    public static MeetingResponse ToResponse(string? partStat) => partStat?.ToUpperInvariant() switch
+    public static PstMeetingResponse ToResponse(string? partStat) => partStat?.ToUpperInvariant() switch
     {
-        "ACCEPTED" => MeetingResponse.Accepted,
-        "DECLINED" => MeetingResponse.Declined,
-        "TENTATIVE" => MeetingResponse.Tentative,
-        "NEEDS-ACTION" => MeetingResponse.NotResponded,
-        _ => MeetingResponse.None,
+        "ACCEPTED" => PstMeetingResponse.Accepted,
+        "DECLINED" => PstMeetingResponse.Declined,
+        "TENTATIVE" => PstMeetingResponse.Tentative,
+        "NEEDS-ACTION" => PstMeetingResponse.NotResponded,
+        _ => PstMeetingResponse.None,
     };
 
     /// <summary>What a CLASS says.</summary>

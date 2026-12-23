@@ -222,34 +222,6 @@ public sealed class ContactItem : PstItem
     }
 }
 
-/// <summary>The part someone has in a meeting.</summary>
-public enum AttendeeType
-{
-    /// <summary>Attendance is required.</summary>
-    Required = 1,
-    /// <summary>Attendance is optional.</summary>
-    Optional = 2,
-    /// <summary>A room or a piece of equipment.</summary>
-    Resource = 3,
-}
-
-/// <summary>The answer of the mailbox owner to a meeting.</summary>
-public enum MeetingResponse
-{
-    /// <summary>No answer, or not a meeting.</summary>
-    None = 0,
-    /// <summary>The owner organized the meeting.</summary>
-    Organizer = 1,
-    /// <summary>Tentatively accepted.</summary>
-    Tentative = 2,
-    /// <summary>Accepted.</summary>
-    Accepted = 3,
-    /// <summary>Declined.</summary>
-    Declined = 4,
-    /// <summary>Not yet answered.</summary>
-    NotResponded = 5,
-}
-
 /// <summary>Someone invited to a meeting.</summary>
 public sealed class AttendeeItem
 {
@@ -258,9 +230,9 @@ public sealed class AttendeeItem
     /// <summary>E-mail address.</summary>
     public string EmailAddress { get; set; } = string.Empty;
     /// <summary>Required, optional or a resource.</summary>
-    public AttendeeType Type { get; set; } = AttendeeType.Required;
+    public PstAttendeeType Type { get; set; } = PstAttendeeType.Required;
     /// <summary>The answer this attendee gave, as the organizer's copy of the meeting tracks it.</summary>
-    public MeetingResponse Response { get; set; } = MeetingResponse.None;
+    public PstMeetingResponse Response { get; set; } = PstMeetingResponse.None;
 }
 
 /// <summary>A calendar appointment or meeting (IPM.Appointment).</summary>
@@ -283,7 +255,7 @@ public sealed class AppointmentItem : PstItem
     /// </summary>
     public bool AllDay { get; set; }
     /// <summary>How the time shows in the calendar.</summary>
-    public BusyStatus BusyStatus { get; set; } = BusyStatus.Busy;
+    public PstBusyStatus BusyStatus { get; set; } = PstBusyStatus.Busy;
     /// <summary>
     /// The time zone the appointment was made in. A repeating appointment is laid out in this zone,
     /// so its occurrences stay at the same local time when the clocks change; when null, a repeating
@@ -301,7 +273,7 @@ public sealed class AppointmentItem : PstItem
     /// <summary>The people and resources invited.</summary>
     public List<AttendeeItem> Attendees { get; } = [];
     /// <summary>The mailbox owner's answer to the meeting.</summary>
-    public MeetingResponse Response { get; set; } = MeetingResponse.None;
+    public PstMeetingResponse Response { get; set; } = PstMeetingResponse.None;
     /// <summary>The meeting was cancelled.</summary>
     public bool IsCancelled { get; set; }
     /// <summary>Importance.</summary>
@@ -382,7 +354,7 @@ public sealed class AppointmentItem : PstItem
 
         const int Meeting = 0x1, Received = 0x2, Cancelled = 0x4;
         int state = Meeting;
-        if (Response != MeetingResponse.Organizer) state |= Received;
+        if (Response != PstMeetingResponse.Organizer) state |= Received;
         if (IsCancelled) state |= Cancelled;
         m.NamedProperties.Add(NamedProperty.Int32(PropertySets.Appointment, ItemsLids.AppointmentStateFlags, state));
         m.NamedProperties.Add(NamedProperty.Int32(PropertySets.Appointment, ItemsLids.ResponseStatus, (int)Response));
@@ -401,15 +373,15 @@ public sealed class AppointmentItem : PstItem
                 DisplayName = string.IsNullOrEmpty(attendee.DisplayName) ? attendee.EmailAddress : attendee.DisplayName,
                 EmailAddress = attendee.EmailAddress,
                 RecipientType = (PstRecipientType)attendee.Type,
-                TrackStatus = attendee.Response == MeetingResponse.None ? null : attendee.Response,
+                TrackStatus = attendee.Response == PstMeetingResponse.None ? null : attendee.Response,
             });
         }
 
-        string Names(AttendeeType type) => string.Join("; ", Attendees.Where(a => a.Type == type)
+        string Names(PstAttendeeType type) => string.Join("; ", Attendees.Where(a => a.Type == type)
             .Select(a => string.IsNullOrEmpty(a.DisplayName) ? a.EmailAddress : a.DisplayName));
-        m.DisplayTo = Names(AttendeeType.Required);
-        m.DisplayCc = Names(AttendeeType.Optional);
-        m.DisplayBcc = Names(AttendeeType.Resource);
+        m.DisplayTo = Names(PstAttendeeType.Required);
+        m.DisplayCc = Names(PstAttendeeType.Optional);
+        m.DisplayBcc = Names(PstAttendeeType.Resource);
         AddAppointmentText(m, ItemsLids.ToAttendeesString, m.DisplayTo);
         AddAppointmentText(m, ItemsLids.CcAttendeesString, m.DisplayCc);
         AddAppointmentText(m, ItemsLids.AllAttendeesString, string.Join("; ", new[] { m.DisplayTo, m.DisplayCc }.Where(s => s.Length > 0)));
@@ -444,7 +416,7 @@ public sealed class TaskItem : PstItem
     /// <summary>Body text.</summary>
     public string? Body { get; set; }
     /// <summary>How far the task is.</summary>
-    public TaskItemStatus Status { get; set; }
+    public PstTaskStatus Status { get; set; }
     /// <summary>Percent complete (0.0–1.0).</summary>
     public double PercentComplete { get; set; }
     /// <summary>Marked complete.</summary>
@@ -616,7 +588,7 @@ public sealed class NoteItem : PstItem
     /// <summary>Note text (body).</summary>
     public string Body { get; set; } = string.Empty;
     /// <summary>Color.</summary>
-    public NoteColor Color { get; set; } = NoteColor.Yellow;
+    public PstNoteColor Color { get; set; } = PstNoteColor.Yellow;
 
     /// <inheritdoc/>
     public override string? ContainerClass => ContainerClasses.Notes;

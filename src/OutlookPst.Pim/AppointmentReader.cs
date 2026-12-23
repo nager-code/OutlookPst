@@ -85,9 +85,9 @@ internal static class AppointmentReader
             {
                 DisplayName = attendee.Param("CN") ?? address,
                 EmailAddress = address,
-                Type = kind == "RESOURCE" || kind == "ROOM" || role == "NON-PARTICIPANT" ? AttendeeType.Resource
-                    : role == "OPT-PARTICIPANT" ? AttendeeType.Optional
-                    : AttendeeType.Required,
+                Type = kind == "RESOURCE" || kind == "ROOM" || role == "NON-PARTICIPANT" ? PstAttendeeType.Resource
+                    : role == "OPT-PARTICIPANT" ? PstAttendeeType.Optional
+                    : PstAttendeeType.Required,
                 Response = IcalValues.ToResponse(attendee.Param("PARTSTAT")),
             });
         }
@@ -106,10 +106,10 @@ internal static class AppointmentReader
         {
             case null when e.Is("TRANSP", "TRANSPARENT"):
             case "FREE":
-                a.BusyStatus = BusyStatus.Free;
+                a.BusyStatus = PstBusyStatus.Free;
                 break;
-            case "TENTATIVE": a.BusyStatus = BusyStatus.Tentative; break;
-            case "OOF": a.BusyStatus = BusyStatus.OutOfOffice; break;
+            case "TENTATIVE": a.BusyStatus = PstBusyStatus.Tentative; break;
+            case "OOF": a.BusyStatus = PstBusyStatus.OutOfOffice; break;
         }
     }
 

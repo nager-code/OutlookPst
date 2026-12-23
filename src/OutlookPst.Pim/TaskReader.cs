@@ -26,9 +26,9 @@ internal static class TaskReader
 
         switch (e.Value("STATUS")?.Trim().ToUpperInvariant())
         {
-            case "COMPLETED": t.Complete = true; t.Status = TaskItemStatus.Complete; break;
-            case "IN-PROCESS": t.Status = TaskItemStatus.InProgress; break;
-            case "CANCELLED": t.Status = TaskItemStatus.Deferred; break;
+            case "COMPLETED": t.Complete = true; t.Status = PstTaskStatus.Complete; break;
+            case "IN-PROCESS": t.Status = PstTaskStatus.InProgress; break;
+            case "CANCELLED": t.Status = PstTaskStatus.Deferred; break;
         }
         if (t.Complete && t.PercentComplete == 0) t.PercentComplete = 1.0;
 

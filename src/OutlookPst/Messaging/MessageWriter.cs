@@ -273,12 +273,12 @@ internal sealed class MessageWriter
     // request text is what Outlook shows in the info bar of the message.
     private void AddFollowUpFlag(MessageItem m, List<Property> props)
     {
-        if (m.FollowUpFlag == FollowUpFlag.None) return;
+        if (m.FollowUpFlag == PstFollowUpFlag.None) return;
 
         var request = NamedProperty.Text(PropertySets.Common, ItemsLids.FlagRequest, ItemsLids.FlagRequestFollowUp);
         props.Add(new Property(_named.Resolve(request), request.Type, request.Data));
 
-        if (m.FollowUpFlag == FollowUpFlag.Flagged)
+        if (m.FollowUpFlag == PstFollowUpFlag.Flagged)
         {
             props.Add(Property.Int32(PropertyTags.FlagStatus, PropertyTags.FlagStatusFlagged));
             props.Add(Property.Int32(PropertyTags.FollowupIcon, PropertyTags.FollowupIconRed));

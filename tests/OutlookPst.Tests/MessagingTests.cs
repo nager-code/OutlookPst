@@ -166,7 +166,7 @@ public sealed class MessagingTests : IDisposable
             mail.ConversationIndex = index;
             mail.Importance = PstImportance.High;
             mail.Sensitivity = PstSensitivity.Private;
-            mail.FollowUpFlag = FollowUpFlag.Flagged;
+            mail.FollowUpFlag = PstFollowUpFlag.Flagged;
             mail.IsDraft = true;
             mail.IsFromMe = true;
             mail.SubmitTimeUtc = SampleStores.March.AddMinutes(-5);
@@ -212,7 +212,7 @@ public sealed class MessagingTests : IDisposable
         Assert.Equal(index, message.ConversationIndex);
         Assert.Equal(PstImportance.High, message.Importance);
         Assert.Equal(PstSensitivity.Private, message.Sensitivity);
-        Assert.Equal(FollowUpFlag.Flagged, message.FollowUpFlag);
+        Assert.Equal(PstFollowUpFlag.Flagged, message.FollowUpFlag);
         Assert.True(message.IsDraft);
         Assert.False(message.IsRead);
         Assert.Equal(PstMessageFlags.Unsent | PstMessageFlags.FromMe, message.Flags & (PstMessageFlags.Unsent | PstMessageFlags.FromMe));

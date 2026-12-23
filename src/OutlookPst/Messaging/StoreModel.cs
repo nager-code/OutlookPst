@@ -19,7 +19,7 @@ public sealed class RecipientItem
     /// <summary>The recipient is the organizer of the meeting.</summary>
     public bool IsOrganizer { get; set; }
     /// <summary>For an attendee of a meeting: the answer given. Not written when null.</summary>
-    public MeetingResponse? TrackStatus { get; set; }
+    public PstMeetingResponse? TrackStatus { get; set; }
 }
 
 /// <summary>
@@ -100,17 +100,6 @@ public sealed class AttachmentItem
     }
 }
 
-/// <summary>The follow-up flag on a message.</summary>
-public enum FollowUpFlag
-{
-    /// <summary>The message is not flagged.</summary>
-    None = 0,
-    /// <summary>The message is flagged for follow-up.</summary>
-    Flagged = 1,
-    /// <summary>The follow-up is marked complete.</summary>
-    Complete = 2,
-}
-
 /// <summary>A mail message to place in a folder.</summary>
 public sealed class MessageItem
 {
@@ -175,8 +164,8 @@ public sealed class MessageItem
     /// Follow-up flag. The flag shows in the message list; the start and due dates that drive the
     /// To-Do bar are not written.
     /// </summary>
-    public FollowUpFlag FollowUpFlag { get; set; } = FollowUpFlag.None;
-    /// <summary>When the follow-up was completed (UTC). Only used with <see cref="Messaging.FollowUpFlag.Complete"/>.</summary>
+    public PstFollowUpFlag FollowUpFlag { get; set; } = PstFollowUpFlag.None;
+    /// <summary>When the follow-up was completed (UTC). Only used with <see cref="PstFollowUpFlag.Complete"/>.</summary>
     public DateTime? FlagCompleteTimeUtc { get; set; }
     /// <summary>Delivery time (UTC).</summary>
     public DateTime DeliveryTimeUtc { get; set; } = DateTime.UtcNow;

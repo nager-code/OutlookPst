@@ -27,7 +27,7 @@
     The code analyzers run with the recommended rules, so in CI a new finding breaks the build. Off are rules about
     style and names only:
     CA1711, CA1716,  names of the public API that follow MS-PST and MAPI: PropertyType.String, Property.Int32,
-    CA1720           RecurrenceException (a changed occurrence), PstMessageFlags, FollowUpFlag, the type Property.
+    CA1720           RecurrenceException (a changed occurrence), PstMessageFlags, PstFollowUpFlag, the type Property.
     CA1859           concrete instead of interface types for private helpers: no measurable gain.
     The rules on the form of the code (IDE...) that count here are those .editorconfig raises for src.
     Findings that are kept on purpose are suppressed where they are, with the reason (CA1001, CA5351).
