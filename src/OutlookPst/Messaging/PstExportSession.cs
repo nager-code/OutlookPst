@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Runtime.ExceptionServices;
@@ -117,18 +118,6 @@ public sealed class PstExportResult
 /// </summary>
 public sealed class PstExportSession : IDisposable, IAsyncDisposable
 {
-    private sealed class WorkItem
-    {
-        public string FolderPath = string.Empty;
-        public MessageItem? Item;
-        public string? ContainerClass;
-        // Non-null → gives the folder at FolderPath a standard-folder role; carries no item.
-        public SpecialFolder? Special;
-        // Non-null → a checkpoint barrier: the consumer seals the current part in order and completes
-        // this with the finalized part (or null if nothing new since the previous part boundary).
-        public TaskCompletionSource<PstPart?>? Checkpoint;
-    }
-
     // The standard-folder roles handed out so far. The consumer thread changes the list, under _manifestLock, so that
     // the manifest can be written from another thread.
     private readonly List<(string Path, SpecialFolder Kind)> _specialFolders = [];
@@ -190,7 +179,7 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
     private readonly List<Task> _compressionTasks = [];
     private readonly long _maxBytes; // 0 = never split
     private readonly string _displayName;
-    private readonly WorkQueue<WorkItem> _queue;             // bounded → backpressure (sync + async)
+    private readonly WorkQueue<ExportWork> _queue;             // bounded → backpressure (sync + async)
     // The single ordered writer runs on a thread of its own and completes this when it has stopped.
     private readonly TaskCompletionSource<bool> _consumerDone = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly List<PstPart> _parts = [];
@@ -271,7 +260,7 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
             Release();
             throw;
         }
-        _queue = new WorkQueue<WorkItem>(options.QueueCapacity);
+        _queue = new WorkQueue<ExportWork>(options.QueueCapacity);
         // The consumer does synchronous, potentially long block writes and waits for items without the thread
         // pool, so producers that block pool threads on a full queue cannot starve it.
         new Thread(ConsumeLoop) { IsBackground = true, Name = "OutlookPst writer" }.Start();
@@ -713,7 +702,7 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
     public void AddMessage(string folderPath, MessageItem item, string? containerClass = null)
     {
         ArgumentNullException.ThrowIfNull(item);
-        Enqueue(new WorkItem { FolderPath = folderPath, Item = item, ContainerClass = containerClass });
+        Enqueue(new ExportWork.AddItem(folderPath, item, containerClass), folderPath);
     }
 
     /// <summary>
@@ -732,7 +721,7 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
     /// items, has a role or is a folder of the file copied or changed; so does Deleted Items. Thread-safe.
     /// </summary>
     public void EnsureFolder(string folderPath, string? containerClass = null) =>
-        Enqueue(new WorkItem { FolderPath = folderPath, Item = null, ContainerClass = containerClass });
+        Enqueue(new ExportWork.EnsureFolder(folderPath, containerClass), folderPath);
 
     // ----- async producers (await backpressure; cancellable) -----
 
@@ -741,17 +730,17 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
     /// (creating the folder if needed), in this part and in every later one. Thread-safe.
     /// </summary>
     public void SetSpecialFolder(string folderPath, SpecialFolder kind) =>
-        Enqueue(new WorkItem { FolderPath = folderPath, Item = null, Special = kind });
+        Enqueue(new ExportWork.AssignRole(folderPath, kind), folderPath);
 
     /// <summary>Awaitable counterpart to <see cref="SetSpecialFolder"/>. Thread-safe.</summary>
     public Task SetSpecialFolderAsync(string folderPath, SpecialFolder kind, CancellationToken cancellationToken) =>
-        EnqueueAsync(new WorkItem { FolderPath = folderPath, Item = null, Special = kind }, cancellationToken);
+        EnqueueAsync(new ExportWork.AssignRole(folderPath, kind), folderPath, cancellationToken);
 
     /// <summary>Awaitably queues a message, awaiting free queue space instead of blocking. Thread-safe.</summary>
     public Task AddMessageAsync(string folderPath, MessageItem item, string? containerClass = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(item);
-        return EnqueueAsync(new WorkItem { FolderPath = folderPath, Item = item, ContainerClass = containerClass }, cancellationToken);
+        return EnqueueAsync(new ExportWork.AddItem(folderPath, item, containerClass), folderPath, cancellationToken);
     }
 
     /// <summary>Awaitable counterpart to <see cref="Add"/>, awaiting free queue space instead of blocking. Thread-safe.</summary>
@@ -763,7 +752,7 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
 
     /// <summary>Awaitably pre-creates a folder and sets its container class. Thread-safe.</summary>
     public Task EnsureFolderAsync(string folderPath, string? containerClass = null, CancellationToken cancellationToken = default) =>
-        EnqueueAsync(new WorkItem { FolderPath = folderPath, Item = null, ContainerClass = containerClass }, cancellationToken);
+        EnqueueAsync(new ExportWork.EnsureFolder(folderPath, containerClass), folderPath, cancellationToken);
 
     // ----- checkpointing (durable part boundaries for crash resilience) -----
 
@@ -778,7 +767,7 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
     public PstPart? Checkpoint()
     {
         var barrier = NewCheckpointBarrier();
-        Enqueue(new WorkItem { Checkpoint = barrier });
+        Enqueue(new ExportWork.Checkpoint(barrier));
         // Waiting on the task blocks this thread only; the writer completes it from its own thread.
         return barrier.Task.GetAwaiter().GetResult();
     }
@@ -788,7 +777,7 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
     public async Task<PstPart?> CheckpointAsync(CancellationToken cancellationToken = default)
     {
         var barrier = NewCheckpointBarrier();
-        await EnqueueAsync(new WorkItem { Checkpoint = barrier }, cancellationToken).ConfigureAwait(false);
+        await EnqueueAsync(new ExportWork.Checkpoint(barrier), null, cancellationToken).ConfigureAwait(false);
         return await barrier.Task.ConfigureAwait(false);
     }
 
@@ -815,17 +804,17 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
 
     // Blocks while the queue is full (the backpressure). The queue refuses items once the session is completed or
     // the writer has failed.
-    private void Enqueue(WorkItem work)
+    private void Enqueue(ExportWork work, string? folderPath = null)
     {
-        CheckFolder(work.FolderPath);
+        CheckFolder(folderPath);
         ThrowIfStopped(work);
         if (!_queue.TryAdd(work)) ThrowRefused(work);
     }
 
     // Not async itself, so that a folder path that names no folder throws here and not in the task.
-    private Task EnqueueAsync(WorkItem work, CancellationToken cancellationToken)
+    private Task EnqueueAsync(ExportWork work, string? folderPath, CancellationToken cancellationToken)
     {
-        CheckFolder(work.FolderPath);
+        CheckFolder(folderPath);
         return EnqueueCoreAsync(work, cancellationToken);
     }
 
@@ -841,23 +830,23 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
                 nameof(folderPath));
     }
 
-    private async Task EnqueueCoreAsync(WorkItem work, CancellationToken cancellationToken)
+    private async Task EnqueueCoreAsync(ExportWork work, CancellationToken cancellationToken)
     {
         ThrowIfStopped(work);
         if (!await _queue.TryAddAsync(work, cancellationToken).ConfigureAwait(false)) ThrowRefused(work);
         ThrowIfStopped(work);
     }
 
-    private void ThrowRefused(WorkItem work)
+    private void ThrowRefused(ExportWork work)
     {
         ThrowIfStopped(work);
         throw new InvalidOperationException("Cannot add items after Complete().");
     }
 
     // A checkpoint waits for the work of the export, an item only hands work over: see "Errors" above.
-    private void ThrowIfStopped(WorkItem work)
+    private void ThrowIfStopped(ExportWork work)
     {
-        if (work.Checkpoint != null) RethrowFault();
+        if (work is ExportWork.Checkpoint) RethrowFault();
         ThrowIfFaulted();
     }
 
@@ -867,77 +856,13 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
         {
             while (_queue.TryTake(out var work))
             {
-                if (work.Checkpoint != null)
+                switch (work)
                 {
-                    // Seal the current part in order; skip (return null) if nothing new to make durable.
-                    try { work.Checkpoint.TrySetResult(_itemsInCurrentPart > 0 ? RollToNextPart() : null); }
-                    catch (Exception ex) { work.Checkpoint.TrySetException(ex); throw; }
-                    continue;
-                }
-
-                // A part is sealed only when another item comes that would take it past the threshold once it is
-                // completed, so the last part is never left empty. An item that does not fit in an empty part
-                // either is written to it all the same: the part then grows past a threshold set by the caller,
-                // or, past the size the items of a file may fill, the writer refuses the item.
-                if (work.Item != null && _canRoll && (_itemsInCurrentPart > 0 || _currentPartIsCopy)
-                    && OutputPosition + _store.BytesToComplete() + StoreWriter.EstimatedBytes(work.Item) > _rollThreshold)
-                    RollToNextPart();
-
-                // Set here, in the writer's thread, so that it counts for every part.
-                _store.SpoolDirectory = _spoolDirectory;
-                _store.MaxRowsInMemory = _maxRowsInMemory;
-
-                // A later part is a new store, where a folder of the source is found by the path it has there.
-                string path = work.FolderPath;
-                if (!_storeHasSourceFolders && FolderPath.HasStart(path))
-                {
-                    FolderPath.Parse(path, out var start);
-                    if (start.Kind == FolderPath.StartKind.Nid) path = FolderPath.Rebase(_sourceFolderPaths[start.Nid.Value], path);
-                }
-
-                // Folders asked for are made; for an item, only if the file changed lets items make them.
-                var folder = _store.GetFolder(path, work.ContainerClass, create: work.Item == null || _store.CreatesMissingFolders);
-                if (folder == null)
-                {
-                    var missing = new ArgumentException(
-                        $"The file has no folder at '{FolderPath.Describe(work.FolderPath)}', and the change makes no folder for an item (PstUpdateOptions.CreateMissingFolders).",
-                        "folderPath");
-                    if (StopOnItemError) throw missing;
-                    lock (_failures)
-                        _failures.Add(new ExportItemError(work.FolderPath, work.Item!.Subject, work.Item.MessageClass, missing, work.Item.Tag));
-                    continue;
-                }
-
-                if (work.Item == null && !work.Special.HasValue) _foldersInCurrentPart = true;
-                if (work.Special.HasValue)
-                {
-                    // Remembered so that every later part gives the same folder the same role: by the path it has
-                    // now, as a path that starts at a role or a node ID may lead elsewhere in a later part.
-                    lock (_manifestLock)
-                    {
-                        _specialFolders.RemoveAll(s => s.Kind == work.Special.Value);
-                        _specialFolders.Add((_store.PathOf(folder) ?? path, work.Special.Value));
-                    }
-                    _store.SetSpecialFolder(folder, work.Special.Value);
-                    SaveManifest();
-                }
-                if (work.Item != null)
-                {
-                    try
-                    {
-                        _store.AddMessage(folder, work.Item);
-                    }
-                    catch (Exception ex) when (!StopOnItemError && !_store.IsDamaged)
-                    {
-                        // The store undid what it had written of the item, so the export can go on.
-                        lock (_failures)
-                            _failures.Add(new ExportItemError(work.FolderPath, work.Item.Subject, work.Item.MessageClass, ex, work.Item.Tag));
-                        continue;
-                    }
-                    _itemsWritten++;
-                    _itemsInCurrentPart++;
-                    if (_progress != null && _itemsWritten % _progressInterval == 0)
-                        Report(new ExportProgress(_itemsWritten, OutputPosition, _partIndex, false));
+                    case ExportWork.AddItem add: Write(add); break;
+                    case ExportWork.EnsureFolder ensure: MakeFolder(ensure); break;
+                    case ExportWork.AssignRole role: AssignRole(role); break;
+                    case ExportWork.Checkpoint checkpoint: SealPart(checkpoint); break;
+                    default: throw new UnreachableException($"There is no work of the kind {work.GetType().Name}.");
                 }
             }
         }
@@ -952,6 +877,106 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
         {
             _consumerDone.TrySetResult(true);
         }
+    }
+
+    private void Write(ExportWork.AddItem work)
+    {
+        var item = work.Item;
+        // A part is sealed only when another item comes that would take it past the threshold once it is completed,
+        // so the last part is never left empty. An item that does not fit in an empty part either is written to it
+        // all the same: the part then grows past a threshold set by the caller, or, past the size the items of a
+        // file may fill, the writer refuses the item.
+        if (_canRoll && (_itemsInCurrentPart > 0 || _currentPartIsCopy)
+            && OutputPosition + _store.BytesToComplete() + StoreWriter.EstimatedBytes(item) > _rollThreshold)
+            RollToNextPart();
+
+        ApplySettings();
+        var folder = _store.GetFolder(PathInPart(work.FolderPath), work.ContainerClass, create: _store.CreatesMissingFolders);
+        if (folder == null)
+        {
+            var missing = NoFolderAt(work.FolderPath);
+            if (StopOnItemError) throw missing;
+            AddFailure(work, missing);
+            return;
+        }
+
+        try
+        {
+            _store.AddMessage(folder, item);
+        }
+        catch (Exception ex) when (!StopOnItemError && !_store.IsDamaged)
+        {
+            // The store undid what it had written of the item, so the export can go on.
+            AddFailure(work, ex);
+            return;
+        }
+        _itemsWritten++;
+        _itemsInCurrentPart++;
+        if (_progress != null && _itemsWritten % _progressInterval == 0)
+            Report(new ExportProgress(_itemsWritten, OutputPosition, _partIndex, false));
+    }
+
+    private static ArgumentException NoFolderAt(string folderPath) => new(
+        $"The file has no folder at '{FolderPath.Describe(folderPath)}', and the change makes no folder for an item (PstUpdateOptions.CreateMissingFolders).",
+        nameof(folderPath));
+
+    private void AddFailure(ExportWork.AddItem work, Exception error)
+    {
+        lock (_failures)
+            _failures.Add(new ExportItemError(work.FolderPath, work.Item.Subject, work.Item.MessageClass, error, work.Item.Tag));
+    }
+
+    private void MakeFolder(ExportWork.EnsureFolder work)
+    {
+        ApplySettings();
+        _store.GetOrCreateFolder(PathInPart(work.FolderPath), work.ContainerClass);
+        _foldersInCurrentPart = true;
+    }
+
+    private void AssignRole(ExportWork.AssignRole work)
+    {
+        ApplySettings();
+        string path = PathInPart(work.FolderPath);
+        var folder = _store.GetOrCreateFolder(path, null);
+        // Remembered so that every later part gives the same folder the same role: by the path it has now, as a path
+        // that starts at a role or a node ID may lead elsewhere in a later part.
+        lock (_manifestLock)
+        {
+            _specialFolders.RemoveAll(s => s.Kind == work.Kind);
+            _specialFolders.Add((_store.PathOf(folder) ?? path, work.Kind));
+        }
+        _store.SetSpecialFolder(folder, work.Kind);
+        SaveManifest();
+    }
+
+    // Seals the current part, unless nothing new is there to make durable.
+    private void SealPart(ExportWork.Checkpoint work)
+    {
+        try
+        {
+            work.Sealed.TrySetResult(_itemsInCurrentPart > 0 ? RollToNextPart() : null);
+        }
+        catch (Exception ex)
+        {
+            work.Sealed.TrySetException(ex);
+            throw;
+        }
+    }
+
+    // Done in the writer's thread for each piece of work, so that what the caller set counts for every part.
+    private void ApplySettings()
+    {
+        _store.SpoolDirectory = _spoolDirectory;
+        _store.MaxRowsInMemory = _maxRowsInMemory;
+    }
+
+    // The path of a folder in the current part. A later part is a new store, where a folder of the source is found by
+    // the path it has there.
+    private string PathInPart(string path)
+    {
+        if (_storeHasSourceFolders || !FolderPath.HasStart(path)) return path;
+        FolderPath.Parse(path, out var start);
+        return start.Kind == FolderPath.StartKind.Nid ? FolderPath.Rebase(_sourceFolderPaths[start.Nid.Value], path) : path;
     }
 
     // Finalizes the current store, closes its output, and (if enabled) kicks off background
@@ -1248,8 +1273,8 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
     // What is still queued is not written; a checkpoint among it fails with `reason`.
     private void DropQueued(Exception reason)
     {
-        foreach (var pending in _queue.CloseAndDrain())
-            pending.Checkpoint?.TrySetException(reason);
+        foreach (var checkpoint in _queue.CloseAndDrain().OfType<ExportWork.Checkpoint>())
+            checkpoint.Sealed.TrySetException(reason);
     }
 
     // The manifest of a resumable export (see Resume): a first line that says what the file is, then a line per
