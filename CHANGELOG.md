@@ -30,6 +30,12 @@ The first release. OutlookPst started from the writer of [PST Builder](https://g
 - `MessageItem.Tag`: a mark of the caller's own for a message, such as its ID in the caller's store. It is not
   written to the file; when the message cannot be written, it comes back in `ExportItemError.Tag`, so that the caller
   knows exactly which of its messages are not in the PST.
+- `PstItem.Tag`, `CreationTimeUtc` and `LastModificationTimeUtc`: contacts, appointments, tasks, notes and
+  distribution lists take a mark of the caller's own as mails do, and the dates Outlook shows as "Created" and
+  "Modified"; without them an item has the time at which it is added, as before.
+- `ContainerClasses`: the names of what a folder holds (`IPF.Contact`, `IPF.Appointment`, …), for the
+  `containerClass` of `AddMessage` and `EnsureFolder` and for item types of the caller's own.
+- `PstExportSession.SetSpecialFolderAsync` can be called without a cancellation token, as the other methods.
 - `PstAttachment.SafeFileName`: a name to save an attachment under in a folder of one's choice, without a path,
   hidden characters, characters Windows does not take or a device name.
 - The report notes what Outlook acts on by itself and attackers have used (`docs/security-review-2026-12-known-patterns.md`):
@@ -57,6 +63,8 @@ The API of 0.2 changed where it took numbers and long parameter lists; what was 
   `Pst.Create("out.pst", new PstExportOptions { StoreDisplayName = "Archive", Compress = true })`. For `CreateCopy` and
   `Update`, the queue and the progress of the items added are in `PstCopyOptions` and `PstUpdateOptions`
   (`QueueCapacity`, `ItemProgress`, `ItemProgressInterval`).
+- `ContactItem`, `AppointmentItem`, `TaskItem`, `NoteItem` and `DistributionListItem` derive from `PstItem`, which has
+  their `ToMessageItem`.
 
 ### Fixed
 

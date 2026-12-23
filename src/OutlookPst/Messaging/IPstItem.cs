@@ -17,13 +17,23 @@ public interface IPstItem
     MessageItem ToMessageItem();
 }
 
-/// <summary>What the folders of Outlook hold (PidTagContainerClass, MS-OXOSFLD 2.2.1).</summary>
-internal static class ContainerClasses
+/// <summary>
+/// What the folders of Outlook hold (PidTagContainerClass, MS-OXOSFLD 2.2.1): the values for
+/// <see cref="IPstItem.ContainerClass"/>, <see cref="FolderItem.ContainerClass"/> and the <c>containerClass</c> of
+/// <see cref="PstExportSession.AddMessage"/> and <see cref="PstExportSession.EnsureFolder"/>.
+/// </summary>
+public static class ContainerClasses
 {
+    /// <summary>A folder of mails (IPF.Note).</summary>
     public const string Mail = "IPF.Note";
+    /// <summary>A calendar (IPF.Appointment).</summary>
     public const string Appointments = "IPF.Appointment";
+    /// <summary>A folder of contacts and distribution lists (IPF.Contact).</summary>
     public const string Contacts = "IPF.Contact";
+    /// <summary>A folder of tasks (IPF.Task).</summary>
     public const string Tasks = "IPF.Task";
+    /// <summary>A folder of notes (IPF.StickyNote).</summary>
     public const string Notes = "IPF.StickyNote";
+    /// <summary>A journal (IPF.Journal).</summary>
     public const string Journal = "IPF.Journal";
 }

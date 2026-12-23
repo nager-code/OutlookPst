@@ -91,7 +91,7 @@ public sealed class FolderClassTests : IDisposable
 
     private sealed class JournalEntry(string subject) : IPstItem
     {
-        public string ContainerClass => "IPF.Journal";
+        public string ContainerClass => ContainerClasses.Journal;
 
         public MessageItem ToMessageItem() => new() { MessageClass = "IPM.Activity", Subject = subject };
     }

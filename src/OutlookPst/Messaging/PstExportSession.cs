@@ -429,8 +429,6 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
     public void EnsureFolder(string folderPath, string? containerClass = null) =>
         Enqueue(new ExportWork.EnsureFolder(folderPath, containerClass), folderPath);
 
-    // ----- async producers (await backpressure; cancellable) -----
-
     /// <summary>
     /// Gives the folder at <paramref name="folderPath"/> the role of one of Outlook's standard folders
     /// (creating the folder if needed), in this part and in every later one. Thread-safe.
@@ -438,8 +436,10 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
     public void SetSpecialFolder(string folderPath, SpecialFolder kind) =>
         Enqueue(new ExportWork.AssignRole(folderPath, kind), folderPath);
 
+    // ----- async producers (await backpressure; cancellable) -----
+
     /// <summary>Awaitable counterpart to <see cref="SetSpecialFolder"/>. Thread-safe.</summary>
-    public Task SetSpecialFolderAsync(string folderPath, SpecialFolder kind, CancellationToken cancellationToken) =>
+    public Task SetSpecialFolderAsync(string folderPath, SpecialFolder kind, CancellationToken cancellationToken = default) =>
         EnqueueAsync(new ExportWork.AssignRole(folderPath, kind), folderPath, cancellationToken);
 
     /// <summary>Awaitably queues a message, awaiting free queue space instead of blocking. Thread-safe.</summary>

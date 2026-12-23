@@ -32,7 +32,7 @@ public sealed class PostalAddress
 }
 
 /// <summary>A contact (IPM.Contact).</summary>
-public sealed class ContactItem : IPstItem
+public sealed class ContactItem : PstItem
 {
     /// <summary>Full display name.</summary>
     public string DisplayName { get; set; } = string.Empty;
@@ -102,10 +102,10 @@ public sealed class ContactItem : IPstItem
     public List<string> Categories { get; } = [];
 
     /// <inheritdoc/>
-    public string? ContainerClass => ContainerClasses.Contacts;
+    public override string? ContainerClass => ContainerClasses.Contacts;
 
-    /// <summary>Maps this contact to a message property bag.</summary>
-    public MessageItem ToMessageItem()
+    // Maps this contact to a message property bag.
+    private protected override MessageItem CreateMessage()
     {
         string fileAs = !string.IsNullOrEmpty(DisplayName)
             ? DisplayName
@@ -264,7 +264,7 @@ public sealed class AttendeeItem
 }
 
 /// <summary>A calendar appointment or meeting (IPM.Appointment).</summary>
-public sealed class AppointmentItem : IPstItem
+public sealed class AppointmentItem : PstItem
 {
     /// <summary>Subject.</summary>
     public string Subject { get; set; } = string.Empty;
@@ -312,10 +312,10 @@ public sealed class AppointmentItem : IPstItem
     public List<string> Categories { get; } = [];
 
     /// <inheritdoc/>
-    public string? ContainerClass => ContainerClasses.Appointments;
+    public override string? ContainerClass => ContainerClasses.Appointments;
 
-    /// <summary>Maps this appointment to a message property bag.</summary>
-    public MessageItem ToMessageItem()
+    // Maps this appointment to a message property bag.
+    private protected override MessageItem CreateMessage()
     {
         var m = new MessageItem
         {
@@ -437,7 +437,7 @@ public sealed class AppointmentItem : IPstItem
 }
 
 /// <summary>A task (IPM.Task).</summary>
-public sealed class TaskItem : IPstItem
+public sealed class TaskItem : PstItem
 {
     /// <summary>Subject.</summary>
     public string Subject { get; set; } = string.Empty;
@@ -478,10 +478,10 @@ public sealed class TaskItem : IPstItem
     public List<string> Categories { get; } = [];
 
     /// <inheritdoc/>
-    public string? ContainerClass => ContainerClasses.Tasks;
+    public override string? ContainerClass => ContainerClasses.Tasks;
 
-    /// <summary>Maps this task to a message property bag.</summary>
-    public MessageItem ToMessageItem()
+    // Maps this task to a message property bag.
+    private protected override MessageItem CreateMessage()
     {
         var m = new MessageItem
         {
@@ -562,7 +562,7 @@ public sealed class DistributionListMember
 /// A distribution list, or contact group (IPM.DistList). The members are stored by their addresses, not as
 /// links to contacts.
 /// </summary>
-public sealed class DistributionListItem : IPstItem
+public sealed class DistributionListItem : PstItem
 {
     /// <summary>The name of the list.</summary>
     public string Name { get; set; } = string.Empty;
@@ -574,10 +574,10 @@ public sealed class DistributionListItem : IPstItem
     public List<string> Categories { get; } = [];
 
     /// <inheritdoc/>
-    public string? ContainerClass => ContainerClasses.Contacts;
+    public override string? ContainerClass => ContainerClasses.Contacts;
 
-    /// <summary>Maps this list to a message property bag.</summary>
-    public MessageItem ToMessageItem()
+    // Maps this list to a message property bag.
+    private protected override MessageItem CreateMessage()
     {
         var m = new MessageItem { MessageClass = "IPM.DistList", Subject = Name, Body = Notes ?? string.Empty };
         m.Categories.AddRange(Categories);
@@ -609,7 +609,7 @@ public sealed class DistributionListItem : IPstItem
 }
 
 /// <summary>A sticky note (IPM.StickyNote).</summary>
-public sealed class NoteItem : IPstItem
+public sealed class NoteItem : PstItem
 {
     /// <summary>Title (subject).</summary>
     public string Subject { get; set; } = string.Empty;
@@ -619,10 +619,10 @@ public sealed class NoteItem : IPstItem
     public NoteColor Color { get; set; } = NoteColor.Yellow;
 
     /// <inheritdoc/>
-    public string? ContainerClass => ContainerClasses.Notes;
+    public override string? ContainerClass => ContainerClasses.Notes;
 
-    /// <summary>Maps this note to a message property bag.</summary>
-    public MessageItem ToMessageItem()
+    // Maps this note to a message property bag.
+    private protected override MessageItem CreateMessage()
     {
         var m = new MessageItem { MessageClass = "IPM.StickyNote", Subject = Subject, Body = Body };
         m.NamedProperties.Add(NamedProperty.Int32(PropertySets.Note, ItemsLids.NoteColor, (int)Color));

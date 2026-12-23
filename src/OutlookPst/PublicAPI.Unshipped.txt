@@ -290,7 +290,6 @@ OutlookPst.Messaging.AppointmentItem.BodyHtml.set -> void
 OutlookPst.Messaging.AppointmentItem.BusyStatus.get -> OutlookPst.Messaging.BusyStatus
 OutlookPst.Messaging.AppointmentItem.BusyStatus.set -> void
 OutlookPst.Messaging.AppointmentItem.Categories.get -> System.Collections.Generic.List<string!>!
-OutlookPst.Messaging.AppointmentItem.ContainerClass.get -> string?
 OutlookPst.Messaging.AppointmentItem.EndUtc.get -> System.DateTime
 OutlookPst.Messaging.AppointmentItem.EndUtc.set -> void
 OutlookPst.Messaging.AppointmentItem.Importance.get -> OutlookPst.Messaging.PstImportance
@@ -317,7 +316,6 @@ OutlookPst.Messaging.AppointmentItem.Subject.get -> string!
 OutlookPst.Messaging.AppointmentItem.Subject.set -> void
 OutlookPst.Messaging.AppointmentItem.TimeZone.get -> OutlookPst.Messaging.PstTimeZone?
 OutlookPst.Messaging.AppointmentItem.TimeZone.set -> void
-OutlookPst.Messaging.AppointmentItem.ToMessageItem() -> OutlookPst.Messaging.MessageItem!
 OutlookPst.Messaging.AttachmentItem
 OutlookPst.Messaging.AttachmentItem.AttachmentItem() -> void
 OutlookPst.Messaging.AttachmentItem.Content.get -> byte[]!
@@ -377,7 +375,6 @@ OutlookPst.Messaging.ContactItem.Categories.get -> System.Collections.Generic.Li
 OutlookPst.Messaging.ContactItem.Company.get -> string?
 OutlookPst.Messaging.ContactItem.Company.set -> void
 OutlookPst.Messaging.ContactItem.ContactItem() -> void
-OutlookPst.Messaging.ContactItem.ContainerClass.get -> string?
 OutlookPst.Messaging.ContactItem.Department.get -> string?
 OutlookPst.Messaging.ContactItem.Department.set -> void
 OutlookPst.Messaging.ContactItem.DisplayName.get -> string!
@@ -424,20 +421,18 @@ OutlookPst.Messaging.ContactItem.Spouse.get -> string?
 OutlookPst.Messaging.ContactItem.Spouse.set -> void
 OutlookPst.Messaging.ContactItem.Surname.get -> string?
 OutlookPst.Messaging.ContactItem.Surname.set -> void
-OutlookPst.Messaging.ContactItem.ToMessageItem() -> OutlookPst.Messaging.MessageItem!
 OutlookPst.Messaging.ContactItem.WebPage.get -> string?
 OutlookPst.Messaging.ContactItem.WebPage.set -> void
+OutlookPst.Messaging.ContainerClasses
 OutlookPst.Messaging.Conversation
 OutlookPst.Messaging.DistributionListItem
 OutlookPst.Messaging.DistributionListItem.Categories.get -> System.Collections.Generic.List<string!>!
-OutlookPst.Messaging.DistributionListItem.ContainerClass.get -> string?
 OutlookPst.Messaging.DistributionListItem.DistributionListItem() -> void
 OutlookPst.Messaging.DistributionListItem.Members.get -> System.Collections.Generic.List<OutlookPst.Messaging.DistributionListMember!>!
 OutlookPst.Messaging.DistributionListItem.Name.get -> string!
 OutlookPst.Messaging.DistributionListItem.Name.set -> void
 OutlookPst.Messaging.DistributionListItem.Notes.get -> string?
 OutlookPst.Messaging.DistributionListItem.Notes.set -> void
-OutlookPst.Messaging.DistributionListItem.ToMessageItem() -> OutlookPst.Messaging.MessageItem!
 OutlookPst.Messaging.DistributionListMember
 OutlookPst.Messaging.DistributionListMember.DisplayName.get -> string!
 OutlookPst.Messaging.DistributionListMember.DisplayName.set -> void
@@ -569,11 +564,9 @@ OutlookPst.Messaging.NoteItem.Body.get -> string!
 OutlookPst.Messaging.NoteItem.Body.set -> void
 OutlookPst.Messaging.NoteItem.Color.get -> OutlookPst.Messaging.NoteColor
 OutlookPst.Messaging.NoteItem.Color.set -> void
-OutlookPst.Messaging.NoteItem.ContainerClass.get -> string?
 OutlookPst.Messaging.NoteItem.NoteItem() -> void
 OutlookPst.Messaging.NoteItem.Subject.get -> string!
 OutlookPst.Messaging.NoteItem.Subject.set -> void
-OutlookPst.Messaging.NoteItem.ToMessageItem() -> OutlookPst.Messaging.MessageItem!
 OutlookPst.Messaging.PostalAddress
 OutlookPst.Messaging.PostalAddress.City.get -> string?
 OutlookPst.Messaging.PostalAddress.City.set -> void
@@ -700,7 +693,7 @@ OutlookPst.Messaging.PstExportSession.EnsureFolderAsync(string! folderPath, stri
 OutlookPst.Messaging.PstExportSession.Failures.get -> System.Collections.Generic.IReadOnlyList<OutlookPst.Messaging.ExportItemError!>!
 OutlookPst.Messaging.PstExportSession.Position.get -> long
 OutlookPst.Messaging.PstExportSession.SetSpecialFolder(string! folderPath, OutlookPst.Messaging.SpecialFolder kind) -> void
-OutlookPst.Messaging.PstExportSession.SetSpecialFolderAsync(string! folderPath, OutlookPst.Messaging.SpecialFolder kind, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task!
+OutlookPst.Messaging.PstExportSession.SetSpecialFolderAsync(string! folderPath, OutlookPst.Messaging.SpecialFolder kind, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 OutlookPst.Messaging.PstExportSession.SpoolDirectory.get -> string?
 OutlookPst.Messaging.PstExportSession.SpoolDirectory.set -> void
 OutlookPst.Messaging.PstExportSession.StopOnItemError.get -> bool
@@ -726,6 +719,14 @@ OutlookPst.Messaging.PstImportance
 OutlookPst.Messaging.PstImportance.High = 2 -> OutlookPst.Messaging.PstImportance
 OutlookPst.Messaging.PstImportance.Low = 0 -> OutlookPst.Messaging.PstImportance
 OutlookPst.Messaging.PstImportance.Normal = 1 -> OutlookPst.Messaging.PstImportance
+OutlookPst.Messaging.PstItem
+OutlookPst.Messaging.PstItem.CreationTimeUtc.get -> System.DateTime?
+OutlookPst.Messaging.PstItem.CreationTimeUtc.set -> void
+OutlookPst.Messaging.PstItem.LastModificationTimeUtc.get -> System.DateTime?
+OutlookPst.Messaging.PstItem.LastModificationTimeUtc.set -> void
+OutlookPst.Messaging.PstItem.Tag.get -> object?
+OutlookPst.Messaging.PstItem.Tag.set -> void
+OutlookPst.Messaging.PstItem.ToMessageItem() -> OutlookPst.Messaging.MessageItem!
 OutlookPst.Messaging.PstMessage
 OutlookPst.Messaging.PstMessage.BodyFormat.get -> OutlookPst.Messaging.PstBodyFormat
 OutlookPst.Messaging.PstMessage.Categories.get -> System.Collections.Generic.IReadOnlyList<string!>!
@@ -939,7 +940,6 @@ OutlookPst.Messaging.TaskItem.Complete.get -> bool
 OutlookPst.Messaging.TaskItem.Complete.set -> void
 OutlookPst.Messaging.TaskItem.CompletedUtc.get -> System.DateTime?
 OutlookPst.Messaging.TaskItem.CompletedUtc.set -> void
-OutlookPst.Messaging.TaskItem.ContainerClass.get -> string?
 OutlookPst.Messaging.TaskItem.DueUtc.get -> System.DateTime?
 OutlookPst.Messaging.TaskItem.DueUtc.set -> void
 OutlookPst.Messaging.TaskItem.Importance.get -> OutlookPst.Messaging.PstImportance
@@ -961,7 +961,6 @@ OutlookPst.Messaging.TaskItem.Subject.set -> void
 OutlookPst.Messaging.TaskItem.TaskItem() -> void
 OutlookPst.Messaging.TaskItem.TimeZone.get -> OutlookPst.Messaging.PstTimeZone?
 OutlookPst.Messaging.TaskItem.TimeZone.set -> void
-OutlookPst.Messaging.TaskItem.ToMessageItem() -> OutlookPst.Messaging.MessageItem!
 OutlookPst.Messaging.TaskItemStatus
 OutlookPst.Messaging.TaskItemStatus.Complete = 2 -> OutlookPst.Messaging.TaskItemStatus
 OutlookPst.Messaging.TaskItemStatus.Deferred = 4 -> OutlookPst.Messaging.TaskItemStatus
@@ -1045,6 +1044,7 @@ OutlookPst.PstReadOptions.MaxValueLength.init -> void
 OutlookPst.PstReadOptions.PstReadOptions() -> void
 OutlookPst.PstReadOptions.VerifyChecksums.get -> bool
 OutlookPst.PstReadOptions.VerifyChecksums.init -> void
+abstract OutlookPst.Messaging.PstItem.ContainerClass.get -> string?
 const OutlookPst.Foundation.Bid.IndexShift = 2 -> ulong
 const OutlookPst.Foundation.Bid.InternalMask = 2 -> ulong
 const OutlookPst.Foundation.Bid.ReservedMask = 1 -> ulong
@@ -1054,6 +1054,12 @@ const OutlookPst.Foundation.Nid.TypeMask = 31 -> uint
 const OutlookPst.Ltp.PropertyContext.ClientSignature = 188 -> byte
 const OutlookPst.Ltp.TableContext.ClientSignature = 124 -> byte
 const OutlookPst.Ltp.TableContext.WideClientSignature = 172 -> byte
+const OutlookPst.Messaging.ContainerClasses.Appointments = "IPF.Appointment" -> string!
+const OutlookPst.Messaging.ContainerClasses.Contacts = "IPF.Contact" -> string!
+const OutlookPst.Messaging.ContainerClasses.Journal = "IPF.Journal" -> string!
+const OutlookPst.Messaging.ContainerClasses.Mail = "IPF.Note" -> string!
+const OutlookPst.Messaging.ContainerClasses.Notes = "IPF.StickyNote" -> string!
+const OutlookPst.Messaging.ContainerClasses.Tasks = "IPF.Task" -> string!
 const OutlookPst.Messaging.Conversation.IndexHeaderSize = 22 -> int
 const OutlookPst.Messaging.PropertyTags.AddressBookDisplayNamePrintable = 14847 -> ushort
 const OutlookPst.Messaging.PropertyTags.AddressType = 12290 -> ushort
@@ -1222,6 +1228,10 @@ override OutlookPst.Ltp.PropertyTag.GetHashCode() -> int
 override OutlookPst.Ltp.PropertyTag.ToString() -> string!
 override OutlookPst.Ltp.PropertyValue.ToString() -> string!
 override OutlookPst.Ltp.TableColumn.ToString() -> string!
+override OutlookPst.Messaging.AppointmentItem.ContainerClass.get -> string?
+override OutlookPst.Messaging.ContactItem.ContainerClass.get -> string?
+override OutlookPst.Messaging.DistributionListItem.ContainerClass.get -> string?
+override OutlookPst.Messaging.NoteItem.ContainerClass.get -> string?
 override OutlookPst.Messaging.PropertyName.Equals(object? obj) -> bool
 override OutlookPst.Messaging.PropertyName.GetHashCode() -> int
 override OutlookPst.Messaging.PropertyName.ToString() -> string!
@@ -1231,6 +1241,7 @@ override OutlookPst.Messaging.PstCopyProgress.GetHashCode() -> int
 override OutlookPst.Messaging.PstFolder.ToString() -> string!
 override OutlookPst.Messaging.PstMessage.ToString() -> string!
 override OutlookPst.Messaging.PstMessageSummary.ToString() -> string!
+override OutlookPst.Messaging.TaskItem.ContainerClass.get -> string?
 override OutlookPst.Ndb.BlockEntry.ToString() -> string!
 override OutlookPst.Ndb.Node.ToString() -> string!
 override OutlookPst.Ndb.NodeEntry.ToString() -> string!
