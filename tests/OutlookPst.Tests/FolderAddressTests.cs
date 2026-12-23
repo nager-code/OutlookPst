@@ -76,7 +76,7 @@ public sealed class FolderAddressTests : IDisposable
         // A new store has a deleted items folder from the start; a file that is changed may name none.
         var path = _dir.File("unnamed.pst");
         Pst.Write(path, top => top.AddFolder("Inbox").AddMessage(Mail("Old", read: true)));
-        using (var file = PstExportSession.InPlaceFile.Open(path, handle => new UpdateTarget(handle, ownsHandle: false)))
+        using (var file = InPlaceFile.Open(path, handle => new UpdateTarget(handle, ownsHandle: false)))
         {
             Assert.True(file.File.Nodes.TryGetNode(Nid.MessageStore, out var node));
             var store = new PropertyContextBuilder();

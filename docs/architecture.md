@@ -44,7 +44,10 @@ The writer streams a new file from front to back:
   folder with a million messages takes no more memory than a small one, the index entries aside.
 * `Messaging.PstExportSession` puts a bounded queue in front of the store writer: any number of threads add items,
   and one writer thread of its own writes them in order. It splits the output into further files at a chosen size
-  or before the limit Outlook accepts, and can seal a part as a complete file at a checkpoint.
+  or before the limit Outlook accepts, and can seal a part as a complete file at a checkpoint. Where the parts go is
+  not its affair: an `ExportOutput` begins each of them, in a file of its own, in a stream of the caller or in the
+  file that is changed, and the `ExportPart` it gives knows how to end, completed or given up. `PartFiles` names and
+  opens the files, and `ExportManifest` keeps the list of the finished parts that `Resume` goes on from.
 
 The item models (`MessageItem`, `ContactItem`, `AppointmentItem`, `TaskItem`, `NoteItem`, `DistributionListItem`)
 cover what Outlook needs to show and edit an item; `MessageItem.Properties` and `NamedProperties` take any further

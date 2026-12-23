@@ -450,7 +450,7 @@ public sealed class UpdateTests : IDisposable
     {
         var path = _dir.File("noted.pst");
         File.Copy(Mixed(), path);
-        using var file = PstExportSession.InPlaceFile.Open(path, handle => new UpdateTarget(handle, ownsHandle: false));
+        using var file = InPlaceFile.Open(path, handle => new UpdateTarget(handle, ownsHandle: false));
         var updater = file.Updater;
         var folder = new Nid(NidType.NormalFolder, 0x400);
 
@@ -484,7 +484,7 @@ public sealed class UpdateTests : IDisposable
         File.Copy(Mixed(), path);
         Nid left;
         int messages;
-        using (var file = PstExportSession.InPlaceFile.Open(path, handle => new UpdateTarget(handle, ownsHandle: false)))
+        using (var file = InPlaceFile.Open(path, handle => new UpdateTarget(handle, ownsHandle: false)))
         {
             var updater = file.Updater;
             var nodes = file.File.Nodes.EnumerateNodes().ToList();
