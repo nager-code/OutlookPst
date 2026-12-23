@@ -66,24 +66,24 @@ internal sealed class TableInfo
         ReadOnlySpan<byte> columnBytes;
         if (wide)
         {
-            if (definitions == null) throw new ArgumentNullException(nameof(definitions));
-            columnCount = BinaryPrimitives.ReadUInt16LittleEndian(info.Slice(22));
+            ArgumentNullException.ThrowIfNull(definitions);
+            columnCount = BinaryPrimitives.ReadUInt16LittleEndian(info[22..]);
             definitionSize = WideColumnSize;
-            columnBytes = columnCount == 0 ? default : definitions(BinaryPrimitives.ReadUInt32LittleEndian(info.Slice(24)));
+            columnBytes = columnCount == 0 ? default : definitions(BinaryPrimitives.ReadUInt32LittleEndian(info[24..]));
         }
         else
         {
             columnCount = info[1];
             definitionSize = ColumnSize;
-            columnBytes = info.Slice(Size);
+            columnBytes = info[Size..];
         }
         if (columnBytes.Length < columnCount * definitionSize)
             throw new PstFormatException($"The file is damaged: the column definitions of the table of {table} are too short for {columnCount} columns.");
 
-        int end4 = BinaryPrimitives.ReadUInt16LittleEndian(info.Slice(2));
-        int end2 = BinaryPrimitives.ReadUInt16LittleEndian(info.Slice(4));
-        int end1 = BinaryPrimitives.ReadUInt16LittleEndian(info.Slice(6));
-        int rowSize = BinaryPrimitives.ReadUInt16LittleEndian(info.Slice(8));
+        int end4 = BinaryPrimitives.ReadUInt16LittleEndian(info[2..]);
+        int end2 = BinaryPrimitives.ReadUInt16LittleEndian(info[4..]);
+        int end1 = BinaryPrimitives.ReadUInt16LittleEndian(info[6..]);
+        int rowSize = BinaryPrimitives.ReadUInt16LittleEndian(info[8..]);
         int cebSize = (columnCount + 7) / 8;
         if (end4 > end2 || end2 > end1 || end1 + cebSize > rowSize)
             throw new PstFormatException($"The file is damaged: the row layout of the table of {table} does not add up.");
@@ -91,18 +91,18 @@ internal sealed class TableInfo
         var columns = new TableColumn[columnCount];
         for (int i = 0; i < columnCount; i++)
         {
-            var c = columnBytes.Slice(i * definitionSize);
+            var c = columnBytes[(i * definitionSize)..];
             var tag = new PropertyTag(BinaryPrimitives.ReadUInt32LittleEndian(c));
             var column = wide
-                ? new TableColumn(tag, BinaryPrimitives.ReadUInt16LittleEndian(c.Slice(4)), BinaryPrimitives.ReadUInt16LittleEndian(c.Slice(6)),
-                    BinaryPrimitives.ReadUInt16LittleEndian(c.Slice(8)), new Nid(BinaryPrimitives.ReadUInt32LittleEndian(c.Slice(12))))
-                : new TableColumn(tag, BinaryPrimitives.ReadUInt16LittleEndian(c.Slice(4)), c[6], c[7]);
+                ? new TableColumn(tag, BinaryPrimitives.ReadUInt16LittleEndian(c[4..]), BinaryPrimitives.ReadUInt16LittleEndian(c[6..]),
+                    BinaryPrimitives.ReadUInt16LittleEndian(c[8..]), new Nid(BinaryPrimitives.ReadUInt32LittleEndian(c[12..])))
+                : new TableColumn(tag, BinaryPrimitives.ReadUInt16LittleEndian(c[4..]), c[6], c[7]);
             if (column.Size is not (1 or 2 or 4 or 8) || column.Offset + column.Size > end1 || column.Bit >= cebSize * 8)
                 throw new PstFormatException($"The file is damaged: column {column.Tag} of the table of {table} lies outside its rows.");
             columns[i] = column;
         }
 
-        return new TableInfo(rowSize, end1, new Hid(BinaryPrimitives.ReadUInt32LittleEndian(info.Slice(10))),
-            BinaryPrimitives.ReadUInt32LittleEndian(info.Slice(14)), columns);
+        return new TableInfo(rowSize, end1, new Hid(BinaryPrimitives.ReadUInt32LittleEndian(info[10..])),
+            BinaryPrimitives.ReadUInt32LittleEndian(info[14..]), columns);
     }
 }

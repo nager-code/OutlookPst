@@ -51,11 +51,11 @@ public abstract class PstChangeOptions
     /// <summary>After how many items <see cref="ItemProgress"/> is told; less than 1 counts as 1.</summary>
     public int ItemProgressInterval { get; set; } = PstExportOptions.DefaultProgressInterval;
 
-    internal Dictionary<uint, Nid> Moves { get; } = new Dictionary<uint, Nid>();
+    internal Dictionary<uint, Nid> Moves { get; } = [];
 
-    internal Dictionary<uint, MessageChange> MessageChanges { get; } = new Dictionary<uint, MessageChange>();
+    internal Dictionary<uint, MessageChange> MessageChanges { get; } = [];
 
-    internal Dictionary<uint, string> FolderNames { get; } = new Dictionary<uint, string>();
+    internal Dictionary<uint, string> FolderNames { get; } = [];
 
     /// <summary>
     /// Moves a message or a folder into another folder. A folder goes with everything in it; it cannot be moved into
@@ -81,7 +81,7 @@ public abstract class PstChangeOptions
     /// </summary>
     public void SetProperty(Nid message, Property property)
     {
-        if (property == null) throw new ArgumentNullException(nameof(property));
+        ArgumentNullException.ThrowIfNull(property);
         if (property.PropId >= 0x8000)
             throw new ArgumentException($"The property 0x{property.PropId:X4} is a named property; set it by its name.", nameof(property));
         if (property.Type == PropertyType.Object)
@@ -92,7 +92,7 @@ public abstract class PstChangeOptions
     /// <summary>Gives a message a named property, or another value for one it has; a name the file does not know is added.</summary>
     public void SetProperty(Nid message, NamedProperty property)
     {
-        if (property == null) throw new ArgumentNullException(nameof(property));
+        ArgumentNullException.ThrowIfNull(property);
         ChangeOf(message).Named.Add(property);
     }
 
@@ -124,8 +124,8 @@ internal sealed class MessageChange
 {
     public bool? Read;
     // By property ID; null takes the property away.
-    public readonly Dictionary<ushort, Property?> Properties = new Dictionary<ushort, Property?>();
-    public readonly List<NamedProperty> Named = new List<NamedProperty>();
+    public readonly Dictionary<ushort, Property?> Properties = [];
+    public readonly List<NamedProperty> Named = [];
 }
 
 /// <summary>What to change when a file is copied (see <see cref="PstExportSession.CreateCopy"/>).</summary>
@@ -186,29 +186,20 @@ public sealed class PstUpdateOptions : PstChangeOptions
 public readonly record struct PstCopyProgress(int NodesCopied, int NodeCount);
 
 // A row of a table that goes to the table of another folder, with the columns it has there.
-internal sealed class MovedRow
+internal sealed class MovedRow(uint rowId, Dictionary<uint, byte[]> cells, List<PropertyTag> columns)
 {
-    public MovedRow(uint rowId, Dictionary<uint, byte[]> cells, List<PropertyTag> columns)
-    {
-        RowId = rowId;
-        Cells = cells;
-        Columns = columns;
-    }
-
-    public uint RowId { get; }
-    public Dictionary<uint, byte[]> Cells { get; }
-    public List<PropertyTag> Columns { get; }
+    public uint RowId { get; } = rowId;
+    public Dictionary<uint, byte[]> Cells { get; } = cells;
+    public List<PropertyTag> Columns { get; } = columns;
 }
 
 // What the file being copied holds of a folder.
-internal sealed class CopiedFolder
+internal sealed class CopiedFolder(bool isSearchFolder)
 {
-    public CopiedFolder(bool isSearchFolder) => IsSearchFolder = isSearchFolder;
-
-    public bool IsSearchFolder { get; }
+    public bool IsSearchFolder { get; } = isSearchFolder;
 
     // The nodes of the folder, by type: its property context, its tables, the queue and criteria of a search folder.
-    public readonly Dictionary<NidType, NodeEntry> Nodes = new Dictionary<NidType, NodeEntry>();
+    public readonly Dictionary<NidType, NodeEntry> Nodes = [];
 
     public PropertyContext Properties = null!;
 
@@ -220,20 +211,20 @@ internal sealed class CopiedFolder
     public string? ContainerClass;
 
     // The folders under it.
-    public readonly HashSet<uint> Children = new HashSet<uint>();
+    public readonly HashSet<uint> Children = [];
 
     // The messages that leave it: left out, or moved to another folder.
-    public readonly HashSet<uint> Leaving = new HashSet<uint>();
+    public readonly HashSet<uint> Leaving = [];
 
     // The rows of its contents table (of a search folder: its search contents table) that are left out.
-    public readonly HashSet<uint> RemovedRows = new HashSet<uint>();
+    public readonly HashSet<uint> RemovedRows = [];
 
     // True when rows of its contents table show properties that change.
     public bool HasChangedRows;
 
     // The rows of messages moved into it, and of folders moved into it, from the tables of the folders they leave.
-    public readonly List<MovedRow> MovedIn = new List<MovedRow>();
-    public readonly Dictionary<uint, MovedRow> FoldersMovedIn = new Dictionary<uint, MovedRow>();
+    public readonly List<MovedRow> MovedIn = [];
+    public readonly Dictionary<uint, MovedRow> FoldersMovedIn = [];
 }
 
 internal sealed partial class StoreWriter
@@ -242,36 +233,36 @@ internal sealed partial class StoreWriter
 
     // The roles the root folder and the Inbox name (MS-OXOSFLD 2.2.3), and those the store itself names.
     private static readonly (ushort Id, SpecialFolder Kind)[] IpmEntryIds =
-    {
+    [
         (PropertyTags.IpmAppointmentEntryId, SpecialFolder.Calendar),
         (PropertyTags.IpmContactEntryId, SpecialFolder.Contacts),
         (PropertyTags.IpmJournalEntryId, SpecialFolder.Journal),
         (PropertyTags.IpmNoteEntryId, SpecialFolder.Notes),
         (PropertyTags.IpmTaskEntryId, SpecialFolder.Tasks),
         (PropertyTags.IpmDraftsEntryId, SpecialFolder.Drafts),
-    };
+    ];
 
     private static readonly (ushort Id, SpecialFolder Kind, int Mask)[] StoreEntryIds =
-    {
+    [
         (PropertyTags.IpmWastebasketEntryId, SpecialFolder.DeletedItems, PropertyTags.FolderMaskWastebasket),
         (PropertyTags.IpmOutboxEntryId, SpecialFolder.Outbox, PropertyTags.FolderMaskOutbox),
         (PropertyTags.IpmSentMailEntryId, SpecialFolder.SentItems, PropertyTags.FolderMaskSentmail),
-    };
+    ];
 
     private PstFile? _copy;
     private INodeCarrier _copier = null!;
     private NdbUpdater? _updater;
-    private List<NodeEntry> _copyNodes = new List<NodeEntry>();
+    private List<NodeEntry> _copyNodes = [];
     private string _copyDisplayName = string.Empty;
     private CancellationToken _copyCancel;
     // The nodes of the store as a whole that are written at the end: copied, or written anew when they change.
-    private readonly Dictionary<uint, NodeEntry> _copyStoreNodes = new Dictionary<uint, NodeEntry>();
+    private readonly Dictionary<uint, NodeEntry> _copyStoreNodes = [];
     // The roles as the copied file gives them.
-    private readonly Dictionary<SpecialFolder, FolderState> _copyRoles = new Dictionary<SpecialFolder, FolderState>();
+    private readonly Dictionary<SpecialFolder, FolderState> _copyRoles = [];
 
     // The folders of the file copied or changed that items can go to, by their node IDs: the top of the folders and
     // those below it, search folders left out.
-    private readonly Dictionary<uint, FolderState> _copiedFolders = new Dictionary<uint, FolderState>();
+    private readonly Dictionary<uint, FolderState> _copiedFolders = [];
 
     /// <summary>
     /// Whether an item for a folder that does not exist makes it; false only for a file changed in place with
@@ -287,9 +278,9 @@ internal sealed partial class StoreWriter
             if (PathOf(folder) is { } path) paths[nid] = path;
         return paths;
     }
-    private readonly HashSet<uint> _leftOutFolders = new HashSet<uint>();
+    private readonly HashSet<uint> _leftOutFolders = [];
     // The properties that change, by message, and so the cells of the rows that show them; null takes one away.
-    private readonly Dictionary<uint, Dictionary<ushort, Property?>> _cellChanges = new Dictionary<uint, Dictionary<ushort, Property?>>();
+    private readonly Dictionary<uint, Dictionary<ushort, Property?>> _cellChanges = [];
 
     /// <summary>
     /// Begins a store that is a copy of <paramref name="source"/>: its folders, messages, attachments, views, search
@@ -312,8 +303,8 @@ internal sealed partial class StoreWriter
     /// <exception cref="PstFormatException">The source is damaged.</exception>
     public void BeginCopy(PstOutputStream output, PstFile source, PstCopyOptions? options = null)
     {
-        if (output == null) throw new ArgumentNullException(nameof(output));
-        if (source == null) throw new ArgumentNullException(nameof(source));
+        ArgumentNullException.ThrowIfNull(output);
+        ArgumentNullException.ThrowIfNull(source);
         BeginFrom(source, options ?? new PstCopyOptions(), () =>
         {
             var writer = new NdbWriter(output, RegionLimit);
@@ -330,8 +321,8 @@ internal sealed partial class StoreWriter
     /// </summary>
     internal void BeginUpdate(PstFile file, NdbUpdater updater, PstUpdateOptions? options)
     {
-        if (file == null) throw new ArgumentNullException(nameof(file));
-        if (updater == null) throw new ArgumentNullException(nameof(updater));
+        ArgumentNullException.ThrowIfNull(file);
+        ArgumentNullException.ThrowIfNull(updater);
         options ??= new PstUpdateOptions();
         CreatesMissingFolders = options.CreateMissingFolders;
         BeginFrom(file, options, () =>
@@ -576,7 +567,7 @@ internal sealed partial class StoreWriter
 
         static void Add(Dictionary<uint, List<(uint, FolderState)>> into, uint key, (uint, FolderState) value)
         {
-            if (!into.TryGetValue(key, out var list)) into[key] = list = new List<(uint, FolderState)>();
+            if (!into.TryGetValue(key, out var list)) into[key] = list = [];
             list.Add(value);
         }
     }
@@ -600,7 +591,7 @@ internal sealed partial class StoreWriter
                     rows[row.RowId] = new MovedRow(row.RowId, CellsOf(row), columns);
         }
         foreach (var (rowId, to) in wanted)
-            add(to, rows.TryGetValue(rowId, out var row) ? row : new MovedRow(rowId, new Dictionary<uint, byte[]>(), new List<PropertyTag>()));
+            add(to, rows.TryGetValue(rowId, out var row) ? row : new MovedRow(rowId, [], []));
     }
 
     private static void RenameFolders(PstChangeOptions options, Dictionary<uint, FolderState> folders, HashSet<uint> leftFolders)
@@ -1237,9 +1228,9 @@ internal sealed partial class StoreWriter
         cells[Col(PropertyTags.DisplayName, PropertyType.String)] = Utf16(child.Name);
         cells[Col(PropertyTags.ContentCount, PropertyType.Integer32)] = BitConverter.GetBytes(child.MessageCount);
         cells[Col(PropertyTags.ContentUnreadCount, PropertyType.Integer32)] = BitConverter.GetBytes(child.UnreadCount);
-        cells[Col(PropertyTags.Subfolders, PropertyType.Boolean)] = new[] { (byte)(HasSubfolders(child) ? 1 : 0) };
+        cells[Col(PropertyTags.Subfolders, PropertyType.Boolean)] = [(byte)(HasSubfolders(child) ? 1 : 0)];
         if (!string.IsNullOrEmpty(child.ContainerClass))
-            cells[Col(PropertyTags.ContainerClass, PropertyType.String)] = Utf16(child.ContainerClass!);
+            cells[Col(PropertyTags.ContainerClass, PropertyType.String)] = Utf16(child.ContainerClass);
         return cells;
     }
 
@@ -1345,7 +1336,7 @@ internal sealed partial class StoreWriter
         var tc = new TableContextBuilder();
         TableContext? table = node is { } n ? TableContext.Read(_copy!.Nodes.OpenNode(n)) : null;
         if (table != null) AddColumnsOf(tc, table);
-        AddColumns(tc, new[] { (PropertyTags.MessageClass, PropertyType.String), (PropertyTags.ReceiveFolderNid, PropertyType.Integer32) });
+        AddColumns(tc, [(PropertyTags.MessageClass, PropertyType.String), (PropertyTags.ReceiveFolderNid, PropertyType.Integer32)]);
 
         uint targetTag = Col(PropertyTags.ReceiveFolderNid, PropertyType.Integer32);
         var rowIds = new HashSet<uint>();
@@ -1401,7 +1392,7 @@ internal sealed partial class StoreWriter
         for (int i = 0; i + 4 <= list.Length; i += 4)
             if (!leftOut(BitConverter.ToUInt32(list, i)))
                 kept.AddRange(list.AsSpan(i, 4).ToArray());
-        Bid data = kept.Count > 0 ? DataTreeBuilder.Build(_ndb, kept.ToArray()) : NoBid;
+        Bid data = kept.Count > 0 ? DataTreeBuilder.Build(_ndb, [.. kept]) : NoBid;
         _ndb.AddNode(node.Nid, data, _copier.CopySubnodes(node.SubnodeBid), node.ParentNid);
     }
 }

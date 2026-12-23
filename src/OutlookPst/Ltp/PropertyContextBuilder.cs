@@ -21,7 +21,7 @@ internal sealed class PropertyContextBuilder
     private const byte PcKeySize = 2;   // cbKey: wPropId
     private const byte PcDataSize = 6;  // cbEnt: wPropType (2) + dwValueHnid (4)
 
-    private readonly List<Property> _properties = new List<Property>();
+    private readonly List<Property> _properties = [];
     private int _nextSubnodeIndex = 1;
 
     /// <summary>
@@ -36,7 +36,7 @@ internal sealed class PropertyContextBuilder
     /// <summary>Adds a property. Later additions with the same id overwrite earlier ones.</summary>
     public PropertyContextBuilder Add(Property property)
     {
-        if (property == null) throw new ArgumentNullException(nameof(property));
+        ArgumentNullException.ThrowIfNull(property);
         _properties.RemoveAll(p => p.PropId == property.PropId);
         _properties.Add(property);
         return this;

@@ -43,13 +43,11 @@ internal sealed class TableContextWriter
     }
 
     private readonly Column[] _columns;
-    private readonly ISink _sink;
     private readonly HeapOnNodeBuilder _hn;
     private readonly ushort[] _rgib = new ushort[4];
-    private readonly int _rowSize;
     private readonly int _cebSize;
     private readonly int _rowsPerBlock;
-    private readonly List<uint> _rowIds = new List<uint>();
+    private readonly List<uint> _rowIds = [];
 
     private byte[]? _rowBlock;     // the rows of the block being filled
     private int _rowsInBlock;
@@ -61,7 +59,7 @@ internal sealed class TableContextWriter
     /// <param name="sink">Takes the blocks.</param>
     public TableContextWriter(IReadOnlyList<(uint Tag, PropertyType Type)> columns, ISink sink)
     {
-        _sink = sink ?? throw new ArgumentNullException(nameof(sink));
+        Sink = sink ?? throw new ArgumentNullException(nameof(sink));
         _columns = new Column[columns.Count];
         for (int i = 0; i < columns.Count; i++)
         {
@@ -76,20 +74,20 @@ internal sealed class TableContextWriter
             };
         }
         AssignIbData();
-        _rowSize = _rgib[3];
+        RowSize = _rgib[3];
         _cebSize = (_columns.Length + 7) / 8;
-        _rowsPerBlock = BlockSize / _rowSize;
+        _rowsPerBlock = BlockSize / RowSize;
         _hn = new HeapOnNodeBuilder(TableContext.ClientSignature, sink.HeapBlock);
     }
 
     /// <summary>What takes the blocks.</summary>
-    public ISink Sink => _sink;
+    public ISink Sink { get; }
 
     /// <summary>The number of rows added.</summary>
     public int RowCount => _rowIds.Count;
 
     /// <summary>The size of a row in bytes.</summary>
-    public int RowSize => _rowSize;
+    public int RowSize { get; }
 
     private void AssignIbData()
     {
@@ -119,22 +117,22 @@ internal sealed class TableContextWriter
         if (_rowsInBlock == _rowsPerBlock)
         {
             // Another row follows, so the block that is full is not the last one.
-            _sink.RowBlock(_rowBlock!, last: false);
+            Sink.RowBlock(_rowBlock!, last: false);
             _rowBlocksHandedOn = true;
             _rowBlock = null;
             _rowsInBlock = 0;
         }
-        _rowBlock ??= new byte[_rowsPerBlock * _rowSize];
+        _rowBlock ??= new byte[_rowsPerBlock * RowSize];
 
         int rowIndex = _rowIds.Count;
-        var row = _rowBlock.AsSpan(_rowsInBlock * _rowSize, _rowSize);
+        var row = _rowBlock.AsSpan(_rowsInBlock * RowSize, RowSize);
         BitConverter.TryWriteBytes(row, rowId);
-        BitConverter.TryWriteBytes(row.Slice(4),
+        BitConverter.TryWriteBytes(row[4..],
             cells.TryGetValue(TableContextBuilder.TagLtpRowVer, out var version) && version != null && version.Length >= 4
                 ? BitConverter.ToUInt32(version, 0)
                 : (uint)rowIndex);
 
-        int cebOffset = _rowSize - _cebSize;
+        int cebOffset = RowSize - _cebSize;
         foreach (var column in _columns)
         {
             byte[]? data = null;
@@ -145,7 +143,7 @@ internal sealed class TableContextWriter
 
             if (column.InRow)
             {
-                data.AsSpan(0, Math.Min(data.Length, column.CbData)).CopyTo(row.Slice(column.IbData)); // the rest stays zero
+                data.AsSpan(0, Math.Min(data.Length, column.CbData)).CopyTo(row[column.IbData..]); // the rest stays zero
             }
             else
             {
@@ -153,14 +151,14 @@ internal sealed class TableContextWriter
                 if (data.Length > HeapOnNodeBuilder.MaxItemSize)
                 {
                     var nid = new Nid(NidType.Ltp, (uint)_nextSubnodeIndex++);
-                    _sink.LargeCell(nid, data);
+                    Sink.LargeCell(nid, data);
                     hnid = nid.Value;
                 }
                 else
                 {
                     hnid = _hn.Add(data).Value;
                 }
-                BitConverter.TryWriteBytes(row.Slice(column.IbData), hnid);
+                BitConverter.TryWriteBytes(row[column.IbData..], hnid);
             }
         }
 
@@ -184,7 +182,7 @@ internal sealed class TableContextWriter
         if (_rowIds.Count > 0)
         {
             byte[] rows = _rowBlock!;
-            if (_rowsInBlock < _rowsPerBlock) rows = rows.AsSpan(0, _rowsInBlock * _rowSize).ToArray();
+            if (_rowsInBlock < _rowsPerBlock) rows = rows.AsSpan(0, _rowsInBlock * RowSize).ToArray();
             if (!_rowBlocksHandedOn && rows.Length <= HeapOnNodeBuilder.MaxItemSize)
             {
                 hnidRows = _hn.Add(rows).Value;
@@ -192,7 +190,7 @@ internal sealed class TableContextWriter
             else
             {
                 var nid = new Nid(NidType.Ltp, (uint)_nextSubnodeIndex++);
-                _sink.RowBlock(rows, last: true);
+                Sink.RowBlock(rows, last: true);
                 rowMatrix = nid;
                 hnidRows = nid.Value;
             }
@@ -206,7 +204,7 @@ internal sealed class TableContextWriter
         var (recordsHid, idxLevels) = BthBuilder.Build(_hn, keys.Length, (index, record) =>
         {
             BitConverter.TryWriteBytes(record, (uint)(keys[index] >> 32));
-            BitConverter.TryWriteBytes(record.Slice(4), (uint)keys[index]);
+            BitConverter.TryWriteBytes(record[4..], (uint)keys[index]);
         }, cbKey: 4, cbEnt: 4);
         Hid bthHeaderHid = _hn.Add(BuildBthHeader(4, 4, idxLevels, recordsHid));
 

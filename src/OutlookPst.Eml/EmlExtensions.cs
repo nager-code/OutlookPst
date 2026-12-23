@@ -16,7 +16,7 @@ public static class EmlExtensions
     public static MessageItem AddEml(this FolderItem folder, byte[] eml,
         DateTime? receivedUtc = null, DateTime? sentUtc = null, PstMessageFlags? flags = null)
     {
-        if (folder == null) throw new ArgumentNullException(nameof(folder));
+        ArgumentNullException.ThrowIfNull(folder);
         var message = EmlMapper.ToMessageItem(eml, receivedUtc, sentUtc, flags);
         folder.AddMessage(message);
         return message;
@@ -30,8 +30,8 @@ public static class EmlExtensions
     public static MessageItem AddEmlFile(this FolderItem folder, string path,
         DateTime? receivedUtc = null, DateTime? sentUtc = null, PstMessageFlags? flags = null)
     {
-        if (folder == null) throw new ArgumentNullException(nameof(folder));
-        if (path == null) throw new ArgumentNullException(nameof(path));
+        ArgumentNullException.ThrowIfNull(folder);
+        ArgumentNullException.ThrowIfNull(path);
         var message = EmlMapper.ToMessageItem(File.ReadAllBytes(path), receivedUtc, sentUtc, flags, File.GetLastWriteTimeUtc(path));
         folder.AddMessage(message);
         return message;
@@ -45,7 +45,7 @@ public static class EmlExtensions
     public static void AddEml(this PstExportSession session, string folderPath, byte[] eml,
         DateTime? receivedUtc = null, DateTime? sentUtc = null, PstMessageFlags? flags = null)
     {
-        if (session == null) throw new ArgumentNullException(nameof(session));
+        ArgumentNullException.ThrowIfNull(session);
         session.AddMessage(folderPath, EmlMapper.ToMessageItem(eml, receivedUtc, sentUtc, flags));
     }
 
@@ -59,7 +59,7 @@ public static class EmlExtensions
     public static void AddEmlFile(this PstExportSession session, string folderPath, string path,
         DateTime? receivedUtc = null, DateTime? sentUtc = null, PstMessageFlags? flags = null)
     {
-        if (session == null) throw new ArgumentNullException(nameof(session));
+        ArgumentNullException.ThrowIfNull(session);
         session.AddMessage(folderPath, EmlMapper.ToMessageItemFromFile(path, receivedUtc, sentUtc, flags, EmlMapper.DefaultStreamThreshold));
     }
 
@@ -72,7 +72,7 @@ public static class EmlExtensions
         DateTime? receivedUtc = null, DateTime? sentUtc = null, PstMessageFlags? flags = null,
         CancellationToken cancellationToken = default)
     {
-        if (session == null) throw new ArgumentNullException(nameof(session));
+        ArgumentNullException.ThrowIfNull(session);
         return session.AddMessageAsync(folderPath, EmlMapper.ToMessageItemFromFile(path, receivedUtc, sentUtc, flags, EmlMapper.DefaultStreamThreshold),
             cancellationToken: cancellationToken);
     }
@@ -86,7 +86,7 @@ public static class EmlExtensions
         DateTime? receivedUtc = null, DateTime? sentUtc = null, PstMessageFlags? flags = null,
         CancellationToken cancellationToken = default)
     {
-        if (session == null) throw new ArgumentNullException(nameof(session));
+        ArgumentNullException.ThrowIfNull(session);
         return session.AddMessageAsync(folderPath, EmlMapper.ToMessageItem(eml, receivedUtc, sentUtc, flags),
             cancellationToken: cancellationToken);
     }

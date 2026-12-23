@@ -161,7 +161,7 @@ public sealed class PstMessage
     public IReadOnlyList<string> Categories =>
         TryGetNamedValue(Keywords, out var value) && ValueReader.Strings(value, Encoding) is { } categories
             ? categories
-            : Array.Empty<string>();
+            : [];
 
     /// <summary>
     /// The form in which the message was written (PidTagNativeBody). When the message does not say, the form of the
@@ -248,8 +248,8 @@ public sealed class PstMessage
     public IReadOnlyList<PstAddress> GetReplyTo()
     {
         var entries = ValueReader.Binary(Find(PropertyTags.ReplyRecipientEntries));
-        if (entries == null) return Array.Empty<PstAddress>();
-        var names = Text(PropertyTags.ReplyRecipientNames)?.Split(';') ?? Array.Empty<string>();
+        if (entries == null) return [];
+        var names = Text(PropertyTags.ReplyRecipientNames)?.Split(';') ?? [];
         var result = new List<PstAddress>();
         int index = 0;
         foreach (var entryId in ReadFlatEntryList(entries))
@@ -277,7 +277,7 @@ public sealed class PstMessage
     /// prefix (MS-OXCMSG 2.2.1.46).
     /// </summary>
     internal static string? CleanSubject(string? subject) =>
-        subject is { Length: >= 2 } && subject[0] == '\u0001' ? subject.Substring(2) : subject;
+        subject is { Length: >= 2 } && subject[0] == '\u0001' ? subject[2..] : subject;
 
     private IReadOnlyList<PstRecipient> ReadRecipients()
     {

@@ -17,8 +17,6 @@ public sealed class PstFolder
 {
     /// <summary>PidTagAttributeHidden: the folder is not shown to the user.</summary>
     private const ushort AttributeHidden = 0x10F4;
-
-    private PropertyContext? _properties;
     private PstFolder? _parent;
     private bool _endsAbove; // the folders above this one, as the file gives them, lead to an end
     private IReadOnlyList<PstFolder>? _folders;
@@ -41,7 +39,7 @@ public sealed class PstFolder
 
     /// <summary>The properties of the folder, for those the members of this class do not give.</summary>
     /// <exception cref="PstFormatException">The folder is damaged or missing.</exception>
-    public PropertyContext Properties => ValueReader.Once(ref _properties, this, static folder => folder.ReadProperties());
+    public PropertyContext Properties => ValueReader.Once(ref field, this, static folder => folder.ReadProperties());
 
     /// <summary>The name of the folder (PidTagDisplayName), or an empty string.</summary>
     public string Name => ValueReader.String(Find(PropertyTags.DisplayName), Store.AnsiEncoding) ?? string.Empty;

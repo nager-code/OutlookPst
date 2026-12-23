@@ -17,11 +17,11 @@ internal static class HeaderReader
         if (bytes.Length < HeaderLayout.AnsiSize || BinaryPrimitives.ReadUInt32LittleEndian(bytes) != PstConstants.Magic)
             throw new PstFormatException("The file is not a PST or OST file: it does not start with \"!BDN\".");
 
-        ushort magicClient = BinaryPrimitives.ReadUInt16LittleEndian(bytes.Slice(HeaderLayout.MagicClient));
+        ushort magicClient = BinaryPrimitives.ReadUInt16LittleEndian(bytes[HeaderLayout.MagicClient..]);
         if (magicClient != PstConstants.MagicClient && magicClient != MagicClientOst)
             throw new PstFormatException($"The file is not a PST or OST file: its client signature is 0x{magicClient:X4}.");
 
-        ushort version = BinaryPrimitives.ReadUInt16LittleEndian(bytes.Slice(HeaderLayout.Version));
+        ushort version = BinaryPrimitives.ReadUInt16LittleEndian(bytes[HeaderLayout.Version..]);
         PstFormat format = version switch
         {
             14 or 15 => PstFormat.Ansi,
@@ -34,10 +34,10 @@ internal static class HeaderReader
 
         if (verifyChecksums)
         {
-            if (HeaderLayout.ComputePartialCrc(bytes) != BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(HeaderLayout.PartialCrc)))
+            if (HeaderLayout.ComputePartialCrc(bytes) != BinaryPrimitives.ReadUInt32LittleEndian(bytes[HeaderLayout.PartialCrc..]))
                 throw new PstFormatException("The header of the file is damaged: its checksum does not match.", 0);
             if (format != PstFormat.Ansi &&
-                HeaderLayout.ComputeFullCrc(bytes) != BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(HeaderLayout.FullCrc)))
+                HeaderLayout.ComputeFullCrc(bytes) != BinaryPrimitives.ReadUInt32LittleEndian(bytes[HeaderLayout.FullCrc..]))
                 throw new PstFormatException("The header of the file is damaged: its full checksum does not match.", 0);
         }
 
@@ -46,25 +46,25 @@ internal static class HeaderReader
             Format = format,
             IsOst = magicClient == MagicClientOst,
             Version = version,
-            ClientVersion = BinaryPrimitives.ReadUInt16LittleEndian(bytes.Slice(HeaderLayout.ClientVersion)),
+            ClientVersion = BinaryPrimitives.ReadUInt16LittleEndian(bytes[HeaderLayout.ClientVersion..]),
         };
 
         var layout = FormatLayout.For(format);
         int rgnidOffset, rootOffset, cryptOffset;
         if (format == PstFormat.Ansi)
         {
-            header.BidNextB = BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(HeaderLayout.AnsiNextBlockId));
-            header.BidNextP = BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(HeaderLayout.AnsiNextPageId));
-            header.DwUnique = BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(HeaderLayout.AnsiUnique));
+            header.BidNextB = BinaryPrimitives.ReadUInt32LittleEndian(bytes[HeaderLayout.AnsiNextBlockId..]);
+            header.BidNextP = BinaryPrimitives.ReadUInt32LittleEndian(bytes[HeaderLayout.AnsiNextPageId..]);
+            header.DwUnique = BinaryPrimitives.ReadUInt32LittleEndian(bytes[HeaderLayout.AnsiUnique..]);
             rgnidOffset = HeaderLayout.AnsiRgnid;
             rootOffset = HeaderLayout.AnsiRoot;
             cryptOffset = HeaderLayout.AnsiCryptMethod;
         }
         else
         {
-            header.BidNextP = BinaryPrimitives.ReadUInt64LittleEndian(bytes.Slice(HeaderLayout.NextPageId));
-            header.DwUnique = BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(HeaderLayout.Unique));
-            header.BidNextB = BinaryPrimitives.ReadUInt64LittleEndian(bytes.Slice(HeaderLayout.NextBlockId));
+            header.BidNextP = BinaryPrimitives.ReadUInt64LittleEndian(bytes[HeaderLayout.NextPageId..]);
+            header.DwUnique = BinaryPrimitives.ReadUInt32LittleEndian(bytes[HeaderLayout.Unique..]);
+            header.BidNextB = BinaryPrimitives.ReadUInt64LittleEndian(bytes[HeaderLayout.NextBlockId..]);
             rgnidOffset = HeaderLayout.Rgnid;
             rootOffset = HeaderLayout.Root;
             cryptOffset = HeaderLayout.CryptMethod;
@@ -72,18 +72,18 @@ internal static class HeaderReader
 
         var rgnid = new uint[32];
         for (int i = 0; i < rgnid.Length; i++)
-            rgnid[i] = BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(rgnidOffset + 4 * i));
+            rgnid[i] = BinaryPrimitives.ReadUInt32LittleEndian(bytes[(rgnidOffset + 4 * i)..]);
         header.Rgnid = rgnid;
 
         // ROOT: dwReserved, ibFileEof, ibAMapLast, cbAMapFree, cbPMapFree, BREFNBT, BREFBBT, fAMapValid.
         int w = layout.BidSize;
-        var root = bytes.Slice(rootOffset + 4);
+        var root = bytes[(rootOffset + 4)..];
         header.IbFileEof = layout.ReadId(root);
-        header.IbAMapLast = layout.ReadId(root.Slice(w));
-        header.CbAMapFree = layout.ReadId(root.Slice(2 * w));
-        header.CbPMapFree = layout.ReadId(root.Slice(3 * w));
-        header.BrefNbt = layout.ReadBref(root.Slice(4 * w));
-        header.BrefBbt = layout.ReadBref(root.Slice(4 * w + layout.BrefSize));
+        header.IbAMapLast = layout.ReadId(root[w..]);
+        header.CbAMapFree = layout.ReadId(root[(2 * w)..]);
+        header.CbPMapFree = layout.ReadId(root[(3 * w)..]);
+        header.BrefNbt = layout.ReadBref(root[(4 * w)..]);
+        header.BrefBbt = layout.ReadBref(root[(4 * w + layout.BrefSize)..]);
         header.AMapValid = root[4 * w + 2 * layout.BrefSize];
 
         byte crypt = bytes[cryptOffset];

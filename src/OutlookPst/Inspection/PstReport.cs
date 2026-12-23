@@ -365,7 +365,7 @@ public sealed class PstReportContent
     public IReadOnlyDictionary<string, int> MessagesByClass { get; internal set; } = new Dictionary<string, int>();
 
     /// <summary>The folders, in the order of their paths.</summary>
-    public IReadOnlyList<PstReportFolder> Folders { get; internal set; } = Array.Empty<PstReportFolder>();
+    public IReadOnlyList<PstReportFolder> Folders { get; internal set; } = [];
 
     /// <summary>The named properties the store defines.</summary>
     public int NamedPropertyCount { get; internal set; }
@@ -411,7 +411,7 @@ public sealed class PstReport
     /// <exception cref="OperationCanceledException">The report was stopped through <see cref="PstReportOptions.CancellationToken"/>.</exception>
     public static PstReport Create(string path, PstReportOptions? options = null)
     {
-        if (path == null) throw new ArgumentNullException(nameof(path));
+        ArgumentNullException.ThrowIfNull(path);
         // FileShare.Read: a writer cannot change the file under the report, so its result and hash match one file.
         // Without the reader's own checks: the report makes them itself, and goes on where the reader would stop.
         using var pst = PstFile.Open(path, System.IO.FileShare.Read, new PstReadOptions { VerifyChecksums = false });
@@ -426,7 +426,7 @@ public sealed class PstReport
     /// <exception cref="OperationCanceledException">The report was stopped through <see cref="PstReportOptions.CancellationToken"/>.</exception>
     public static PstReport Create(PstFile pst, PstReportOptions? options = null)
     {
-        if (pst == null) throw new ArgumentNullException(nameof(pst));
+        ArgumentNullException.ThrowIfNull(pst);
         return new PstInspector(pst, options ?? new PstReportOptions()).Run();
     }
 
@@ -458,7 +458,7 @@ public sealed class PstReport
     /// What was found, the gravest first. At most <see cref="PstReportOptions.MaxFindingsPerCode"/> of a kind are
     /// listed; <see cref="FindingCounts"/> counts them all.
     /// </summary>
-    public IReadOnlyList<PstFinding> Findings { get; internal set; } = Array.Empty<PstFinding>();
+    public IReadOnlyList<PstFinding> Findings { get; internal set; } = [];
 
     /// <summary>How many findings there are of each kind (<see cref="PstFinding.Code"/>).</summary>
     public IReadOnlyDictionary<string, int> FindingCounts { get; internal set; } = new Dictionary<string, int>();
@@ -485,7 +485,7 @@ public sealed class PstReport
     /// </remarks>
     public void WriteTo(TextWriter writer)
     {
-        if (writer == null) throw new ArgumentNullException(nameof(writer));
+        ArgumentNullException.ThrowIfNull(writer);
         var inv = CultureInfo.InvariantCulture;
         void Line(string name, string? value) => writer.WriteLine("  " + (name + ":").PadRight(30) + (value == null ? "-" : Printable(value)));
         string N(long value) => value.ToString("N0", inv);
@@ -629,7 +629,7 @@ public sealed class PstReport
     /// <summary>Writes the report as one JSON object.</summary>
     public void WriteJson(Utf8JsonWriter json)
     {
-        if (json == null) throw new ArgumentNullException(nameof(json));
+        ArgumentNullException.ThrowIfNull(json);
         void Time(string name, DateTime? value)
         {
             if (value is { } t) json.WriteString(name, t.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture));

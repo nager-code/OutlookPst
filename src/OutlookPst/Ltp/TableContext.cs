@@ -234,7 +234,7 @@ public sealed class TableContext
         {
             if (size > column.Size)
                 throw new PstFormatException($"The file is damaged: the cells of {tag} in the table of {Node} are {column.Size} bytes.");
-            return new PropertyValue(tag, cell.Slice(0, size), Node);
+            return new PropertyValue(tag, cell[..size], Node);
         }
         if (column.Size != 4)
             throw new PstFormatException($"The file is damaged: the cells of {tag} in the table of {Node} are {column.Size} bytes, not a reference.");

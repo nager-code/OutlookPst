@@ -32,7 +32,7 @@ public sealed class NdbReader
     private const byte SubnodeListType = 0x02;
 
     private readonly PstSource _source;
-    private readonly LruCache<long, byte[]> _pages = new LruCache<long, byte[]>(PageCacheCapacity);
+    private readonly LruCache<long, byte[]> _pages = new(PageCacheCapacity);
 
     internal NdbReader(PstSource source, PstReadOptions options)
     {
@@ -89,7 +89,7 @@ public sealed class NdbReader
 
     /// <summary>Opens a node from its entry in the node B-tree, as <see cref="EnumerateNodes"/> returns them.</summary>
     public Node OpenNode(NodeEntry entry) =>
-        new Node(this, entry.Nid, entry.DataBid, entry.SubnodeBid, entry.ParentNid, isSubnode: false);
+        new(this, entry.Nid, entry.DataBid, entry.SubnodeBid, entry.ParentNid, isSubnode: false);
 
     /// <summary>Walks the node B-tree and returns every node in the order of the IDs.</summary>
     public IEnumerable<NodeEntry> EnumerateNodes()
@@ -158,11 +158,11 @@ public sealed class NdbReader
     public NodeData ReadData(Bid bid)
     {
         if (bid.Value == 0)
-            return new NodeData(this, Array.Empty<BlockEntry>(), 0);
+            return new NodeData(this, [], 0);
 
         var top = FindBlock(bid);
         if (!top.Bid.IsInternal)
-            return new NodeData(this, new[] { top }, top.Size);
+            return new NodeData(this, [top], top.Size);
 
         var lists = ReadDataLists(top);
         long total = 0;
@@ -341,7 +341,7 @@ public sealed class NdbReader
             bref = Layout.ReadBref(page.AsSpan(child * info.EntrySize + Layout.BidSize));
             expectedLevel = info.Level - 1;
         }
-        page = Array.Empty<byte>();
+        page = [];
         entryOffset = -1;
         return false;
     }
@@ -506,9 +506,9 @@ public sealed class NdbReader
         int w = Layout.BidSize;
         return new NodeEntry(
             new Nid((uint)Layout.ReadId(e)),
-            new Bid(Layout.ReadId(e.Slice(w))),
-            new Bid(Layout.ReadId(e.Slice(2 * w))),
-            new Nid(BinaryPrimitives.ReadUInt32LittleEndian(e.Slice(3 * w))));
+            new Bid(Layout.ReadId(e[w..])),
+            new Bid(Layout.ReadId(e[(2 * w)..])),
+            new Nid(BinaryPrimitives.ReadUInt32LittleEndian(e[(3 * w)..])));
     }
 
     internal BlockEntry ParseBlockEntry(ReadOnlySpan<byte> e)
@@ -517,17 +517,17 @@ public sealed class NdbReader
         var bref = Layout.ReadBref(e);
         if (bref.Ib > long.MaxValue)
             throw new PstFormatException($"The file is damaged: block {bref.Bid} lies at 0x{bref.Ib:X}, beyond any file");
-        var rest = e.Slice(Layout.BrefSize);
+        var rest = e[Layout.BrefSize..];
         int stored = BinaryPrimitives.ReadUInt16LittleEndian(rest);
         int size = stored;
         int refCountOffset = 2;
         if (Layout.HasCompressedBlocks)
         {
-            size = BinaryPrimitives.ReadUInt16LittleEndian(rest.Slice(2));
+            size = BinaryPrimitives.ReadUInt16LittleEndian(rest[2..]);
             refCountOffset = 4;
         }
         return new BlockEntry(bref.Bid, (long)bref.Ib, stored, size,
-            BinaryPrimitives.ReadUInt16LittleEndian(rest.Slice(refCountOffset)));
+            BinaryPrimitives.ReadUInt16LittleEndian(rest[refCountOffset..]));
     }
 
     // BLOCKTRAILER (MS-PST 2.2.2.8.1): cb, wSig, then dwCRC and bid (Unicode) or bid and dwCRC (ANSI); 4 KB pages
@@ -550,10 +550,10 @@ public sealed class NdbReader
     private (int Cb, ushort Signature, uint Crc, ulong Bid) ReadBlockTrailer(ReadOnlySpan<byte> trailer)
     {
         int cb = BinaryPrimitives.ReadUInt16LittleEndian(trailer);
-        ushort signature = BinaryPrimitives.ReadUInt16LittleEndian(trailer.Slice(2));
+        ushort signature = BinaryPrimitives.ReadUInt16LittleEndian(trailer[2..]);
         return Layout.Format == PstFormat.Ansi
-            ? (cb, signature, BinaryPrimitives.ReadUInt32LittleEndian(trailer.Slice(8)), BinaryPrimitives.ReadUInt32LittleEndian(trailer.Slice(4)))
-            : (cb, signature, BinaryPrimitives.ReadUInt32LittleEndian(trailer.Slice(4)), BinaryPrimitives.ReadUInt64LittleEndian(trailer.Slice(8)));
+            ? (cb, signature, BinaryPrimitives.ReadUInt32LittleEndian(trailer[8..]), BinaryPrimitives.ReadUInt32LittleEndian(trailer[4..]))
+            : (cb, signature, BinaryPrimitives.ReadUInt32LittleEndian(trailer[4..]), BinaryPrimitives.ReadUInt64LittleEndian(trailer[8..]));
     }
 
     /// <summary>
@@ -653,13 +653,13 @@ public sealed class NdbReader
             var nid = new Nid((uint)Layout.ReadId(e));
             if (level == 0)
             {
-                var sl = new SlEntry(nid, new Bid(Layout.ReadId(e.Slice(w))), new Bid(Layout.ReadId(e.Slice(2 * w))));
+                var sl = new SlEntry(nid, new Bid(Layout.ReadId(e[w..])), new Bid(Layout.ReadId(e[(2 * w)..])));
                 if (!into.TryAdd(nid, sl))
                     throw new PstFormatException($"The file is damaged: subnode {nid} is listed twice", entry.Offset);
             }
             else
             {
-                ReadSubnodeBlock(FindBlock(new Bid(Layout.ReadId(e.Slice(w)))), into, allowIntermediate: false);
+                ReadSubnodeBlock(FindBlock(new Bid(Layout.ReadId(e[w..]))), into, allowIntermediate: false);
             }
         }
     }

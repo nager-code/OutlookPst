@@ -41,42 +41,24 @@ internal sealed class NdbUpdater : NdbOutput
         public NbtLeafEntry New;
     }
 
-    private sealed class NewBlock
+    private sealed class NewBlock(Bid bid, long offset, int size, int span, byte[]? listData)
     {
-        public NewBlock(Bid bid, long offset, int size, int span, byte[]? listData)
-        {
-            Bid = bid;
-            Offset = offset;
-            Size = size;
-            Span = span;
-            ListData = listData;
-        }
-
-        public readonly Bid Bid;
-        public readonly long Offset;
-        public readonly int Size, Span;
+        public readonly Bid Bid = bid;
+        public readonly long Offset = offset;
+        public readonly int Size = size, Span = span;
         // An internal block keeps its data, so the blocks it lists can lose their reference when it is given up.
-        public readonly byte[]? ListData;
+        public readonly byte[]? ListData = listData;
     }
 
     private enum UndoKind { Block, Reference, Node, KeptAsIs }
 
-    private readonly struct Undo
+    private readonly struct Undo(NdbUpdater.UndoKind kind, ulong key, int delta = 0, NdbUpdater.NodeChange? before = null, bool existed = false)
     {
-        public Undo(UndoKind kind, ulong key, int delta = 0, NodeChange? before = null, bool existed = false)
-        {
-            Kind = kind;
-            Key = key;
-            Delta = delta;
-            Before = before;
-            Existed = existed;
-        }
-
-        public readonly UndoKind Kind;
-        public readonly ulong Key;
-        public readonly int Delta;
-        public readonly NodeChange? Before;
-        public readonly bool Existed;
+        public readonly UndoKind Kind = kind;
+        public readonly ulong Key = key;
+        public readonly int Delta = delta;
+        public readonly NodeChange? Before = before;
+        public readonly bool Existed = existed;
     }
 
     private enum Phase { Open, Committed, Failed }
@@ -89,14 +71,14 @@ internal sealed class NdbUpdater : NdbOutput
     private readonly SpaceMap _space;
     // The blocks the file counts too few references for, with the counts they should have; null when not counted.
     private readonly Dictionary<ulong, (BlockEntry Entry, int Count)>? _tooLow;
-    private readonly Dictionary<ulong, NewBlock> _newBlocks = new Dictionary<ulong, NewBlock>();
-    private readonly Dictionary<ulong, int> _references = new Dictionary<ulong, int>();
+    private readonly Dictionary<ulong, NewBlock> _newBlocks = [];
+    private readonly Dictionary<ulong, int> _references = [];
     // The nodes this change writes, deletes or gives another parent. A node that stays as it is, which in a large
     // file is nearly every node, is only noted in _keptAsIs.
-    private readonly Dictionary<uint, NodeChange> _nodes = new Dictionary<uint, NodeChange>();
-    private readonly NidSet _keptAsIs = new NidSet();
+    private readonly Dictionary<uint, NodeChange> _nodes = [];
+    private readonly NidSet _keptAsIs = new();
     // What was done since the last mark, to undo it; nothing is noted before the first mark.
-    private readonly List<Undo> _undo = new List<Undo>();
+    private readonly List<Undo> _undo = [];
     private int _markSerial;
     private readonly uint[] _rgnid;
     private ulong _nextBlockBid;
@@ -210,7 +192,7 @@ internal sealed class NdbUpdater : NdbOutput
     /// <inheritdoc/>
     public override Bid AddBlock(byte[] data, bool isInternal = false)
     {
-        if (data == null) throw new ArgumentNullException(nameof(data));
+        ArgumentNullException.ThrowIfNull(data);
         CheckOpen();
         if (data.Length > PstConstants.MaxBlockDataSize)
             throw new ArgumentException($"A block holds at most {PstConstants.MaxBlockDataSize} bytes.", nameof(data));
@@ -285,7 +267,7 @@ internal sealed class NdbUpdater : NdbOutput
     /// <summary>Deletes the nodes of <paramref name="nodes"/> this change neither kept, wrote nor deleted.</summary>
     public void DeleteUntouched(IEnumerable<NodeEntry> nodes)
     {
-        if (nodes == null) throw new ArgumentNullException(nameof(nodes));
+        ArgumentNullException.ThrowIfNull(nodes);
         CheckOpen();
         foreach (var node in nodes)
             if (!_nodes.ContainsKey(node.Nid.Value) && !_keptAsIs.Contains(node.Nid.Value))
@@ -343,7 +325,8 @@ internal sealed class NdbUpdater : NdbOutput
     }
 
     private static NodeChange Copy(NodeChange change) =>
-        new NodeChange { Old = change.Old, State = change.State, New = change.New };
+        new()
+        { Old = change.Old, State = change.State, New = change.New };
 
     // The blocks a node refers to now lose that reference: those of the file, or those written for it in this change.
     private void ReleaseCurrent(NodeChange change)
@@ -370,16 +353,10 @@ internal sealed class NdbUpdater : NdbOutput
         return new NdbMark(new UpdateMark(this, ++_markSerial));
     }
 
-    private sealed class UpdateMark
+    private sealed class UpdateMark(NdbUpdater owner, int serial)
     {
-        public UpdateMark(NdbUpdater owner, int serial)
-        {
-            Owner = owner;
-            Serial = serial;
-        }
-
-        public readonly NdbUpdater Owner;
-        public readonly int Serial;
+        public readonly NdbUpdater Owner = owner;
+        public readonly int Serial = serial;
     }
 
     /// <inheritdoc/>
@@ -418,7 +395,7 @@ internal sealed class NdbUpdater : NdbOutput
     private sealed class NidSet
     {
         private const int PageBits = 9;
-        private readonly Dictionary<uint, ulong[]> _pages = new Dictionary<uint, ulong[]>();
+        private readonly Dictionary<uint, ulong[]> _pages = [];
 
         // An ID is a type in its 5 lowest bits and an index above them: the page is named by the type and the
         // index without its 9 lowest bits.
@@ -679,7 +656,7 @@ internal sealed class NdbUpdater : NdbOutput
     // space is given up only if the block is where its entry says (see ResolveReferences).
     private IEnumerable<ulong> Listed(ulong key, Dictionary<ulong, BlockEntry> known)
     {
-        if ((key & Bid.InternalMask) == 0) return Array.Empty<ulong>();
+        if ((key & Bid.InternalMask) == 0) return [];
         byte[] data;
         try
         {
@@ -687,7 +664,7 @@ internal sealed class NdbUpdater : NdbOutput
         }
         catch (PstFormatException)
         {
-            return Array.Empty<ulong>();
+            return [];
         }
         return ListedIn(data);
     }

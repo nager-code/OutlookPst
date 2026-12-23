@@ -29,11 +29,9 @@ public sealed class PstReadOptions
     /// </summary>
     public long MaxValueLength
     {
-        get => _maxValueLength;
-        init => _maxValueLength = value > 0 ? value : throw new ArgumentOutOfRangeException(nameof(value), value, "The limit must be positive.");
-    }
-
-    private readonly long _maxValueLength = 256L * 1024 * 1024;
+        get;
+        init => field = value > 0 ? value : throw new ArgumentOutOfRangeException(nameof(value), value, "The limit must be positive.");
+    } = 256L * 1024 * 1024;
 
     /// <summary>
     /// The code page 8-bit strings (<see cref="Ltp.PropertyType.String8"/>) are decoded with when the caller gives

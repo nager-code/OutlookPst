@@ -46,8 +46,8 @@ public static class Pst
     /// <exception cref="IOException">The file cannot be written.</exception>
     public static void Write(string path, Action<FolderItem> compose, string storeDisplayName = "Personal Folders")
     {
-        if (path == null) throw new ArgumentNullException(nameof(path));
-        if (compose == null) throw new ArgumentNullException(nameof(compose));
+        ArgumentNullException.ThrowIfNull(path);
+        ArgumentNullException.ThrowIfNull(compose);
 
         using var store = new StoreWriter { StoreDisplayName = storeDisplayName };
         compose(store.IpmSubtree);

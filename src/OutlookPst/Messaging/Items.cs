@@ -99,7 +99,7 @@ public sealed class ContactItem : IPstItem
     /// <summary>Free-text notes (body).</summary>
     public string? Notes { get; set; }
     /// <summary>Categories.</summary>
-    public List<string> Categories { get; } = new List<string>();
+    public List<string> Categories { get; } = [];
 
     /// <inheritdoc/>
     public string? ContainerClass => ContainerClasses.Contacts;
@@ -139,7 +139,7 @@ public sealed class ContactItem : IPstItem
 
         m.NamedProperties.Add(NamedProperty.Text(PropertySets.Address, ItemsLids.FileUnder, fileAs));
         if (!string.IsNullOrEmpty(ImAddress))
-            m.NamedProperties.Add(NamedProperty.Text(PropertySets.Address, ItemsLids.InstantMessagingAddress, ImAddress!));
+            m.NamedProperties.Add(NamedProperty.Text(PropertySets.Address, ItemsLids.InstantMessagingAddress, ImAddress));
 
         // Each e-mail address has its own block of properties; the two "provider" properties tell
         // Outlook which of the three slots are in use.
@@ -150,7 +150,7 @@ public sealed class ContactItem : IPstItem
         if (slots.Count > 0)
         {
             m.NamedProperties.Add(NamedProperty.Numeric(PropertySets.Address, ItemsLids.AddressBookProviderEmailList, PropertyType.MultipleInteger32,
-                slots.SelectMany(s => BitConverter.GetBytes(s)).ToArray()));
+                [.. slots.SelectMany(s => BitConverter.GetBytes(s))]));
             m.NamedProperties.Add(NamedProperty.Int32(PropertySets.Address, ItemsLids.AddressBookProviderArrayType, slots.Sum(s => 1 << s)));
         }
 
@@ -197,13 +197,13 @@ public sealed class ContactItem : IPstItem
         // The block is: display name, (entry id), address type, address, original display name.
         m.NamedProperties.Add(NamedProperty.Text(PropertySets.Address, firstLid, displayName + " (" + address + ")"));
         m.NamedProperties.Add(NamedProperty.Text(PropertySets.Address, firstLid + 2, "SMTP"));
-        m.NamedProperties.Add(NamedProperty.Text(PropertySets.Address, firstLid + 3, address!));
-        m.NamedProperties.Add(NamedProperty.Text(PropertySets.Address, firstLid + 4, address!));
+        m.NamedProperties.Add(NamedProperty.Text(PropertySets.Address, firstLid + 3, address));
+        m.NamedProperties.Add(NamedProperty.Text(PropertySets.Address, firstLid + 4, address));
     }
 
     private static void AddNamedText(MessageItem m, uint lid, string? value)
     {
-        if (!string.IsNullOrEmpty(value)) m.NamedProperties.Add(NamedProperty.Text(PropertySets.Address, lid, value!));
+        if (!string.IsNullOrEmpty(value)) m.NamedProperties.Add(NamedProperty.Text(PropertySets.Address, lid, value));
     }
 
     // A day of the year is stored twice (MS-OXOCNTC 2.2.1.5): at 11:59 UTC, which is the same day nearly everywhere,
@@ -218,7 +218,7 @@ public sealed class ContactItem : IPstItem
 
     private static void AddText(List<Property> list, ushort tag, string? value)
     {
-        if (!string.IsNullOrEmpty(value)) list.Add(Property.Unicode(tag, value!));
+        if (!string.IsNullOrEmpty(value)) list.Add(Property.Unicode(tag, value));
     }
 }
 
@@ -299,7 +299,7 @@ public sealed class AppointmentItem : IPstItem
     /// <summary>Organizer's e-mail address.</summary>
     public string? OrganizerEmail { get; set; }
     /// <summary>The people and resources invited.</summary>
-    public List<AttendeeItem> Attendees { get; } = new List<AttendeeItem>();
+    public List<AttendeeItem> Attendees { get; } = [];
     /// <summary>The mailbox owner's answer to the meeting.</summary>
     public MeetingResponse Response { get; set; } = MeetingResponse.None;
     /// <summary>The meeting was cancelled.</summary>
@@ -309,7 +309,7 @@ public sealed class AppointmentItem : IPstItem
     /// <summary>Sensitivity.</summary>
     public PstSensitivity Sensitivity { get; set; } = PstSensitivity.Normal;
     /// <summary>Categories.</summary>
-    public List<string> Categories { get; } = new List<string>();
+    public List<string> Categories { get; } = [];
 
     /// <inheritdoc/>
     public string? ContainerClass => ContainerClasses.Appointments;
@@ -475,7 +475,7 @@ public sealed class TaskItem : IPstItem
     /// <summary>Sensitivity.</summary>
     public PstSensitivity Sensitivity { get; set; } = PstSensitivity.Normal;
     /// <summary>Categories.</summary>
-    public List<string> Categories { get; } = new List<string>();
+    public List<string> Categories { get; } = [];
 
     /// <inheritdoc/>
     public string? ContainerClass => ContainerClasses.Tasks;
@@ -567,11 +567,11 @@ public sealed class DistributionListItem : IPstItem
     /// <summary>The name of the list.</summary>
     public string Name { get; set; } = string.Empty;
     /// <summary>The members.</summary>
-    public List<DistributionListMember> Members { get; } = new List<DistributionListMember>();
+    public List<DistributionListMember> Members { get; } = [];
     /// <summary>Free-text notes (body).</summary>
     public string? Notes { get; set; }
     /// <summary>Categories.</summary>
-    public List<string> Categories { get; } = new List<string>();
+    public List<string> Categories { get; } = [];
 
     /// <inheritdoc/>
     public string? ContainerClass => ContainerClasses.Contacts;

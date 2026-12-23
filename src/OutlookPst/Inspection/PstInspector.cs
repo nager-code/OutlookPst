@@ -2,9 +2,9 @@ using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Globalization;
-using System.Runtime.CompilerServices;
 using System.IO;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using OutlookPst.Foundation;
 using OutlookPst.Ltp;
@@ -49,17 +49,17 @@ internal sealed class PstInspector
     private readonly NdbReader _reader;
     private readonly FormatLayout _layout;
     private readonly PstReportOptions _options;
-    private readonly PstReport _report = new PstReport();
-    private readonly List<PstFinding> _findings = new List<PstFinding>();
-    private readonly Dictionary<string, int> _counts = new Dictionary<string, int>(StringComparer.Ordinal);
-    private readonly List<NodeEntry> _nodes = new List<NodeEntry>();
-    private readonly List<BlockEntry> _blocks = new List<BlockEntry>();
+    private readonly PstReport _report = new();
+    private readonly List<PstFinding> _findings = [];
+    private readonly Dictionary<string, int> _counts = new(StringComparer.Ordinal);
+    private readonly List<NodeEntry> _nodes = [];
+    private readonly List<BlockEntry> _blocks = [];
     private readonly long _fileLength;
-    private int[] _references = Array.Empty<int>();
+    private int[] _references = [];
 
     // Which lists of subnodes each list of subnodes leads to: the lists of the subnodes it lists (SLBLOCK), or the
     // lists it is made of (SIBLOCK).
-    private readonly Dictionary<ulong, List<ulong>> _subnodeLists = new Dictionary<ulong, List<ulong>>();
+    private readonly Dictionary<ulong, List<ulong>> _subnodeLists = [];
     private byte[]? _used;      // one bit per 64-byte unit from FirstRegion on, in the order of the allocation maps
     private long _spaceEnd;     // where the space the maps cover ends
     private ulong _highestPageId;
@@ -98,10 +98,10 @@ internal sealed class PstInspector
         // The gravest first; findings of one kind together, in the order they were found.
         var firstOfCode = new Dictionary<string, int>(StringComparer.Ordinal);
         for (int i = 0; i < _findings.Count; i++) firstOfCode.TryAdd(_findings[i].Code, i);
-        _report.Findings = _findings
+        _report.Findings = [.. _findings
             .Select((finding, index) => (finding, index))
             .OrderByDescending(f => f.finding.Severity).ThenBy(f => firstOfCode[f.finding.Code]).ThenBy(f => f.index)
-            .Select(f => f.finding).ToList();
+            .Select(f => f.finding)];
         _report.FindingCounts = _counts;
         return _report;
     }
@@ -127,12 +127,9 @@ internal sealed class PstInspector
 
     /// <summary>A message of a finding, formatted in the invariant culture.</summary>
     [InterpolatedStringHandler]
-    internal ref struct InvariantMessage
+    internal ref struct InvariantMessage(int literalLength, int formattedCount)
     {
-        private DefaultInterpolatedStringHandler _inner;
-
-        public InvariantMessage(int literalLength, int formattedCount) =>
-            _inner = new DefaultInterpolatedStringHandler(literalLength, formattedCount, CultureInfo.InvariantCulture);
+        private DefaultInterpolatedStringHandler _inner = new(literalLength, formattedCount, CultureInfo.InvariantCulture);
 
         public void AppendLiteral(string value) => _inner.AppendLiteral(value);
 
@@ -653,18 +650,18 @@ internal sealed class PstInspector
     private bool CheckBlock(BlockEntry entry, ulong key, ReadOnlySpan<byte> stored, ReadOnlySpan<byte> trailer)
     {
         int cb = BinaryPrimitives.ReadUInt16LittleEndian(trailer);
-        ushort signature = BinaryPrimitives.ReadUInt16LittleEndian(trailer.Slice(2));
+        ushort signature = BinaryPrimitives.ReadUInt16LittleEndian(trailer[2..]);
         uint crc;
         ulong bid;
         if (_layout.Format == PstFormat.Ansi)
         {
-            bid = BinaryPrimitives.ReadUInt32LittleEndian(trailer.Slice(4));
-            crc = BinaryPrimitives.ReadUInt32LittleEndian(trailer.Slice(8));
+            bid = BinaryPrimitives.ReadUInt32LittleEndian(trailer[4..]);
+            crc = BinaryPrimitives.ReadUInt32LittleEndian(trailer[8..]);
         }
         else
         {
-            crc = BinaryPrimitives.ReadUInt32LittleEndian(trailer.Slice(4));
-            bid = BinaryPrimitives.ReadUInt64LittleEndian(trailer.Slice(8));
+            crc = BinaryPrimitives.ReadUInt32LittleEndian(trailer[4..]);
+            bid = BinaryPrimitives.ReadUInt64LittleEndian(trailer[8..]);
         }
 
         bool intact = true;
@@ -747,11 +744,11 @@ internal sealed class PstInspector
             }
             else
             {
-                ulong id = _layout.ReadId(entry.Slice(w));
+                ulong id = _layout.ReadId(entry[w..]);
                 Refer(id, null, from);
                 if (data[1] == 0)
                 {
-                    id = _layout.ReadId(entry.Slice(2 * w));
+                    id = _layout.ReadId(entry[(2 * w)..]);
                     Refer(id, null, from);
                 }
 
@@ -762,7 +759,7 @@ internal sealed class PstInspector
 
     private void LeadsTo(ulong list, ulong next)
     {
-        if (!_subnodeLists.TryGetValue(list, out var lists)) _subnodeLists[list] = lists = new List<ulong>();
+        if (!_subnodeLists.TryGetValue(list, out var lists)) _subnodeLists[list] = lists = [];
         lists.Add(next);
     }
 
@@ -860,19 +857,18 @@ internal sealed class PstInspector
     // ---------------------------------------------------------------------------------------------------------------
     // Content
 
-    private sealed class FolderInfo
+    private sealed class FolderInfo(NodeEntry node)
     {
-        public FolderInfo(NodeEntry node) => Node = node;
-        public NodeEntry Node { get; }
+        public NodeEntry Node { get; } = node;
         public string Name = "?";
         public string? Path;
         public int Count;
         public int Unread;
         public bool Read;
         public bool HomePage;
-        public HashSet<uint> Listed = new HashSet<uint>();
+        public HashSet<uint> Listed = [];
         // The folders whose node names this one as their parent, in the order of the folders.
-        public readonly List<FolderInfo> Children = new List<FolderInfo>();
+        public readonly List<FolderInfo> Children = [];
         public PstReportFolder? Report;
     }
 
@@ -936,7 +932,7 @@ internal sealed class PstInspector
             ReadFolder(folder, folders, nodes, content, encoding);
         }
 
-        content.Folders = folders.Values.Select(f => f.Report!).OrderBy(f => f.Path, StringComparer.Ordinal).ToList();
+        content.Folders = [.. folders.Values.Select(f => f.Report!).OrderBy(f => f.Path, StringComparer.Ordinal)];
         content.FolderCount = folders.Values.Count(f => f.Node.Nid.Type == NidType.NormalFolder);
         content.SearchFolderCount = folders.Count - content.FolderCount;
 
@@ -1327,7 +1323,7 @@ internal sealed class PstInspector
 
     private static class Meanings
     {
-        private static readonly Dictionary<string, string> All = new Dictionary<string, string>(StringComparer.Ordinal)
+        private static readonly Dictionary<string, string> All = new(StringComparer.Ordinal)
         {
             ["report-incomplete"] = "A part of the file is damaged so that what depends on it could not be looked at. The values of that part are incomplete.",
             ["header-checksum"] = "The header was changed without its checksum, or was damaged. Outlook refuses such a file. A header edited by hand, for instance to point to an older state of the file, shows this unless the checksum was recomputed.",

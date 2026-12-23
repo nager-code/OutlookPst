@@ -131,16 +131,16 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
 
     // The standard-folder roles handed out so far. The consumer thread changes the list, under _manifestLock, so that
     // the manifest can be written from another thread.
-    private readonly List<(string Path, SpecialFolder Kind)> _specialFolders = new List<(string, SpecialFolder)>();
+    private readonly List<(string Path, SpecialFolder Kind)> _specialFolders = [];
     private long _bytesInFinishedParts;
     private long _bytesInLastFinishedPart;
-    private readonly List<ExportItemError> _failures = new List<ExportItemError>();
+    private readonly List<ExportItemError> _failures = [];
     // Where a resumable export remembers between runs which parts it finished and which roles its folders have; null
     // when it does not. The parts are those of this run and of the runs it continues: the file names them, so parts
     // an earlier export left at the same place are never taken for parts of this one.
     private volatile string? _manifestFile;
-    private readonly List<(int Index, string Name)> _manifestParts = new List<(int, string)>();
-    private readonly object _manifestLock = new object();
+    private readonly List<(int Index, string Name)> _manifestParts = [];
+    private readonly Lock _manifestLock = new();
 
     /// <summary>
     /// When false (the default), an item that cannot be written, for instance because one of its
@@ -179,21 +179,21 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
     /// <summary>The items that could not be written so far and were left out.</summary>
     public IReadOnlyList<ExportItemError> Failures
     {
-        get { lock (_failures) return _failures.ToArray(); }
+        get { lock (_failures) return [.. _failures]; }
     }
     private volatile bool _currentPartCounted;
     private readonly Func<int, PstOutputStream> _openOutput; // creates the N-th part (1-based)
     private readonly Func<int, string> _partName;
     private readonly bool _ownsOutputs;
     private readonly bool _compress;
-    private readonly SemaphoreSlim _compressionGate = new SemaphoreSlim(1, 1); // one zip job at a time
-    private readonly List<Task> _compressionTasks = new List<Task>();
+    private readonly SemaphoreSlim _compressionGate = new(1, 1); // one zip job at a time
+    private readonly List<Task> _compressionTasks = [];
     private readonly long _maxBytes; // 0 = never split
     private readonly string _displayName;
     private readonly WorkQueue<WorkItem> _queue;             // bounded → backpressure (sync + async)
     // The single ordered writer runs on a thread of its own and completes this when it has stopped.
-    private readonly TaskCompletionSource<bool> _consumerDone = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-    private readonly List<PstPart> _parts = new List<PstPart>();
+    private readonly TaskCompletionSource<bool> _consumerDone = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly List<PstPart> _parts = [];
     private readonly IProgress<ExportProgress>? _progress;   // optional progress sink
     private readonly int _progressInterval;                  // report every N items
     private readonly bool _supportsCheckpoint;               // true when parts get distinct file names
@@ -218,7 +218,7 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
     private bool _storeHasSourceFolders;                     // the store is the copy or the file changed, not a later part
     // The folders of the file copied or changed that a path may start at (FolderPath.FromNid), with the paths they
     // have there, by which later parts, new stores, find them. Never changed after the constructor.
-    private readonly Dictionary<uint, string> _sourceFolderPaths = new Dictionary<uint, string>();
+    private readonly Dictionary<uint, string> _sourceFolderPaths = [];
     private volatile Exception? _fault;
     private int _completed;
 
@@ -282,18 +282,18 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
     /// rolls into numbered parts (<paramref name="path"/>, "name-002.ext", …) automatically rather than
     /// failing.</summary>
     public static PstExportSession Create(string path, PstExportOptions? options = null) =>
-        new PstExportSession(OpenPartAt(path), i => PartPath(path, i), ownsOutputs: true, options ?? PstExportOptions.Default);
+        new(OpenPartAt(path), i => PartPath(path, i), ownsOutputs: true, options ?? PstExportOptions.Default);
 
     // Test seam: a file-backed session that rolls at a caller-chosen (small) size, or whose files may fill fewer
     // regions, so the auto-roll behavior can be exercised without generating multiple gigabytes.
     internal static PstExportSession CreateWithAutoRoll(string path, long autoRollBytes, PstExportOptions? options = null,
         int regionLimit = PstConstants.MaxAMapRegions) =>
-        new PstExportSession(OpenPartAt(path), i => PartPath(path, i), ownsOutputs: true, options ?? PstExportOptions.Default,
+        new(OpenPartAt(path), i => PartPath(path, i), ownsOutputs: true, options ?? PstExportOptions.Default,
             autoRollBytes: autoRollBytes, regionLimit: regionLimit);
 
     // Test seam: a session over outputs the test makes, which it owns as it owns the files it makes itself.
     internal static PstExportSession CreateOver(Func<int, PstOutputStream> openOutput, Func<int, string> partName) =>
-        new PstExportSession(openOutput, partName, ownsOutputs: true, PstExportOptions.Default);
+        new(openOutput, partName, ownsOutputs: true, PstExportOptions.Default);
 
     /// <summary>
     /// Creates a session that writes a copy of <paramref name="source"/> to <paramref name="path"/> and adds the
@@ -326,8 +326,8 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
     // Test seam: a copy whose files may fill fewer regions.
     internal static PstExportSession CreateCopyWithRegionLimit(PstFile source, string path, PstCopyOptions? options, int regionLimit)
     {
-        if (source == null) throw new ArgumentNullException(nameof(source));
-        if (path == null) throw new ArgumentNullException(nameof(path));
+        ArgumentNullException.ThrowIfNull(source);
+        ArgumentNullException.ThrowIfNull(path);
         // Writing the copy over the file it is read from would destroy both. A file can have more than one name: a
         // path through a link, a second link to it, a short name, a folder mounted twice. Names that differ only in
         // links are refused here; for the others, OpenCopyPart cannot take the file while the source has it open.
@@ -402,7 +402,7 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
             string root = Path.GetPathRoot(full) ?? string.Empty;
             string resolved = root;
             bool followed = false;
-            foreach (string name in full.Substring(root.Length).Split(
+            foreach (string name in full[root.Length..].Split(
                          [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries))
             {
                 string next = Path.Combine(resolved, name);
@@ -461,7 +461,7 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
     // Test seam: the tests put a target in place that stops writing at a chosen point, as a crash would.
     internal static PstExportSession Update(string path, PstUpdateOptions? options, Func<SafeFileHandle, UpdateTarget> openTarget)
     {
-        if (path == null) throw new ArgumentNullException(nameof(path));
+        ArgumentNullException.ThrowIfNull(path);
         var inPlace = InPlaceFile.Open(Path.GetFullPath(path), openTarget, options?.VerifyReferenceCounts ?? false);
         try
         {
@@ -537,7 +537,7 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
     /// </exception>
     public static PstExportSession Create(Stream output, PstExportOptions? options = null)
     {
-        if (output == null) throw new ArgumentNullException(nameof(output));
+        ArgumentNullException.ThrowIfNull(output);
         options ??= PstExportOptions.Default;
         if (options.Compress)
             throw new ArgumentException("Only an export to files can be compressed, not one to a stream of the caller.", nameof(options));
@@ -712,7 +712,7 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
     /// <summary>Queues a fully-built message into <paramref name="folderPath"/>. Thread-safe; blocks if the queue is full.</summary>
     public void AddMessage(string folderPath, MessageItem item, string? containerClass = null)
     {
-        if (item == null) throw new ArgumentNullException(nameof(item));
+        ArgumentNullException.ThrowIfNull(item);
         Enqueue(new WorkItem { FolderPath = folderPath, Item = item, ContainerClass = containerClass });
     }
 
@@ -732,7 +732,7 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
     /// items, has a role or is a folder of the file copied or changed; so does Deleted Items. Thread-safe.
     /// </summary>
     public void EnsureFolder(string folderPath, string? containerClass = null) =>
-        Enqueue(new WorkItem { FolderPath = folderPath, Item = null!, ContainerClass = containerClass });
+        Enqueue(new WorkItem { FolderPath = folderPath, Item = null, ContainerClass = containerClass });
 
     // ----- async producers (await backpressure; cancellable) -----
 
@@ -741,16 +741,16 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
     /// (creating the folder if needed), in this part and in every later one. Thread-safe.
     /// </summary>
     public void SetSpecialFolder(string folderPath, SpecialFolder kind) =>
-        Enqueue(new WorkItem { FolderPath = folderPath, Item = null!, Special = kind });
+        Enqueue(new WorkItem { FolderPath = folderPath, Item = null, Special = kind });
 
     /// <summary>Awaitable counterpart to <see cref="SetSpecialFolder"/>. Thread-safe.</summary>
     public Task SetSpecialFolderAsync(string folderPath, SpecialFolder kind, CancellationToken cancellationToken) =>
-        EnqueueAsync(new WorkItem { FolderPath = folderPath, Item = null!, Special = kind }, cancellationToken);
+        EnqueueAsync(new WorkItem { FolderPath = folderPath, Item = null, Special = kind }, cancellationToken);
 
     /// <summary>Awaitably queues a message, awaiting free queue space instead of blocking. Thread-safe.</summary>
     public Task AddMessageAsync(string folderPath, MessageItem item, string? containerClass = null, CancellationToken cancellationToken = default)
     {
-        if (item == null) throw new ArgumentNullException(nameof(item));
+        ArgumentNullException.ThrowIfNull(item);
         return EnqueueAsync(new WorkItem { FolderPath = folderPath, Item = item, ContainerClass = containerClass }, cancellationToken);
     }
 
@@ -763,7 +763,7 @@ public sealed class PstExportSession : IDisposable, IAsyncDisposable
 
     /// <summary>Awaitably pre-creates a folder and sets its container class. Thread-safe.</summary>
     public Task EnsureFolderAsync(string folderPath, string? containerClass = null, CancellationToken cancellationToken = default) =>
-        EnqueueAsync(new WorkItem { FolderPath = folderPath, Item = null!, ContainerClass = containerClass }, cancellationToken);
+        EnqueueAsync(new WorkItem { FolderPath = folderPath, Item = null, ContainerClass = containerClass }, cancellationToken);
 
     // ----- checkpointing (durable part boundaries for crash resilience) -----
 

@@ -13,9 +13,9 @@ internal static class EntryId
     // The provider id that marks an entry id as a "one-off": an address that stands on its own
     // instead of pointing into an address book (MS-OXCDATA 2.2.5.1).
     private static readonly byte[] OneOffProvider =
-    {
+    [
         0x81, 0x2B, 0x1F, 0xA4, 0xBE, 0xA3, 0x10, 0x19, 0x9D, 0x6E, 0x00, 0xDD, 0x01, 0x0F, 0x54, 0x02,
-    };
+    ];
 
     /// <summary>
     /// Builds a one-off EntryID for an address: what Outlook uses to reply to, or look up, someone who

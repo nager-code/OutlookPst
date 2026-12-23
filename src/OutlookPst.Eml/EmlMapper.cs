@@ -85,7 +85,7 @@ public static class EmlMapper
     // fileTime: the time the file of the message was written, for a message that has no other.
     internal static MessageItem ToMessageItem(byte[] eml, DateTime? receivedUtc, DateTime? sentUtc, PstMessageFlags? flags, DateTime? fileTime)
     {
-        if (eml == null) throw new ArgumentNullException(nameof(eml));
+        ArgumentNullException.ThrowIfNull(eml);
         using var stream = new MemoryStream(eml);
         var mime = MimeMessage.Load(Options, stream);
         return ToMessageItem(mime, receivedUtc, sentUtc, flags, depth: 0, fileTime);
@@ -98,7 +98,7 @@ public static class EmlMapper
     /// <exception cref="ArgumentNullException"><paramref name="mime"/> is null.</exception>
     public static MessageItem ToMessageItem(MimeMessage mime, DateTime? receivedUtc = null, DateTime? sentUtc = null, PstMessageFlags? flags = null)
     {
-        if (mime == null) throw new ArgumentNullException(nameof(mime));
+        ArgumentNullException.ThrowIfNull(mime);
         return ToMessageItem(mime, receivedUtc, sentUtc, flags, depth: 0);
     }
 
@@ -199,7 +199,7 @@ public static class EmlMapper
             // body refers to them) and attached messages. A message attached inside is stored as TNEF of its own
             // (ConvertEmbeddedMessages is off, so MimeKit hands it back packed rather than opening every level in
             // one go); it is opened one level, as an attached message, below.
-            var entities = unwrapped.Body == null ? new List<(MimeEntity Entity, bool Inline)>() : AttachmentEntities(unwrapped);
+            var entities = unwrapped.Body == null ? [] : AttachmentEntities(unwrapped);
             // Nothing came out of it: keep the part as the file it arrived as, so nothing is lost.
             if (unwrapped.TextBody == null && unwrapped.HtmlBody == null && entities.Count == 0)
             {
@@ -327,13 +327,13 @@ public static class EmlMapper
         msg.NamedProperties.Add(NamedProperty.Time(PropertySets.Meeting, OwnerCriticalChange, changed));
         msg.NamedProperties.Add(NamedProperty.Time(PropertySets.Meeting, AttendeeCriticalChange, changed));
         if (!string.IsNullOrEmpty(appointment.Location))
-            msg.NamedProperties.Add(NamedProperty.Text(PropertySets.Meeting, Where, appointment.Location!));
+            msg.NamedProperties.Add(NamedProperty.Text(PropertySets.Meeting, Where, appointment.Location));
         msg.NamedProperties.Add(NamedProperty.Int32(PropertySets.Appointment, AppointmentSequence, 0));
         msg.NamedProperties.Add(NamedProperty.Int32(PropertySets.Appointment, IntendedBusyStatus, (int)appointment.BusyStatus));
 
         if (!string.IsNullOrEmpty(content.Uid))
         {
-            byte[] id = GlobalObjectId.FromUid(content.Uid!);
+            byte[] id = GlobalObjectId.FromUid(content.Uid);
             msg.NamedProperties.Add(NamedProperty.Numeric(PropertySets.Meeting, 0x0003, Ltp.PropertyType.Binary, id)); // PidLidGlobalObjectId
             msg.NamedProperties.Add(NamedProperty.Numeric(PropertySets.Meeting, 0x0023, Ltp.PropertyType.Binary, id)); // PidLidCleanGlobalObjectId
         }
@@ -362,8 +362,8 @@ public static class EmlMapper
     /// <exception cref="FormatException">The file is no message MimeKit can read, as when it holds no headers or a header is past its size limit.</exception>
     public static MessageItem ToMessageItemFromFile(string path, DateTime? receivedUtc, DateTime? sentUtc, PstMessageFlags? flags, long streamAttachmentsOver)
     {
-        if (path == null) throw new ArgumentNullException(nameof(path));
-        if (streamAttachmentsOver < 0) throw new ArgumentOutOfRangeException(nameof(streamAttachmentsOver));
+        ArgumentNullException.ThrowIfNull(path);
+        ArgumentOutOfRangeException.ThrowIfNegative(streamAttachmentsOver);
 
         // A persistent load leaves the content in the file, so nothing but the headers and the
         // text bodies is read into memory here.
@@ -385,7 +385,7 @@ public static class EmlMapper
             if (length <= streamAttachmentsOver)
                 return ToAttachment(part, inline, Decode(part));
 
-            var attachment = ToAttachment(part, inline, Array.Empty<byte>());
+            var attachment = ToAttachment(part, inline, []);
             attachment.ContentLength = length;
             if (part.Content!.Stream is MimeKit.IO.BoundedStream bounds && ReferenceEquals(bounds.BaseStream, file))
             {
@@ -407,7 +407,7 @@ public static class EmlMapper
     private static MessageItem MapWithoutAttachments(MimeMessage mime, DateTime? receivedUtc, DateTime? sentUtc, PstMessageFlags? flags, DateTime? fileTime)
     {
         var (delivered, sent) = TimesOf(mime, fileTime);
-        var sender = FirstMailbox(mime.From) ?? FirstMailbox(mime.Sender != null ? new InternetAddressList { mime.Sender } : null);
+        var sender = FirstMailbox(mime.From) ?? FirstMailbox(mime.Sender != null ? [mime.Sender] : null);
 
         var msg = new MessageItem
         {
@@ -470,14 +470,14 @@ public static class EmlMapper
     {
         string? topic = mime.Headers["Thread-Topic"];
         if (!string.IsNullOrWhiteSpace(topic))
-            msg.ConversationTopic = topic!.Trim();
+            msg.ConversationTopic = topic.Trim();
 
         string? index = mime.Headers["Thread-Index"];
         if (!string.IsNullOrWhiteSpace(index))
         {
             try
             {
-                byte[] decoded = Convert.FromBase64String(index!.Trim());
+                byte[] decoded = Convert.FromBase64String(index.Trim());
                 if (decoded.Length >= Conversation.IndexHeaderSize)
                 {
                     msg.ConversationIndex = decoded;
@@ -492,7 +492,7 @@ public static class EmlMapper
 
         string? first = mime.References.Count > 0 ? mime.References[0] : mime.MessageId;
         if (!string.IsNullOrEmpty(first))
-            msg.ConversationIndex = Conversation.CreateIndex(date, Conversation.IdFromText(first!));
+            msg.ConversationIndex = Conversation.CreateIndex(date, Conversation.IdFromText(first));
     }
 
     // The headers of the message as they are in the file, which is what Outlook shows as the
@@ -519,7 +519,7 @@ public static class EmlMapper
             string? id = entity.ContentId;
             if (string.IsNullOrWhiteSpace(id)) return false;
             shown ??= ReferencedContentIds(mime.HtmlBody);
-            return shown.Contains(id!.Trim().Trim('<', '>'));
+            return shown.Contains(id.Trim().Trim('<', '>'));
         }
 
         foreach (var entity in mime.Attachments)
@@ -585,7 +585,7 @@ public static class EmlMapper
     {
         var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (string.IsNullOrEmpty(html)) return ids;
-        foreach (System.Text.RegularExpressions.Match match in CidReference.Matches(html!))
+        foreach (System.Text.RegularExpressions.Match match in CidReference.Matches(html))
         {
             string id = System.Net.WebUtility.HtmlDecode(match.Groups[1].Value);
             id = Uri.UnescapeDataString(id).Trim().Trim('<', '>');
@@ -625,7 +625,7 @@ public static class EmlMapper
     private static string NameOf(MimePart part, bool inline)
     {
         string? name = part.FileName ?? part.ContentType?.Name;
-        if (!string.IsNullOrEmpty(name)) return name!;
+        if (!string.IsNullOrEmpty(name)) return name;
         if (part is TextPart text)
             return text.IsHtml ? "text.htm" : text.ContentType.IsMimeType("text", "calendar") ? "calendar.ics" : "text.txt";
         return inline ? "inline" : "attachment";
@@ -670,7 +670,7 @@ public static class EmlMapper
 
     private static byte[] Decode(MimePart part)
     {
-        if (part.Content == null) return Array.Empty<byte>();
+        if (part.Content == null) return [];
         using var ms = new MemoryStream();
         part.Content.DecodeTo(ms);
         return ms.ToArray();
@@ -702,7 +702,7 @@ public static class EmlMapper
         {
             if (header.Id != HeaderId.Received) continue;
             int semicolon = header.Value.LastIndexOf(';');
-            if (semicolon < 0 || !MimeKit.Utils.DateUtils.TryParse(header.Value.Substring(semicolon + 1).Trim(), out DateTimeOffset date)) continue;
+            if (semicolon < 0 || !MimeKit.Utils.DateUtils.TryParse(header.Value[(semicolon + 1)..].Trim(), out DateTimeOffset date)) continue;
             first ??= date.UtcDateTime;
             last = date.UtcDateTime;
         }
@@ -815,7 +815,7 @@ public static class EmlMapper
     private static string? QuotedText(MailboxAddress mailbox)
     {
         var address = mailbox.Address;
-        if (address == null || address.Length < 2 || address[0] != '"' || address[address.Length - 1] != '"')
+        if (address == null || address.Length < 2 || address[0] != '"' || address[^1] != '"')
             return null;
 
         var text = new StringBuilder(address.Length);
@@ -866,16 +866,10 @@ public static class EmlMapper
     }
 
     /// <summary>A read-only stream that also disposes the objects its content is read from.</summary>
-    private sealed class OwningStream : Stream
+    private sealed class OwningStream(Stream inner, params IDisposable[] owned) : Stream
     {
-        private readonly Stream _inner;
-        private readonly IDisposable[] _owned;
-
-        public OwningStream(Stream inner, params IDisposable[] owned)
-        {
-            _inner = inner;
-            _owned = owned;
-        }
+        private readonly Stream _inner = inner;
+        private readonly IDisposable[] _owned = owned;
 
         public override bool CanRead => true;
         public override bool CanSeek => false;
@@ -902,11 +896,9 @@ public static class EmlMapper
     // Caps the bytes one converted message may gain from unpacking winmail.dat parts (TNEF), counted across the
     // whole message tree so nested winmail.dat cannot re-expand the same bytes without end. Not thread-safe: a
     // conversion runs on one thread.
-    private sealed class TnefBudget
+    private sealed class TnefBudget(long bytes)
     {
-        private long _remaining;
-
-        public TnefBudget(long bytes) => _remaining = bytes;
+        private long _remaining = bytes;
 
         // Takes `count` bytes if that many are left, and says so; takes nothing and says no if they would not fit.
         public bool TryTake(long count)

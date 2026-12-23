@@ -76,8 +76,8 @@ public static class IcalMapper
     private sealed class Component
     {
         public string Name = string.Empty;
-        public readonly List<ContentLine> Lines = new List<ContentLine>();
-        public readonly List<Component> Children = new List<Component>();
+        public readonly List<ContentLine> Lines = [];
+        public readonly List<Component> Children = [];
         // In vCalendar 1.0, as in vCard 2.1, a backslash is no escape: "C:\new" is what it says.
         public bool Legacy;
         // The zone of the calendar the items go into, for dates and times that name none; null is UTC.
@@ -144,7 +144,7 @@ public static class IcalMapper
     /// </param>
     public static IcalContent Parse(string ics, TimeZoneInfo? timeZone = null)
     {
-        if (ics == null) throw new ArgumentNullException(nameof(ics));
+        ArgumentNullException.ThrowIfNull(ics);
         return Parse(ContentLine.Parse(ics), timeZone);
     }
 
@@ -181,7 +181,7 @@ public static class IcalMapper
     }
 
     // The lines of a component that are read, by name: of these the first is read, ...
-    private static readonly HashSet<string> FirstLines = new HashSet<string>(StringComparer.Ordinal)
+    private static readonly HashSet<string> FirstLines = new(StringComparer.Ordinal)
     {
         "VERSION", "METHOD", "UID", "RECURRENCE-ID", "DTSTART", "DTEND", "DURATION", "DUE", "COMPLETED", "SUMMARY", "LOCATION",
         "DESCRIPTION", "RRULE", "ORGANIZER", "TRIGGER", "ACTION", "CLASS", "PRIORITY", "STATUS", "PERCENT-COMPLETE", "TRANSP",
@@ -192,7 +192,7 @@ public static class IcalMapper
     private const int MaxAlarms = 16;
 
     // ... and of these every one.
-    private static readonly HashSet<string> EveryLine = new HashSet<string>(StringComparer.Ordinal) { "ATTENDEE", "EXDATE", "CATEGORIES" };
+    private static readonly HashSet<string> EveryLine = new(StringComparer.Ordinal) { "ATTENDEE", "EXDATE", "CATEGORIES" };
 
     // Reads the components that are mapped, with the lines of them that are read: the first calendar, its events,
     // its first task, and the first alarms of each (MaxAlarms). Everything else is passed over as it is read, so
@@ -446,8 +446,8 @@ public static class IcalMapper
         {
             int eq = part.IndexOf('=');
             if (eq <= 0) continue;
-            string key = part.Substring(0, eq).Trim().ToUpperInvariant();
-            string val = part.Substring(eq + 1).Trim();
+            string key = part[..eq].Trim().ToUpperInvariant();
+            string val = part[(eq + 1)..].Trim();
             switch (key)
             {
                 case "FREQ":
@@ -663,10 +663,10 @@ public static class IcalMapper
         {
             string t = token.Trim().ToUpperInvariant();
             if (t.Length < 2) continue;
-            var day = ParseDay(t.Substring(t.Length - 2));
+            var day = ParseDay(t[^2..]);
             if (day == null) continue;
             days |= (RecurrenceDays)(1 << (int)day.Value);
-            int? n = t.Length > 2 && TryParseInt(t.Substring(0, t.Length - 2), out int number) ? number : null;
+            int? n = t.Length > 2 && TryParseInt(t[..^2], out int number) ? number : null;
             if (first) position = n;
             else if (n != position) return false;
             first = false;
@@ -695,8 +695,8 @@ public static class IcalMapper
     }
 
     // The first time a PST can hold (its times count from 1601) and the last day of Outlook's calendar.
-    private static readonly DateTime FirstTime = new DateTime(1601, 1, 1, 0, 0, 0, DateTimeKind.Utc);
-    private static readonly DateTime LastTime = new DateTime(4500, 12, 31, 23, 59, 59, DateTimeKind.Utc);
+    private static readonly DateTime FirstTime = new(1601, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+    private static readonly DateTime LastTime = new(4500, 12, 31, 23, 59, 59, DateTimeKind.Utc);
 
     private static bool TryParseTime(ContentLine line, TimeZoneInfo? home, out DateTime utc, out bool dateOnly) =>
         TryParseTime(line.Value, line.Param("TZID"), home, out utc, out dateOnly);
@@ -792,7 +792,7 @@ public static class IcalMapper
     private static TimeZoneInfo? FindZone(string? id)
     {
         if (string.IsNullOrWhiteSpace(id) || IsUtcName(id)) return null;
-        string name = id!.Trim().Trim('"');
+        string name = id.Trim().Trim('"');
         try
         {
             return TimeZoneInfo.FindSystemTimeZoneById(name);
@@ -833,14 +833,14 @@ public static class IcalMapper
     private static TimeSpan? ParseDuration(string? value)
     {
         if (string.IsNullOrWhiteSpace(value)) return null;
-        string v = value!.Trim().ToUpperInvariant();
+        string v = value.Trim().ToUpperInvariant();
         bool negative = v.StartsWith('-');
         v = v.TrimStart('+', '-');
         if (!v.StartsWith('P')) return null;
 
         double seconds = 0;
         var number = new StringBuilder();
-        foreach (char c in v.Substring(1))
+        foreach (char c in v[1..])
         {
             if (char.IsAsciiDigit(c)) { number.Append(c); continue; }
             if (c == 'T') continue;
@@ -867,7 +867,7 @@ public static class IcalMapper
     private static string Address(string value)
     {
         string v = value.Trim();
-        return v.StartsWith("mailto:", StringComparison.OrdinalIgnoreCase) ? v.Substring(7) : v;
+        return v.StartsWith("mailto:", StringComparison.OrdinalIgnoreCase) ? v[7..] : v;
     }
 
     private static MeetingResponse ToResponse(string? partStat)

@@ -6,38 +6,23 @@ using OutlookPst.Foundation;
 namespace OutlookPst.Ndb;
 
 /// <summary>An entry in a leaf subnode block (SLENTRY). MS-PST 2.2.2.8.3.3.1.1.</summary>
-internal readonly struct SlEntry
+internal readonly struct SlEntry(Nid nid, Bid bidData, Bid bidSub)
 {
     /// <summary>The subnode's local NID (the BTree key within the node's subnode tree).</summary>
-    public Nid Nid { get; }
+    public Nid Nid { get; } = nid;
     /// <summary>BID of the subnode's data block.</summary>
-    public Bid BidData { get; }
+    public Bid BidData { get; } = bidData;
     /// <summary>BID of the subnode's own nested subnode block (0 if none).</summary>
-    public Bid BidSub { get; }
-
-    /// <summary>Creates a subnode leaf entry.</summary>
-    public SlEntry(Nid nid, Bid bidData, Bid bidSub)
-    {
-        Nid = nid;
-        BidData = bidData;
-        BidSub = bidSub;
-    }
+    public Bid BidSub { get; } = bidSub;
 }
 
 /// <summary>An entry in an intermediate subnode block (SIENTRY). MS-PST 2.2.2.8.3.3.2.1.</summary>
-internal readonly struct SiEntry
+internal readonly struct SiEntry(Nid nid, Bid bid)
 {
     /// <summary>The key: the smallest NID in the SLBLOCK this entry points to.</summary>
-    public Nid Nid { get; }
+    public Nid Nid { get; } = nid;
     /// <summary>BID of the SLBLOCK.</summary>
-    public Bid Bid { get; }
-
-    /// <summary>Creates a subnode intermediate entry.</summary>
-    public SiEntry(Nid nid, Bid bid)
-    {
-        Nid = nid;
-        Bid = bid;
-    }
+    public Bid Bid { get; } = bid;
 }
 
 /// <summary>
@@ -63,7 +48,7 @@ internal static class SubnodeBlockBuilder
     /// </summary>
     public static Bid Build(NdbOutput ndb, IReadOnlyList<SlEntry> entries)
     {
-        if (ndb == null) throw new ArgumentNullException(nameof(ndb));
+        ArgumentNullException.ThrowIfNull(ndb);
         if (entries == null || entries.Count == 0)
             throw new ArgumentException("A subnode block needs at least one entry.", nameof(entries));
         if (entries.Count <= MaxSlEntries)

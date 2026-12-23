@@ -6,49 +6,31 @@ using OutlookPst.Foundation;
 namespace OutlookPst.Ndb;
 
 /// <summary>A leaf entry of the Node BTree (NBTENTRY). MS-PST 2.2.2.7.7.4.</summary>
-internal readonly struct NbtLeafEntry
+internal readonly struct NbtLeafEntry(Nid nid, Bid bidData, Bid bidSub, Nid nidParent)
 {
     /// <summary>Node identifier (the BTree key).</summary>
-    public Nid Nid { get; }
+    public Nid Nid { get; } = nid;
     /// <summary>BID of the node's data block.</summary>
-    public Bid BidData { get; }
+    public Bid BidData { get; } = bidData;
     /// <summary>BID of the node's subnode block (0 if none).</summary>
-    public Bid BidSub { get; }
+    public Bid BidSub { get; } = bidSub;
     /// <summary>NID of the parent Folder object, or 0.</summary>
-    public Nid NidParent { get; }
-
-    /// <summary>Creates an NBT leaf entry.</summary>
-    public NbtLeafEntry(Nid nid, Bid bidData, Bid bidSub, Nid nidParent)
-    {
-        Nid = nid;
-        BidData = bidData;
-        BidSub = bidSub;
-        NidParent = nidParent;
-    }
+    public Nid NidParent { get; } = nidParent;
 
     internal ulong Key => Nid.Value;
 }
 
 /// <summary>A leaf entry of the Block BTree (BBTENTRY). MS-PST 2.2.2.7.7.3.</summary>
-internal readonly struct BbtLeafEntry
+internal readonly struct BbtLeafEntry(Bid bid, ulong ib, ushort cb, ushort cRef)
 {
     /// <summary>BID of the block (the BTree key).</summary>
-    public Bid Bid { get; }
+    public Bid Bid { get; } = bid;
     /// <summary>Absolute file offset of the block.</summary>
-    public ulong Ib { get; }
+    public ulong Ib { get; } = ib;
     /// <summary>Raw data byte count (excludes trailer/padding).</summary>
-    public ushort Cb { get; }
+    public ushort Cb { get; } = cb;
     /// <summary>Reference count.</summary>
-    public ushort CRef { get; }
-
-    /// <summary>Creates a BBT leaf entry.</summary>
-    public BbtLeafEntry(Bid bid, ulong ib, ushort cb, ushort cRef)
-    {
-        Bid = bid;
-        Ib = ib;
-        Cb = cb;
-        CRef = cRef;
-    }
+    public ushort CRef { get; } = cRef;
 
     internal ulong Key => Bid.Value;
 }
@@ -162,7 +144,7 @@ internal static class BTreeBuilder
                     Bid = allocPageBid(),
                     CbEnt = NdbFormat.BtEntrySize,
                     CEntMax = NdbFormat.IntermediateMax,
-                    Children = chunk.Select(c => (c.FirstKey, c)).ToList(),
+                    Children = [.. chunk.Select(c => (c.FirstKey, c))],
                     FirstKey = chunk[0].FirstKey,
                 }, writePage));
             }
@@ -182,8 +164,8 @@ internal static class BTreeBuilder
             CEntMax = cEntMax,
             FirstKey = 0,
         };
-        if (isNbt) page.NbtLeaves = new List<NbtLeafEntry>();
-        else page.BbtLeaves = new List<BbtLeafEntry>();
+        if (isNbt) page.NbtLeaves = [];
+        else page.BbtLeaves = [];
         return page;
     }
 }

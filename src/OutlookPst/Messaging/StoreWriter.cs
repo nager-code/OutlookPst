@@ -17,10 +17,10 @@ internal sealed class FolderState
     internal string? ContainerClass;
     internal int MessageCount;
     internal int UnreadCount;
-    internal readonly List<FolderState> Children = new List<FolderState>();
-    internal readonly List<ContentsRow> Rows = new List<ContentsRow>();
+    internal readonly List<FolderState> Children = [];
+    internal readonly List<ContentsRow> Rows = [];
     // The runs of rows that were moved to the row spool, oldest first; they come before Rows.
-    internal readonly List<(long Offset, int Count)> SpooledRows = new List<(long, int)>();
+    internal readonly List<(long Offset, int Count)> SpooledRows = [];
     // For a folder taken over from the file being copied: what that file holds of it. Null for a new folder.
     internal CopiedFolder? Source;
     // What the folder is remembered under by its path (see FolderPath.Key): "" for the top of the folders, null for a
@@ -102,13 +102,11 @@ internal sealed partial class StoreWriter : IDisposable
     /// </summary>
     public bool IsDamaged { get; private set; }
 
-    private static readonly Bid NoBid = new Bid(0);
-    private static readonly Nid NoNid = new Nid(0);
+    private static readonly Bid NoBid = new(0);
+    private static readonly Nid NoNid = new(0);
     private const int NativeBodyPlain = 1;
     private const int NativeBodyHtml = 3;
     private const string DeletedItemsName = "Deleted Items";
-
-    private readonly FolderItem _ipmSubtree = new FolderItem { Name = "Top of Personal Folders" };
 
     // Where the store goes: a new file (_writer), or the file changed in place (_updater, in StoreWriter.Copy.cs).
     private NdbOutput _ndb = null!;
@@ -116,9 +114,9 @@ internal sealed partial class StoreWriter : IDisposable
     private NamedPropertyRegistry _named = null!;
     private byte[] _storeUid = null!;
     private FolderState _topState = null!, _deletedState = null!, _finderState = null!, _searchRoot = null!;
-    private readonly List<FolderState> _allFolders = new List<FolderState>();
-    private readonly Dictionary<string, FolderState> _folderByPath = new Dictionary<string, FolderState>(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<SpecialFolder, FolderState> _specialFolders = new Dictionary<SpecialFolder, FolderState>();
+    private readonly List<FolderState> _allFolders = [];
+    private readonly Dictionary<string, FolderState> _folderByPath = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<SpecialFolder, FolderState> _specialFolders = [];
     private uint _nextFolderIdx;
     private uint _nextMessageIdx;
     private uint _nextRecipientRowId;
@@ -128,7 +126,7 @@ internal sealed partial class StoreWriter : IDisposable
     public string StoreDisplayName { get; set; } = "Personal Folders";
 
     /// <summary>The IPM subtree folder users add their folders and messages to (graph API).</summary>
-    public FolderItem IpmSubtree => _ipmSubtree;
+    public FolderItem IpmSubtree { get; } = new() { Name = "Top of Personal Folders" };
 
     // ----- Graph one-shot API -----
 
@@ -136,7 +134,7 @@ internal sealed partial class StoreWriter : IDisposable
     public PstHeader Write(PstOutputStream output)
     {
         Begin(output);
-        MapGraph(_ipmSubtree, _topState, string.Empty);
+        MapGraph(IpmSubtree, _topState, string.Empty);
         return Complete();
     }
 
@@ -303,7 +301,7 @@ internal sealed partial class StoreWriter : IDisposable
         // A folder whose name a path cannot give, empty or with the separator of paths in it, has no path.
         if (current != _topState || !names.TrueForAll(FolderPath.CanName)) return null;
         names.Reverse();
-        return FolderPath.FromNames(names.ToArray());
+        return FolderPath.FromNames([.. names]);
     }
 
     // The class the items of a folder ask for (IPF.Contact for a contact) goes only to a folder that does not say
@@ -324,7 +322,7 @@ internal sealed partial class StoreWriter : IDisposable
     /// </summary>
     public void SetSpecialFolder(FolderState folder, SpecialFolder kind)
     {
-        if (folder == null) throw new ArgumentNullException(nameof(folder));
+        ArgumentNullException.ThrowIfNull(folder);
         _specialFolders[kind] = folder;
         if (string.IsNullOrEmpty(folder.ContainerClass))
             folder.ContainerClass = DefaultContainerClass(kind);
@@ -367,8 +365,8 @@ internal sealed partial class StoreWriter : IDisposable
     /// </remarks>
     public void AddMessage(FolderState folder, MessageItem m)
     {
-        if (folder == null) throw new ArgumentNullException(nameof(folder));
-        if (m == null) throw new ArgumentNullException(nameof(m));
+        ArgumentNullException.ThrowIfNull(folder);
+        ArgumentNullException.ThrowIfNull(m);
         if (IsDamaged) throw new InvalidOperationException("The store is damaged by an earlier failure and cannot take more items.");
         ValidateSize(m);
         ValidateDepth(m);
@@ -518,7 +516,7 @@ internal sealed partial class StoreWriter : IDisposable
     /// </summary>
     internal static long EstimatedBytes(MessageItem m)
     {
-        if (m == null) throw new ArgumentNullException(nameof(m));
+        ArgumentNullException.ThrowIfNull(m);
         long bytes = 0;
         // Iterative, and no deeper than AddMessage allows, as an item may attach itself.
         var pending = new Stack<(MessageItem Item, int Depth)>();
@@ -657,7 +655,7 @@ internal sealed partial class StoreWriter : IDisposable
             .Add(Property.Int32(PropertyTags.PstHiddenCount, 0))
             .Add(Property.Int32(PropertyTags.PstHiddenUnread, 0));
         if (!string.IsNullOrEmpty(f.ContainerClass))
-            pc.Add(Property.Unicode(PropertyTags.ContainerClass, f.ContainerClass!));
+            pc.Add(Property.Unicode(PropertyTags.ContainerClass, f.ContainerClass));
         // Outlook looks up the default folders that are not mail folders on the root folder and on
         // the Inbox (MS-OXOSFLD 2.2.3).
         if (f.Nid.Value == Nid.RootFolder.Value || (_specialFolders.TryGetValue(SpecialFolder.Inbox, out var inbox) && inbox == f))
@@ -697,12 +695,12 @@ internal sealed partial class StoreWriter : IDisposable
             [Col(PropertyTags.DisplayName, PropertyType.String)] = Utf16(sub.Name),
             [Col(PropertyTags.ContentCount, PropertyType.Integer32)] = BitConverter.GetBytes(sub.MessageCount),
             [Col(PropertyTags.ContentUnreadCount, PropertyType.Integer32)] = BitConverter.GetBytes(sub.UnreadCount),
-            [Col(PropertyTags.Subfolders, PropertyType.Boolean)] = new[] { (byte)(HasSubfolders(sub) ? 1 : 0) },
+            [Col(PropertyTags.Subfolders, PropertyType.Boolean)] = [(byte)(HasSubfolders(sub) ? 1 : 0)],
             [Col(PropertyTags.PstHiddenCount, PropertyType.Integer32)] = BitConverter.GetBytes(0),
             [Col(PropertyTags.PstHiddenUnread, PropertyType.Integer32)] = BitConverter.GetBytes(0),
         };
         if (!string.IsNullOrEmpty(sub.ContainerClass))
-            row[Col(PropertyTags.ContainerClass, PropertyType.String)] = Utf16(sub.ContainerClass!);
+            row[Col(PropertyTags.ContainerClass, PropertyType.String)] = Utf16(sub.ContainerClass);
         return row;
     }
 
@@ -783,7 +781,7 @@ internal sealed partial class StoreWriter : IDisposable
         };
         if (!string.IsNullOrEmpty(m.BodyHtml))
         {
-            props.Add(new Property(PropertyTags.Html, PropertyType.Binary, Encoding.UTF8.GetBytes(m.BodyHtml!)));
+            props.Add(new Property(PropertyTags.Html, PropertyType.Binary, Encoding.UTF8.GetBytes(m.BodyHtml)));
             props.Add(Property.Int32(PropertyTags.NativeBody, NativeBodyHtml));
             // The HTML is stored as UTF-8 bytes; without the code page a reader has to guess, and
             // non-ASCII text comes out garbled when the HTML itself declares no charset.
@@ -804,15 +802,15 @@ internal sealed partial class StoreWriter : IDisposable
         if (!string.IsNullOrEmpty(m.DisplayBcc))
             props.Add(Property.Unicode(PropertyTags.DisplayBcc, m.DisplayBcc));
         if (!string.IsNullOrEmpty(m.InternetMessageId))
-            props.Add(Property.Unicode(PropertyTags.InternetMessageId, m.InternetMessageId!));
+            props.Add(Property.Unicode(PropertyTags.InternetMessageId, m.InternetMessageId));
         if (m.ConversationIndex != null && m.ConversationIndex.Length > 0)
             props.Add(Property.Binary(PropertyTags.ConversationIndex, m.ConversationIndex));
         if (!string.IsNullOrEmpty(m.InReplyTo))
-            props.Add(Property.Unicode(PropertyTags.InReplyToId, m.InReplyTo!));
+            props.Add(Property.Unicode(PropertyTags.InReplyToId, m.InReplyTo));
         if (!string.IsNullOrEmpty(m.References))
-            props.Add(Property.Unicode(PropertyTags.InternetReferences, m.References!));
+            props.Add(Property.Unicode(PropertyTags.InternetReferences, m.References));
         if (!string.IsNullOrEmpty(m.TransportHeaders))
-            props.Add(Property.Unicode(PropertyTags.TransportMessageHeaders, m.TransportHeaders!));
+            props.Add(Property.Unicode(PropertyTags.TransportMessageHeaders, m.TransportHeaders));
         if (m.Categories.Count > 0)
         {
             var keywords = NamedProperty.MultipleText(PropertySets.PublicStrings, ItemsLids.Keywords, m.Categories);
@@ -934,7 +932,7 @@ internal sealed partial class StoreWriter : IDisposable
                 string topic = inner.ConversationTopic ?? Conversation.StripSubjectPrefixes(inner.Subject);
                 var (innerPc, innerSub, innerSize) = StageMessage(inner, EffectiveFlags(inner), topic);
                 embedded = (innerNid, innerSize);
-                embeddedEntry = new List<SlEntry> { new SlEntry(innerNid, innerPc, innerSub) };
+                embeddedEntry = [new SlEntry(innerNid, innerPc, innerSub)];
                 dataBytes += innerSize;
             }
 
@@ -1006,9 +1004,9 @@ internal sealed partial class StoreWriter : IDisposable
                 : Property.Binary(PropertyTags.AttachDataBinary, att.Content));
         }
         if (!string.IsNullOrEmpty(att.MimeType))
-            props.Add(Property.Unicode(PropertyTags.AttachMimeTag, att.MimeType!));
+            props.Add(Property.Unicode(PropertyTags.AttachMimeTag, att.MimeType));
         if (!string.IsNullOrEmpty(att.ContentId))
-            props.Add(Property.Unicode(PropertyTags.AttachContentId, att.ContentId!));
+            props.Add(Property.Unicode(PropertyTags.AttachContentId, att.ContentId));
         if (att.IsInline)
         {
             props.Add(Property.Int32(PropertyTags.AttachFlags, PropertyTags.AttachFlagMhtmlRef));
@@ -1065,10 +1063,10 @@ internal sealed partial class StoreWriter : IDisposable
                 [Col(PropertyTags.DisplayName, PropertyType.String)] = Utf16(r.DisplayName),
                 [Col(PropertyTags.EmailAddress, PropertyType.String)] = Utf16(r.EmailAddress),
                 [Col(PropertyTags.AddressType, PropertyType.String)] = Utf16(r.AddressType),
-                [Col(PropertyTags.Responsibility, PropertyType.Boolean)] = new byte[] { 0 },
+                [Col(PropertyTags.Responsibility, PropertyType.Boolean)] = [0],
                 [Col(PropertyTags.DisplayType, PropertyType.Integer32)] = BitConverter.GetBytes(0),
                 [Col(PropertyTags.AddressBookDisplayNamePrintable, PropertyType.String)] = Utf16(r.DisplayName),
-                [Col(PropertyTags.SendRichInfo, PropertyType.Boolean)] = new byte[] { 0 },
+                [Col(PropertyTags.SendRichInfo, PropertyType.Boolean)] = [0],
             };
             if (r.TrackStatus.HasValue)
                 cells[Col(PropertyTags.RecipientTrackStatus, PropertyType.Integer32)] = BitConverter.GetBytes((int)r.TrackStatus.Value);
@@ -1090,7 +1088,7 @@ internal sealed partial class StoreWriter : IDisposable
             .Add(Property.Int32(PropertyTags.PstPassword, 0))
             .Add(Property.Int32(PropertyTags.ValidFolderMask, folderMask))
             .Add(Property.Int32(PropertyTags.ReplFlags, 0))
-            .Add(Property.Binary(PropertyTags.ReplVersionHistory, Array.Empty<byte>()))
+            .Add(Property.Binary(PropertyTags.ReplVersionHistory, []))
             .Add(Property.Bool(PropertyTags.PstLrNoRestrictions, true))
             .Add(Property.Int32(PropertyTags.PstIdsToPids, 0))
             .Add(Property.Int32(PropertyTags.PstStoreVersion, 0))
@@ -1212,14 +1210,14 @@ internal sealed partial class StoreWriter : IDisposable
     }
 
     private static readonly byte[] EmptyReplicationIdMap =
-    {
+    [
         0x18, 0x00, 0xEC, 0x9C,                         // HNHDR: page map at 0x18, heap signature, client signature
         0x20, 0x00, 0x00, 0x00,                         // user root: the first heap item
         0x00, 0x00, 0x00, 0x00,                         // fill levels
         0x40, 0x00, 0x00, 0x00,                         // item 1: the HID of the BTH header (item 2)
         0xB5, 0x10, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, // item 2: BTH header, 16-byte keys, 4-byte data, no records
         0x02, 0x00, 0x00, 0x00, 0x0C, 0x00, 0x10, 0x00, 0x18, 0x00, // page map: two items
-    };
+    ];
 
     // Builds an empty Table Context with the given data columns (LtpRowId/LtpRowVer added automatically).
     private static LtpContent Tc(params (ushort id, PropertyType type)[] cols)
@@ -1285,15 +1283,13 @@ internal sealed partial class StoreWriter : IDisposable
 
     // Writes the blocks of a table as they fill, so that the contents table of a folder with very many messages is
     // never held as a whole.
-    private sealed class TableBlocks : TableContextWriter.ISink
+    private sealed class TableBlocks(NdbOutput ndb) : TableContextWriter.ISink
     {
-        private readonly NdbOutput _ndb;
-        private readonly SortedList<int, (Bid Bid, int Length)> _heap = new SortedList<int, (Bid, int)>();
-        private readonly List<Bid> _rowBids = new List<Bid>();
-        private readonly List<int> _rowLengths = new List<int>();
-        private readonly List<SlEntry> _subnodes = new List<SlEntry>();
-
-        public TableBlocks(NdbOutput ndb) => _ndb = ndb;
+        private readonly NdbOutput _ndb = ndb;
+        private readonly SortedList<int, (Bid Bid, int Length)> _heap = [];
+        private readonly List<Bid> _rowBids = [];
+        private readonly List<int> _rowLengths = [];
+        private readonly List<SlEntry> _subnodes = [];
 
         // The blocks of the heap are written as they come, and listed in their order.
         public void HeapBlock(int index, byte[] block) => _heap.Add(index, (_ndb.AddBlock(block), block.Length));
@@ -1311,7 +1307,7 @@ internal sealed partial class StoreWriter : IDisposable
 
         public (Bid data, Bid sub) Complete(Nid? rowMatrix)
         {
-            Bid data = DataTreeBuilder.BuildFromWrittenBlocks(_ndb, _heap.Values.Select(b => b.Bid).ToList(), _heap.Values.Select(b => b.Length).ToList());
+            Bid data = DataTreeBuilder.BuildFromWrittenBlocks(_ndb, [.. _heap.Values.Select(b => b.Bid)], [.. _heap.Values.Select(b => b.Length)]);
             if (rowMatrix is Nid nid)
                 _subnodes.Add(new SlEntry(nid, DataTreeBuilder.BuildFromWrittenBlocks(_ndb, _rowBids, _rowLengths), NoBid));
             return (data, _subnodes.Count > 0 ? SubnodeBlockBuilder.Build(_ndb, _subnodes) : NoBid);
@@ -1322,7 +1318,7 @@ internal sealed partial class StoreWriter : IDisposable
     // columns Outlook requires (MS-PST 2.4.4.x). The columns must exist in the schema even when a row leaves them
     // absent; a missing column makes Outlook misread the row layout. Obscure replication/view tags use literals.
     private static readonly (ushort Id, PropertyType Type)[] HierarchyColumns =
-    {
+    [
         (PropertyTags.DisplayName, PropertyType.String),
         (PropertyTags.ContentCount, PropertyType.Integer32),
         (PropertyTags.ContentUnreadCount, PropertyType.Integer32),
@@ -1334,10 +1330,10 @@ internal sealed partial class StoreWriter : IDisposable
         (0x0E38, PropertyType.Integer32),     // PidTagReplFlags
         (PropertyTags.PstHiddenCount, PropertyType.Integer32),  // 0x6635
         (PropertyTags.PstHiddenUnread, PropertyType.Integer32), // 0x6636
-    };
+    ];
 
     private static readonly (ushort Id, PropertyType Type)[] ContentsColumns =
-    {
+    [
         (PropertyTags.MessageClass, PropertyType.String),
         (PropertyTags.Subject, PropertyType.String),
         (PropertyTags.SentRepresentingName, PropertyType.String),
@@ -1364,7 +1360,7 @@ internal sealed partial class StoreWriter : IDisposable
         (0x0E38, PropertyType.Integer32),     // PidTagReplFlags
         (0x0E3C, PropertyType.Binary),        // replication
         (0x0E3D, PropertyType.Binary),        // replication
-    };
+    ];
 
     // The cells of a row of a contents table: the row ID and its version, each value of a fixed size up to 8 bytes,
     // and a reference of 4 bytes to any other in the heap; and the bits that say which cells exist. Declared after
@@ -1374,7 +1370,7 @@ internal sealed partial class StoreWriter : IDisposable
         + (ContentsColumns.Length + 2 + 7) / 8;
 
     private static readonly (ushort Id, PropertyType Type)[] AssocContentsColumns =
-    {
+    [
         (PropertyTags.MessageClass, PropertyType.String),
         (PropertyTags.MessageFlags, PropertyType.Integer32),    // 0x0E07
         (PropertyTags.MessageStatus, PropertyType.Integer32),   // 0x0E17
@@ -1388,7 +1384,7 @@ internal sealed partial class StoreWriter : IDisposable
         (0x6803, PropertyType.Boolean),       // user-config
         (0x6805, PropertyType.MultipleInteger32),
         (0x682F, PropertyType.String),        // user-config (roaming dictionary)
-    };
+    ];
 
     // Adds the columns the table does not have yet.
     private static TableContextBuilder AddColumns(TableContextBuilder tc, (ushort Id, PropertyType Type)[] columns)

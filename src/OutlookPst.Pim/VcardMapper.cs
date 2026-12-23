@@ -23,14 +23,14 @@ public static class VcardMapper
     /// <summary>Parses a vCard byte buffer into a <see cref="ContactItem"/>.</summary>
     public static ContactItem ToContactItem(byte[] vcard)
     {
-        if (vcard == null) throw new ArgumentNullException(nameof(vcard));
+        ArgumentNullException.ThrowIfNull(vcard);
         return ToContact(ContentLine.Parse(vcard));
     }
 
     /// <summary>Parses vCard text into a <see cref="ContactItem"/>.</summary>
     public static ContactItem ToContactItem(string vcard)
     {
-        if (vcard == null) throw new ArgumentNullException(nameof(vcard));
+        ArgumentNullException.ThrowIfNull(vcard);
         return ToContact(ContentLine.Parse(vcard));
     }
 
@@ -97,7 +97,7 @@ public static class VcardMapper
         c.Email2 = Get(emails, 1);
         c.Email3 = Get(emails, 2);
         c.DisplayName = !string.IsNullOrEmpty(formatted)
-            ? formatted!
+            ? formatted
             : string.Join(" ", c.GivenName, c.Surname).Trim();
         return c;
     }
@@ -107,7 +107,7 @@ public static class VcardMapper
     private static void AddPhone(ContactItem c, ContentLine line, string value)
     {
         string number = value.Trim();
-        if (number.StartsWith("tel:", StringComparison.OrdinalIgnoreCase)) number = number.Substring(4);
+        if (number.StartsWith("tel:", StringComparison.OrdinalIgnoreCase)) number = number[4..];
         if (number.Length == 0) return;
 
         if (line.TypeContains("CELL")) c.MobilePhone ??= number;
@@ -143,13 +143,13 @@ public static class VcardMapper
         else c.OtherAddress ??= address;
     }
 
-    private static readonly string[] DateFormats = { "yyyyMMdd", "yyyy-MM-dd" };
+    private static readonly string[] DateFormats = ["yyyyMMdd", "yyyy-MM-dd"];
 
     private static DateTime? ParseDate(string value)
     {
         string v = value.Trim();
-        if (v.Length > 10 && v.IndexOf('T') == 10) v = v.Substring(0, 10); // a date with a time: the date
-        if (v.Length > 8 && v.IndexOf('T') == 8) v = v.Substring(0, 8);
+        if (v.Length > 10 && v.IndexOf('T') == 10) v = v[..10]; // a date with a time: the date
+        if (v.Length > 8 && v.IndexOf('T') == 8) v = v[..8];
         // A PST holds no day before 1601, so an earlier one is treated like one that cannot be read.
         return DateTime.TryParseExact(v, DateFormats, CultureInfo.InvariantCulture, DateTimeStyles.None, out var date) && date.Year >= 1601
             ? DateTime.SpecifyKind(date, DateTimeKind.Utc)
@@ -165,7 +165,7 @@ public static class VcardMapper
         {
             int comma = value.IndexOf(',');
             if (comma < 0 || value.IndexOf(";base64", StringComparison.OrdinalIgnoreCase) < 0) return null;
-            value = value.Substring(comma + 1);
+            value = value[(comma + 1)..];
         }
         else if (line.Param("ENCODING") == null)
         {
@@ -186,7 +186,7 @@ public static class VcardMapper
     private static string StripScheme(string value)
     {
         int colon = value.IndexOf(':');
-        return colon > 0 && colon < 12 ? value.Substring(colon + 1) : value;
+        return colon > 0 && colon < 12 ? value[(colon + 1)..] : value;
     }
 
     private static string? NullIfEmpty(string value) => value.Trim().Length > 0 ? value.Trim() : null;

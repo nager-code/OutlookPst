@@ -19,9 +19,6 @@ namespace OutlookPst.Messaging;
 /// </remarks>
 public sealed class PstStore
 {
-    private PstFolder? _root;
-    private Dictionary<uint, SpecialFolder>? _specialFolders;
-
     internal PstStore(PstFile file, PropertyContext properties)
     {
         File = file;
@@ -42,7 +39,7 @@ public sealed class PstStore
     /// The root folder of the file. Outlook shows the folder under it that <see cref="IpmSubtree"/> gives; the root
     /// itself holds that folder next to internal ones, such as search folders and views.
     /// </summary>
-    public PstFolder RootFolder => ValueReader.Once(ref _root, this, static store => new PstFolder(store, Nid.RootFolder, parent: null));
+    public PstFolder RootFolder => ValueReader.Once(ref field, this, static store => new PstFolder(store, Nid.RootFolder, parent: null));
 
     /// <summary>
     /// The folder at the top of the folders a user sees ("Top of Personal Folders", "IPM_SUBTREE"), as the store
@@ -104,7 +101,7 @@ public sealed class PstStore
         var recordKey = ValueReader.Binary(Find(PropertyTags.RecordKey));
         // A store without a record key cannot tell its entry IDs from those of others: take them all.
         if (recordKey is { Length: 16 } && !entryId.Slice(4, 16).SequenceEqual(recordKey)) return false;
-        nid = new Nid(BinaryPrimitives.ReadUInt32LittleEndian(entryId.Slice(20)));
+        nid = new Nid(BinaryPrimitives.ReadUInt32LittleEndian(entryId[20..]));
         return true;
     }
 
@@ -113,7 +110,7 @@ public sealed class PstStore
         SpecialFolders.TryGetValue(nid.Value, out var kind) ? kind : null;
 
     private Dictionary<uint, SpecialFolder> SpecialFolders =>
-        ValueReader.Once(ref _specialFolders, this, static store => store.ReadSpecialFolders());
+        ValueReader.Once(ref field, this, static store => store.ReadSpecialFolders());
 
     private Dictionary<uint, SpecialFolder> ReadSpecialFolders()
     {
