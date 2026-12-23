@@ -28,27 +28,27 @@ public abstract class PstChangeOptions
     public ICollection<Nid> LeaveOut { get; } = new HashSet<Nid>();
 
     /// <summary>The display name of the store; null keeps the name it has.</summary>
-    public string? StoreDisplayName { get; set; }
+    public string? StoreDisplayName { get; init; }
 
     /// <summary>
     /// Stops the change before anything of it is in the file. The change then throws
     /// <see cref="OperationCanceledException"/>.
     /// </summary>
-    public CancellationToken CancellationToken { get; set; }
+    public CancellationToken CancellationToken { get; init; }
 
     /// <summary>
     /// How many items added to the file may wait to be written (see <see cref="PstExportOptions.QueueCapacity"/>).
     /// </summary>
-    public int QueueCapacity { get; set => field = PstExportOptions.CheckQueueCapacity(value); } = PstExportOptions.DefaultQueueCapacity;
+    public int QueueCapacity { get; init => field = PstExportOptions.CheckQueueCapacity(value); } = PstExportOptions.DefaultQueueCapacity;
 
     /// <summary>
     /// Told about the items added to the file, every <see cref="ItemProgressInterval"/> items and once more when the
     /// file is finished (see <see cref="PstExportOptions.Progress"/>).
     /// </summary>
-    public IProgress<ExportProgress>? ItemProgress { get; set; }
+    public IProgress<ExportProgress>? ItemProgress { get; init; }
 
     /// <summary>After how many items <see cref="ItemProgress"/> is told; less than 1 counts as 1.</summary>
-    public int ItemProgressInterval { get; set; } = PstExportOptions.DefaultProgressInterval;
+    public int ItemProgressInterval { get; init; } = PstExportOptions.DefaultProgressInterval;
 
     internal Dictionary<uint, Nid> Moves { get; } = [];
 
@@ -134,7 +134,7 @@ public sealed class PstCopyOptions : PstChangeOptions
     /// Reported now and then while the nodes of the file are copied, which is most of the work and happens before
     /// <see cref="PstExportSession.CreateCopy"/> returns.
     /// </summary>
-    public IProgress<PstCopyProgress>? Progress { get; set; }
+    public IProgress<PstCopyProgress>? Progress { get; init; }
 
     /// <summary>
     /// Called for each message whose data or attachments cannot be read; the message is then left out of the copy as
@@ -142,7 +142,7 @@ public sealed class PstCopyOptions : PstChangeOptions
     /// message stops the copy with a <see cref="PstFormatException"/>. Only messages are skipped: a damaged folder or
     /// store node always stops the copy.
     /// </summary>
-    public Action<Nid, PstFormatException>? DamagedMessage { get; set; }
+    public Action<Nid, PstFormatException>? DamagedMessage { get; init; }
 }
 
 /// <summary>
@@ -160,7 +160,7 @@ public sealed class PstUpdateOptions : PstChangeOptions
     /// <see cref="PstExportSession.EnsureFolder"/> and <see cref="PstExportSession.SetSpecialFolder"/> are made all
     /// the same.
     /// </summary>
-    public bool CreateMissingFolders { get; set; } = true;
+    public bool CreateMissingFolders { get; init; } = true;
 
     /// <summary>
     /// Counts the references to every block of the file before anything is written, and holds the counts the file
@@ -178,7 +178,7 @@ public sealed class PstUpdateOptions : PstChangeOptions
     /// change with the switch writes the same to it as one without; the switch is for files of unknown origin, or
     /// ones that <see cref="Inspection.PstReport"/> finds reference counts wrong in.</para>
     /// </remarks>
-    public bool VerifyReferenceCounts { get; set; }
+    public bool VerifyReferenceCounts { get; init; }
 }
 
 /// <summary>How far a copy is: the nodes of the file copied so far, and in all.</summary>

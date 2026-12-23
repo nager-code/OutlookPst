@@ -631,27 +631,27 @@ OutlookPst.Messaging.PstBodyFormat.Rtf = 2 -> OutlookPst.Messaging.PstBodyFormat
 OutlookPst.Messaging.PstBodyFormat.Undefined = 0 -> OutlookPst.Messaging.PstBodyFormat
 OutlookPst.Messaging.PstChangeOptions
 OutlookPst.Messaging.PstChangeOptions.CancellationToken.get -> System.Threading.CancellationToken
-OutlookPst.Messaging.PstChangeOptions.CancellationToken.set -> void
+OutlookPst.Messaging.PstChangeOptions.CancellationToken.init -> void
 OutlookPst.Messaging.PstChangeOptions.ItemProgress.get -> System.IProgress<OutlookPst.Messaging.ExportProgress>?
-OutlookPst.Messaging.PstChangeOptions.ItemProgress.set -> void
+OutlookPst.Messaging.PstChangeOptions.ItemProgress.init -> void
 OutlookPst.Messaging.PstChangeOptions.ItemProgressInterval.get -> int
-OutlookPst.Messaging.PstChangeOptions.ItemProgressInterval.set -> void
+OutlookPst.Messaging.PstChangeOptions.ItemProgressInterval.init -> void
 OutlookPst.Messaging.PstChangeOptions.LeaveOut.get -> System.Collections.Generic.ICollection<OutlookPst.Foundation.Nid>!
 OutlookPst.Messaging.PstChangeOptions.MarkAsRead(OutlookPst.Foundation.Nid message, bool read = true) -> void
 OutlookPst.Messaging.PstChangeOptions.Move(OutlookPst.Foundation.Nid item, OutlookPst.Foundation.Nid folder) -> void
 OutlookPst.Messaging.PstChangeOptions.QueueCapacity.get -> int
-OutlookPst.Messaging.PstChangeOptions.QueueCapacity.set -> void
+OutlookPst.Messaging.PstChangeOptions.QueueCapacity.init -> void
 OutlookPst.Messaging.PstChangeOptions.RemoveProperty(OutlookPst.Foundation.Nid message, ushort propertyId) -> void
 OutlookPst.Messaging.PstChangeOptions.RenameFolder(OutlookPst.Foundation.Nid folder, string! name) -> void
 OutlookPst.Messaging.PstChangeOptions.SetProperty(OutlookPst.Foundation.Nid message, OutlookPst.Ltp.Property! property) -> void
 OutlookPst.Messaging.PstChangeOptions.SetProperty(OutlookPst.Foundation.Nid message, OutlookPst.Messaging.NamedProperty! property) -> void
 OutlookPst.Messaging.PstChangeOptions.StoreDisplayName.get -> string?
-OutlookPst.Messaging.PstChangeOptions.StoreDisplayName.set -> void
+OutlookPst.Messaging.PstChangeOptions.StoreDisplayName.init -> void
 OutlookPst.Messaging.PstCopyOptions
 OutlookPst.Messaging.PstCopyOptions.DamagedMessage.get -> System.Action<OutlookPst.Foundation.Nid, OutlookPst.Foundation.PstFormatException!>?
-OutlookPst.Messaging.PstCopyOptions.DamagedMessage.set -> void
+OutlookPst.Messaging.PstCopyOptions.DamagedMessage.init -> void
 OutlookPst.Messaging.PstCopyOptions.Progress.get -> System.IProgress<OutlookPst.Messaging.PstCopyProgress>?
-OutlookPst.Messaging.PstCopyOptions.Progress.set -> void
+OutlookPst.Messaging.PstCopyOptions.Progress.init -> void
 OutlookPst.Messaging.PstCopyOptions.PstCopyOptions() -> void
 OutlookPst.Messaging.PstCopyProgress
 OutlookPst.Messaging.PstCopyProgress.Deconstruct(out int NodesCopied, out int NodeCount) -> void
@@ -853,10 +853,10 @@ OutlookPst.Messaging.PstTimeZoneTransition.PstTimeZoneTransition(int month, Syst
 OutlookPst.Messaging.PstTimeZoneTransition.Week.get -> int
 OutlookPst.Messaging.PstUpdateOptions
 OutlookPst.Messaging.PstUpdateOptions.CreateMissingFolders.get -> bool
-OutlookPst.Messaging.PstUpdateOptions.CreateMissingFolders.set -> void
+OutlookPst.Messaging.PstUpdateOptions.CreateMissingFolders.init -> void
 OutlookPst.Messaging.PstUpdateOptions.PstUpdateOptions() -> void
 OutlookPst.Messaging.PstUpdateOptions.VerifyReferenceCounts.get -> bool
-OutlookPst.Messaging.PstUpdateOptions.VerifyReferenceCounts.set -> void
+OutlookPst.Messaging.PstUpdateOptions.VerifyReferenceCounts.init -> void
 OutlookPst.Messaging.RecipientItem
 OutlookPst.Messaging.RecipientItem.AddressType.get -> string!
 OutlookPst.Messaging.RecipientItem.AddressType.set -> void

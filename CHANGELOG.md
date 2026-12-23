@@ -63,6 +63,9 @@ The API of 0.2 changed where it took numbers and long parameter lists; what was 
   `Pst.Create("out.pst", new PstExportOptions { StoreDisplayName = "Archive", Compress = true })`. For `CreateCopy` and
   `Update`, the queue and the progress of the items added are in `PstCopyOptions` and `PstUpdateOptions`
   (`QueueCapacity`, `ItemProgress`, `ItemProgressInterval`).
+- The settings of `PstCopyOptions` and `PstUpdateOptions` are given when the options are made, as those of all
+  other options (`new PstUpdateOptions { VerifyReferenceCounts = true }`); they can no longer be assigned afterwards.
+  What is to change (`LeaveOut`, `Move`, `MarkAsRead`, `SetProperty`, `RenameFolder`) is added as before.
 - `ContactItem`, `AppointmentItem`, `TaskItem`, `NoteItem` and `DistributionListItem` derive from `PstItem`, which has
   their `ToMessageItem`.
 
