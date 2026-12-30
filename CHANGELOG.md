@@ -1,13 +1,11 @@
 # Changelog
 
-What changes from one release of the packages to the next. The format follows
-[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the versions follow
-[Semantic Versioning](https://semver.org/spec/v2.0.0.html). A tag `v1.2.0` publishes the packages as version 1.2.0,
-and only if this file has a section `## [1.2.0]`.
+What changes from one release to the next is in the [GitHub releases](https://github.com/nager-code/OutlookPst/releases).
+This file is not continued. It keeps the changes up to 0.3.0 in detail, with what callers of 0.2 write instead.
 
-## [Unreleased]
+## Up to 0.3.0
 
-The first release. OutlookPst started from the writer of [PST Builder](https://github.com/duplicati/PST-Builder) 1.4.1.
+OutlookPst started from the writer of [PST Builder](https://github.com/duplicati/PST-Builder) 1.4.1.
 
 ### Added
 
