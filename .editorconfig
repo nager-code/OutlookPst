@@ -15,5 +15,35 @@ indent_size = 2
 csharp_style_namespace_declarations = file_scoped:warning
 dotnet_sort_system_directives_first = true
 
+# The libraries are written in the C# of the current SDK. The build checks it (EnforceCodeStyleInBuild in
+# src/Directory.Build.props), so in CI older forms of the same thing do not come back.
+[src/**.cs]
+csharp_prefer_system_threading_lock = true
+csharp_style_implicit_object_creation_when_type_is_apparent = true
+csharp_style_prefer_index_operator = true
+csharp_style_prefer_range_operator = true
+dotnet_style_prefer_auto_properties = true
+dotnet_style_prefer_collection_expression = when_types_loosely_match
+# Collection expressions
+dotnet_diagnostic.IDE0028.severity = warning
+dotnet_diagnostic.IDE0300.severity = warning
+dotnet_diagnostic.IDE0301.severity = warning
+dotnet_diagnostic.IDE0302.severity = warning
+dotnet_diagnostic.IDE0303.severity = warning
+dotnet_diagnostic.IDE0304.severity = warning
+dotnet_diagnostic.IDE0305.severity = warning
+dotnet_diagnostic.IDE0306.severity = warning
+# Auto-properties, also with the field keyword
+dotnet_diagnostic.IDE0032.severity = warning
+# Index and range operators
+dotnet_diagnostic.IDE0056.severity = warning
+dotnet_diagnostic.IDE0057.severity = warning
+# new() where the type is named beside it
+dotnet_diagnostic.IDE0090.severity = warning
+# System.Threading.Lock
+dotnet_diagnostic.IDE0330.severity = warning
+# A null-forgiving operator that forgives nothing
+dotnet_diagnostic.IDE0370.severity = warning
+
 [*.ps1]
 charset = utf-8-bom

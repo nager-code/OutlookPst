@@ -28,17 +28,17 @@ public enum PstFormat
 /// </summary>
 internal sealed class FormatLayout
 {
-    public static readonly FormatLayout Ansi = new FormatLayout(
+    public static readonly FormatLayout Ansi = new(
         PstFormat.Ansi, pageSize: 512, pageTrailerSize: 12, btEntriesSize: 496, bidSize: 4,
         nbtEntrySize: 16, bbtEntrySize: 12, btEntrySize: 12, blockTrailerSize: 12, blockAlignment: 64,
         maxBlockSize: 8192, hidIndexBits: 11);
 
-    public static readonly FormatLayout Unicode = new FormatLayout(
+    public static readonly FormatLayout Unicode = new(
         PstFormat.Unicode, pageSize: 512, pageTrailerSize: 16, btEntriesSize: 488, bidSize: 8,
         nbtEntrySize: 32, bbtEntrySize: 24, btEntrySize: 24, blockTrailerSize: 16, blockAlignment: 64,
         maxBlockSize: 8192, hidIndexBits: 11);
 
-    public static readonly FormatLayout Unicode4K = new FormatLayout(
+    public static readonly FormatLayout Unicode4K = new(
         PstFormat.Unicode4K, pageSize: 4096, pageTrailerSize: 24, btEntriesSize: 4056, bidSize: 8,
         nbtEntrySize: 32, bbtEntrySize: 24, btEntrySize: 24, blockTrailerSize: 24, blockAlignment: 512,
         maxBlockSize: 65536, hidIndexBits: 14);
@@ -143,5 +143,5 @@ internal sealed class FormatLayout
 
     /// <summary>Reads a BREF of the width of this format.</summary>
     public Bref ReadBref(ReadOnlySpan<byte> span) =>
-        new Bref(new Bid(ReadId(span)), ReadId(span.Slice(BidSize)));
+        new(new Bid(ReadId(span)), ReadId(span[BidSize..]));
 }

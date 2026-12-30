@@ -58,7 +58,7 @@ public sealed class PropertyContext
             if (size is >= 0 and <= 4)
                 value = new PropertyValue(tag, data.Slice(2, size), node);
             else
-                value = Resolve(tag, BinaryPrimitives.ReadUInt32LittleEndian(data.Span.Slice(2)), heap, node);
+                value = Resolve(tag, BinaryPrimitives.ReadUInt32LittleEndian(data.Span[2..]), heap, node);
             values[id] = value;
         }
         return new PropertyContext(node, values);

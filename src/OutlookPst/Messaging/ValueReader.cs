@@ -17,7 +17,7 @@ internal static class ValueReader
     public static string[]? Strings(PropertyValue? value, Encoding? encoding) => value?.Type switch
     {
         PropertyType.MultipleString or PropertyType.MultipleString8 => value.GetStringArray(encoding),
-        PropertyType.String or PropertyType.String8 => new[] { value.GetString(encoding) },
+        PropertyType.String or PropertyType.String8 => [value.GetString(encoding)],
         _ => null,
     };
 

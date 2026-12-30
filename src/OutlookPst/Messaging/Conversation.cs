@@ -32,7 +32,7 @@ public static class Conversation
                 if (text[i] == ':') { colon = i; break; }
                 if (!char.IsLetter(text[i])) break;
             }
-            if (colon <= start) return start == 0 ? text : text.Substring(start);
+            if (colon <= start) return start == 0 ? text : text[start..];
             start = SkipWhiteSpace(text, colon + 1);
         }
     }
@@ -65,7 +65,7 @@ public static class Conversation
     /// </summary>
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "CA5351",
         Justification = "Not cryptographic: the hash only turns a text into a GUID, which must stay the same across versions.")]
-    public static Guid IdFromText(string text) => new Guid(MD5.HashData(Encoding.UTF8.GetBytes(text ?? string.Empty)));
+    public static Guid IdFromText(string text) => new(MD5.HashData(Encoding.UTF8.GetBytes(text ?? string.Empty)));
 }
 
 /// <summary>The role of a folder that Outlook treats specially.</summary>

@@ -25,7 +25,7 @@ internal sealed class NodeCopier : INodeCarrier
     private readonly NdbReader _source;
     private readonly NdbOutput _target;
     // The subnode lists below the node being copied: each may be named only once.
-    private readonly HashSet<ulong> _seen = new HashSet<ulong>();
+    private readonly HashSet<ulong> _seen = [];
     private int _depth;
     // What the copier may still write of the blocks it copies, in bytes (see the remarks).
     private long _budget;
@@ -80,7 +80,7 @@ internal sealed class NodeCopier : INodeCarrier
             BytesCopied += block.Length;
         }
         // A list with no blocks under it holds nothing; the copy is one empty block.
-        if (bids.Count == 0) return _target.AddBlock(Array.Empty<byte>());
+        if (bids.Count == 0) return _target.AddBlock([]);
         return DataTreeBuilder.BuildFromWrittenBlocks(_target, bids, lengths);
     }
 
@@ -144,11 +144,9 @@ internal interface INodeCarrier
 }
 
 /// <summary>Keeps the nodes of a file that is changed in place: nothing is copied, the blocks are referred to again.</summary>
-internal sealed class NodeKeeper : INodeCarrier
+internal sealed class NodeKeeper(NdbUpdater updater) : INodeCarrier
 {
-    private readonly NdbUpdater _updater;
-
-    public NodeKeeper(NdbUpdater updater) => _updater = updater;
+    private readonly NdbUpdater _updater = updater;
 
     public void CopyNode(NodeEntry node) => _updater.KeepNode(node, node.ParentNid);
 

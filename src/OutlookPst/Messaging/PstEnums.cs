@@ -113,6 +113,19 @@ public enum PstRecipientType
     Bcc = 3,
 }
 
+/// <summary>The follow-up flag on a message.</summary>
+public enum PstFollowUpFlag
+{
+    /// <summary>The message is not flagged.</summary>
+    None = 0,
+
+    /// <summary>The message is flagged for follow-up.</summary>
+    Flagged = 1,
+
+    /// <summary>The follow-up is marked complete.</summary>
+    Complete = 2,
+}
+
 /// <summary>How an attachment holds its content (PidTagAttachMethod).</summary>
 public enum PstAttachMethod
 {
@@ -136,4 +149,96 @@ public enum PstAttachMethod
 
     /// <summary>The attachment refers to a file on the web.</summary>
     ByWebReference = 7,
+}
+
+/// <summary>How the time of an appointment shows in the calendar (PidLidBusyStatus, MS-OXOCAL 2.2.1.2).</summary>
+public enum PstBusyStatus
+{
+    /// <summary>Free.</summary>
+    Free = 0,
+
+    /// <summary>Tentative.</summary>
+    Tentative = 1,
+
+    /// <summary>Busy.</summary>
+    Busy = 2,
+
+    /// <summary>Out of office.</summary>
+    OutOfOffice = 3,
+
+    /// <summary>Working elsewhere.</summary>
+    WorkingElsewhere = 4,
+}
+
+/// <summary>The part someone has in a meeting.</summary>
+public enum PstAttendeeType
+{
+    /// <summary>Attendance is required.</summary>
+    Required = 1,
+
+    /// <summary>Attendance is optional.</summary>
+    Optional = 2,
+
+    /// <summary>A room or a piece of equipment.</summary>
+    Resource = 3,
+}
+
+/// <summary>The answer of the mailbox owner to a meeting.</summary>
+public enum PstMeetingResponse
+{
+    /// <summary>No answer, or not a meeting.</summary>
+    None = 0,
+
+    /// <summary>The owner organized the meeting.</summary>
+    Organizer = 1,
+
+    /// <summary>Tentatively accepted.</summary>
+    Tentative = 2,
+
+    /// <summary>Accepted.</summary>
+    Accepted = 3,
+
+    /// <summary>Declined.</summary>
+    Declined = 4,
+
+    /// <summary>Not yet answered.</summary>
+    NotResponded = 5,
+}
+
+/// <summary>How far a task is (PidLidTaskStatus, MS-OXOTASK 2.2.2.2.2).</summary>
+public enum PstTaskStatus
+{
+    /// <summary>Not started.</summary>
+    NotStarted = 0,
+
+    /// <summary>In progress.</summary>
+    InProgress = 1,
+
+    /// <summary>Complete.</summary>
+    Complete = 2,
+
+    /// <summary>Waiting on someone else.</summary>
+    WaitingOnOther = 3,
+
+    /// <summary>Deferred.</summary>
+    Deferred = 4,
+}
+
+/// <summary>The color of a note (PidLidNoteColor, MS-OXONOTE 2.2.1.1).</summary>
+public enum PstNoteColor
+{
+    /// <summary>Blue.</summary>
+    Blue = 0,
+
+    /// <summary>Green.</summary>
+    Green = 1,
+
+    /// <summary>Pink.</summary>
+    Pink = 2,
+
+    /// <summary>Yellow.</summary>
+    Yellow = 3,
+
+    /// <summary>White.</summary>
+    White = 4,
 }

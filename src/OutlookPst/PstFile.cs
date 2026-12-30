@@ -36,7 +36,6 @@ public sealed class PstFile : IDisposable
     private readonly PstSource _source;
     // The named property map, or how reading it failed.
     private object? _namedProperties;
-    private PstStore? _store;
 
     private PstFile(PstSource source, PstReadOptions options)
     {
@@ -63,7 +62,7 @@ public sealed class PstFile : IDisposable
     /// <exception cref="PstFormatException">The file is not a PST or OST file, or its header is damaged.</exception>
     public static PstFile Open(string path, PstReadOptions? options = null)
     {
-        if (path == null) throw new ArgumentNullException(nameof(path));
+        ArgumentNullException.ThrowIfNull(path);
         return new PstFile(PstSource.OpenFile(path), options ?? PstReadOptions.Default);
     }
 
@@ -71,7 +70,7 @@ public sealed class PstFile : IDisposable
     // keeps the bytes from changing under the reader, for a report whose result (and hash) must match one file.
     internal static PstFile Open(string path, System.IO.FileShare share, PstReadOptions? options = null)
     {
-        if (path == null) throw new ArgumentNullException(nameof(path));
+        ArgumentNullException.ThrowIfNull(path);
         return new PstFile(PstSource.OpenFile(path, share), options ?? PstReadOptions.Default);
     }
 
@@ -86,12 +85,12 @@ public sealed class PstFile : IDisposable
     /// </remarks>
     /// <exception cref="PstFormatException">The data is not a PST or OST file, or its header is damaged.</exception>
     public static PstFile Open(Stream stream, bool leaveOpen = false, PstReadOptions? options = null) =>
-        new PstFile(PstSource.FromStream(stream, leaveOpen), options ?? PstReadOptions.Default);
+        new(PstSource.FromStream(stream, leaveOpen), options ?? PstReadOptions.Default);
 
     // Reads a file through a handle that is also written through, by a change of the file in place. The handle stays
     // open when the file is disposed.
     internal static PstFile Open(Microsoft.Win32.SafeHandles.SafeFileHandle handle, string path, PstReadOptions? options = null) =>
-        new PstFile(PstSource.FromHandle(handle, path), options ?? PstReadOptions.Default);
+        new(PstSource.FromHandle(handle, path), options ?? PstReadOptions.Default);
 
     /// <summary>The full path of the file, or null when it was read from a stream.</summary>
     internal string? FilePath => _source.FilePath;
@@ -147,7 +146,7 @@ public sealed class PstFile : IDisposable
     /// The message store: its folders and the messages in them. Read once, when first asked for.
     /// </summary>
     /// <exception cref="PstFormatException">The file has no message store, or it is damaged.</exception>
-    public PstStore Store => ValueReader.Once(ref _store, this, static file => file.ReadStore());
+    public PstStore Store => ValueReader.Once(ref field, this, static file => file.ReadStore());
 
     /// <summary>Gets a node by its ID.</summary>
     /// <exception cref="System.Collections.Generic.KeyNotFoundException">The file has no such node.</exception>

@@ -11,9 +11,9 @@ public static class GlobalObjectId
 {
     // The bytes every global object id starts with.
     private static readonly byte[] Header =
-    {
+    [
         0x04, 0x00, 0x00, 0x00, 0x82, 0x00, 0xE0, 0x00, 0x74, 0xC5, 0xB7, 0x10, 0x1A, 0x82, 0xE0, 0x08,
-    };
+    ];
 
     /// <summary>
     /// Builds the id for an iCalendar UID. A UID that Outlook made is the id itself, written in hex;
@@ -22,7 +22,7 @@ public static class GlobalObjectId
     /// </summary>
     public static byte[] FromUid(string uid)
     {
-        if (uid == null) throw new ArgumentNullException(nameof(uid));
+        ArgumentNullException.ThrowIfNull(uid);
 
         byte[]? own = TryParseHex(uid.Trim());
         if (own != null && own.Length >= 40 && StartsWithHeader(own))

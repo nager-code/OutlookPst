@@ -30,6 +30,12 @@ The first release. OutlookPst started from the writer of [PST Builder](https://g
 - `MessageItem.Tag`: a mark of the caller's own for a message, such as its ID in the caller's store. It is not
   written to the file; when the message cannot be written, it comes back in `ExportItemError.Tag`, so that the caller
   knows exactly which of its messages are not in the PST.
+- `PstItem.Tag`, `CreationTimeUtc` and `LastModificationTimeUtc`: contacts, appointments, tasks, notes and
+  distribution lists take a mark of the caller's own as mails do, and the dates Outlook shows as "Created" and
+  "Modified"; without them an item has the time at which it is added, as before.
+- `ContainerClasses`: the names of what a folder holds (`IPF.Contact`, `IPF.Appointment`, …), for the
+  `containerClass` of `AddMessage` and `EnsureFolder` and for item types of the caller's own.
+- `PstExportSession.SetSpecialFolderAsync` can be called without a cancellation token, as the other methods.
 - `PstAttachment.SafeFileName`: a name to save an attachment under in a folder of one's choice, without a path,
   hidden characters, characters Windows does not take or a device name.
 - The report notes what Outlook acts on by itself and attackers have used (`docs/security-review-2026-12-known-patterns.md`):
@@ -38,7 +44,43 @@ The first release. OutlookPst started from the writer of [PST Builder](https://g
   folder with a home page (`folder-home-page`, CVE-2017-11774), custom forms (`folder-forms`) and rules
   (`folder-rules`), and a damaged attachment (`attachment-unreadable`).
 
+### Changed
+
+The API of 0.2 changed where it took numbers and long parameter lists; what was written before is written the same.
+
+- `PstExportSession.Add` and `AddAsync` take every item that is not a mail (`IPstItem`: contacts, appointments, tasks,
+  notes, distribution lists and types of the caller's own). They replace `AddContact`, `AddAppointment`, `AddTask`,
+  `AddNote`, `AddDistributionList` and their `Async` counterparts; `FolderItem.Add` replaces the same methods of
+  `FolderItemExtensions`.
+- Enumerations instead of numbers: `MessageItem.Flags` (`PstMessageFlags`), `Importance` (`PstImportance`) and
+  `Sensitivity` (`PstSensitivity`) of messages, appointments and tasks, `RecipientItem.RecipientType`
+  (`PstRecipientType`) and `TrackStatus` (`PstMeetingResponse`), `AppointmentItem.BusyStatus` (`PstBusyStatus`),
+  `TaskItem.Status` (`PstTaskStatus`), `NoteItem.Color` (`PstNoteColor`), and the `flags` of the `EmlMapper` and
+  `EmlExtensions` methods. The values are the same, so a number of one's own can be cast. The constants
+  `PropertyTags.MsgFlag*`, `RecipType*`, `Importance*` and `Sensitivity*` with the same values are gone.
+- The enumerations for the values of messages and items all begin with `Pst`, as `PstImportance` did before:
+  `AttendeeType`, `MeetingResponse` and `FollowUpFlag` are now `PstAttendeeType`, `PstMeetingResponse` and
+  `PstFollowUpFlag`. Their members and values are the same.
+- `PstExportOptions` holds what `Create`, `CreateSplit`, `CreateResumable` and `Resume` took as parameters: the name of
+  the store, the size of the queue, the progress and the compression, as in
+  `Pst.Create("out.pst", new PstExportOptions { StoreDisplayName = "Archive", Compress = true })`. For `CreateCopy` and
+  `Update`, the queue and the progress of the items added are in `PstCopyOptions` and `PstUpdateOptions`
+  (`QueueCapacity`, `ItemProgress`, `ItemProgressInterval`).
+- The settings of `PstCopyOptions` and `PstUpdateOptions` are given when the options are made, as those of all
+  other options (`new PstUpdateOptions { VerifyReferenceCounts = true }`); they can no longer be assigned afterwards.
+  What is to change (`LeaveOut`, `Move`, `MarkAsRead`, `SetProperty`, `RenameFolder`) is added as before.
+- `ContactItem`, `AppointmentItem`, `TaskItem`, `NoteItem` and `DistributionListItem` derive from `PstItem`, which has
+  their `ToMessageItem`.
+
 ### Fixed
+
+- A folder of a store written in one call (`Pst.Write`) takes the class of the items added to it, as in an export:
+  a folder of contacts had no class, so Outlook took it for a folder of mails.
+- Items for the deleted items folder (`FolderPath.FromSpecialFolder(SpecialFolder.DeletedItems)`) of a file that is
+  copied or changed and names no such folder: they were refused, and now go to a "Deleted Items" that is made for them,
+  as for every other role.
+- An export that is resumed and stops again before it has written anything keeps the roles of its folders for the next
+  time it is resumed.
 
 The findings of the review in `docs/review-2026-12.md`, among them:
 

@@ -200,10 +200,10 @@ internal static class Seeds
         {
             var contacts = top.AddFolder("Contacts");
             contacts.ContainerClass = "IPF.Contact";
-            contacts.AddContact(new ContactItem { DisplayName = "Erica Mustermann", Email = "erica@example.com" });
+            contacts.Add(new ContactItem { DisplayName = "Erica Mustermann", Email = "erica@example.com" });
             var calendar = top.AddFolder("Calendar");
             calendar.ContainerClass = "IPF.Appointment";
-            calendar.AddAppointment(new AppointmentItem
+            calendar.Add(new AppointmentItem
             {
                 Subject = "Review",
                 StartUtc = time,

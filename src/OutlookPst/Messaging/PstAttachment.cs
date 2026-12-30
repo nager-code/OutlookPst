@@ -22,7 +22,6 @@ public sealed class PstAttachment
     private const int MaxAttachedDepth = 100;
 
     private readonly PstMessage _message;
-    private PropertyContext? _properties;
 
     internal PstAttachment(PstMessage message, Nid nid)
     {
@@ -35,7 +34,7 @@ public sealed class PstAttachment
 
     /// <summary>The properties of the attachment, for those the members of this class do not give.</summary>
     /// <exception cref="PstFormatException">The attachment is damaged or missing.</exception>
-    public PropertyContext Properties => ValueReader.Once(ref _properties, this, static attachment => attachment.ReadProperties());
+    public PropertyContext Properties => ValueReader.Once(ref field, this, static attachment => attachment.ReadProperties());
 
     /// <summary>How the attachment holds its content (PidTagAttachMethod).</summary>
     public PstAttachMethod Method => (PstAttachMethod)(ValueReader.Int32(Find(PropertyTags.AttachMethod)) ?? 0);
@@ -112,7 +111,7 @@ public sealed class PstAttachment
     public Stream OpenRead()
     {
         var content = Content;
-        if (content == null) return new MemoryStream(Array.Empty<byte>(), writable: false);
+        if (content == null) return new MemoryStream([], writable: false);
         return content.Type == PropertyType.Object ? ObjectData.OpenRead() : content.OpenRead();
     }
 
@@ -123,7 +122,7 @@ public sealed class PstAttachment
     public byte[] GetContent()
     {
         var content = Content;
-        if (content == null) return Array.Empty<byte>();
+        if (content == null) return [];
         return content.Type == PropertyType.Object ? ObjectData.ToArray() : content.GetRawBytes();
     }
 

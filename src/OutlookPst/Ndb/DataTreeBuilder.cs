@@ -18,8 +18,8 @@ internal static class DataTreeBuilder
     /// <summary>Stages a contiguous byte stream, splitting into 8176-byte leaves as needed.</summary>
     public static Bid Build(NdbOutput ndb, byte[] data)
     {
-        if (ndb == null) throw new ArgumentNullException(nameof(ndb));
-        if (data == null) throw new ArgumentNullException(nameof(data));
+        ArgumentNullException.ThrowIfNull(ndb);
+        ArgumentNullException.ThrowIfNull(data);
         if (data.Length <= LeafData) return ndb.AddBlock(data);
 
         var bids = new List<Bid>();
@@ -44,9 +44,9 @@ internal static class DataTreeBuilder
     /// </summary>
     public static Bid BuildFromStream(NdbOutput ndb, Func<Stream> open, long length)
     {
-        if (ndb == null) throw new ArgumentNullException(nameof(ndb));
-        if (open == null) throw new ArgumentNullException(nameof(open));
-        if (length < 0) throw new ArgumentOutOfRangeException(nameof(length));
+        ArgumentNullException.ThrowIfNull(ndb);
+        ArgumentNullException.ThrowIfNull(open);
+        ArgumentOutOfRangeException.ThrowIfNegative(length);
 
         using (var stream = open() ?? throw new InvalidOperationException("Attachment stream source returned null."))
         {
@@ -92,7 +92,7 @@ internal static class DataTreeBuilder
     /// </summary>
     public static Bid BuildFromBlocks(NdbOutput ndb, IReadOnlyList<byte[]> blocks)
     {
-        if (ndb == null) throw new ArgumentNullException(nameof(ndb));
+        ArgumentNullException.ThrowIfNull(ndb);
         if (blocks == null || blocks.Count == 0) throw new ArgumentException("No blocks.", nameof(blocks));
         if (blocks.Count == 1) return ndb.AddBlock(blocks[0]);
 
@@ -113,7 +113,7 @@ internal static class DataTreeBuilder
     /// </summary>
     public static long RowMatrixDataSize(int rowsLength, int rowSize)
     {
-        if (rowSize <= 0) throw new ArgumentOutOfRangeException(nameof(rowSize));
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(rowSize);
         if (rowsLength <= LeafData) return rowsLength;
 
         int bytesPerBlock = (LeafData / rowSize) * rowSize;
@@ -134,8 +134,8 @@ internal static class DataTreeBuilder
     /// </summary>
     public static Bid BuildRowMatrix(NdbOutput ndb, byte[] rows, int rowSize)
     {
-        if (ndb == null) throw new ArgumentNullException(nameof(ndb));
-        if (rowSize <= 0) throw new ArgumentOutOfRangeException(nameof(rowSize));
+        ArgumentNullException.ThrowIfNull(ndb);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(rowSize);
         if (rows.Length <= LeafData) return ndb.AddBlock(rows);
 
         int rowsPerBlock = LeafData / rowSize;

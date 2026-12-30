@@ -8,28 +8,18 @@ namespace OutlookPst.Messaging;
 /// The moment a time zone switches between standard and daylight time, the way Windows states it:
 /// "the last Sunday of March at 02:00".
 /// </summary>
-public readonly struct PstTimeZoneTransition
+public readonly struct PstTimeZoneTransition(int month, DayOfWeek dayOfWeek, int week, int hour, int minute)
 {
     /// <summary>Month (1-12); 0 means the zone has no daylight time.</summary>
-    public int Month { get; }
+    public int Month { get; } = month;
     /// <summary>The weekday the switch happens on.</summary>
-    public DayOfWeek DayOfWeek { get; }
+    public DayOfWeek DayOfWeek { get; } = dayOfWeek;
     /// <summary>Which of that weekday in the month: 1 to 4, or 5 for the last one.</summary>
-    public int Week { get; }
+    public int Week { get; } = week;
     /// <summary>Local hour of the switch.</summary>
-    public int Hour { get; }
+    public int Hour { get; } = hour;
     /// <summary>Local minute of the switch.</summary>
-    public int Minute { get; }
-
-    /// <summary>Creates a transition.</summary>
-    public PstTimeZoneTransition(int month, DayOfWeek dayOfWeek, int week, int hour, int minute)
-    {
-        Month = month;
-        DayOfWeek = dayOfWeek;
-        Week = week;
-        Hour = hour;
-        Minute = minute;
-    }
+    public int Minute { get; } = minute;
 
     // The local time of the switch in the given year.
     internal DateTime InYear(int year)
@@ -60,37 +50,27 @@ public readonly struct PstTimeZoneTransition
 /// offset from UTC and, if the zone has daylight time, the two yearly switches. A repeating
 /// appointment is laid out in the local time of its zone, so without one Outlook can only guess.
 /// </summary>
-public sealed class PstTimeZone
+public sealed class PstTimeZone(string name, int biasMinutes, int daylightBiasMinutes, PstTimeZoneTransition daylightStart, PstTimeZoneTransition standardStart)
 {
     /// <summary>UTC: no offset and no daylight time.</summary>
-    public static readonly PstTimeZone Utc = new PstTimeZone("UTC", 0, 0, default, default);
+    public static readonly PstTimeZone Utc = new("UTC", 0, 0, default, default);
 
     /// <summary>
     /// The name of the zone. Outlook recognises the Windows names, such as "Romance Standard Time";
     /// with any other name it still applies the rules but shows the name as it is.
     /// </summary>
-    public string Name { get; }
+    public string Name { get; } = name ?? string.Empty;
     /// <summary>Minutes to add to local standard time to get UTC (-60 for UTC+1).</summary>
-    public int BiasMinutes { get; }
+    public int BiasMinutes { get; } = biasMinutes;
     /// <summary>Minutes to add on top of the bias during daylight time (usually -60); 0 without daylight time.</summary>
-    public int DaylightBiasMinutes { get; }
+    public int DaylightBiasMinutes { get; } = daylightBiasMinutes;
     /// <summary>The switch to daylight time.</summary>
-    public PstTimeZoneTransition DaylightStart { get; }
+    public PstTimeZoneTransition DaylightStart { get; } = daylightStart;
     /// <summary>The switch back to standard time.</summary>
-    public PstTimeZoneTransition StandardStart { get; }
+    public PstTimeZoneTransition StandardStart { get; } = standardStart;
 
     /// <summary>True when the zone has daylight time.</summary>
     public bool HasDaylightTime => DaylightStart.Month != 0 && StandardStart.Month != 0 && DaylightBiasMinutes != 0;
-
-    /// <summary>Creates a time zone.</summary>
-    public PstTimeZone(string name, int biasMinutes, int daylightBiasMinutes, PstTimeZoneTransition daylightStart, PstTimeZoneTransition standardStart)
-    {
-        Name = name ?? string.Empty;
-        BiasMinutes = biasMinutes;
-        DaylightBiasMinutes = daylightBiasMinutes;
-        DaylightStart = daylightStart;
-        StandardStart = standardStart;
-    }
 
     /// <summary>
     /// Describes a system time zone by the rules it follows in <paramref name="year"/>. The rules are
@@ -102,7 +82,7 @@ public sealed class PstTimeZone
     /// <param name="name">The name to store; pass the Windows name of the zone where it is known.</param>
     public static PstTimeZone FromTimeZoneInfo(TimeZoneInfo zone, int year, string name)
     {
-        if (zone == null) throw new ArgumentNullException(nameof(zone));
+        ArgumentNullException.ThrowIfNull(zone);
 
         // Standard time is the smaller of the two offsets the year has. The zone's BaseUtcOffset is not always that:
         // for a zone that gave up switching and stayed on daylight time, it is the offset the zone has since then.

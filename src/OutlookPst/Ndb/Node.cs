@@ -12,12 +12,9 @@ namespace OutlookPst.Ndb;
 /// </summary>
 public sealed class Node
 {
-    private readonly NdbReader _reader;
-    private Dictionary<Nid, SlEntry>? _subnodes;
-
     internal Node(NdbReader reader, Nid nid, Bid dataBid, Bid subnodeBid, Nid parentNid, bool isSubnode)
     {
-        _reader = reader;
+        Reader = reader;
         Nid = nid;
         DataBid = dataBid;
         SubnodeBid = subnodeBid;
@@ -41,10 +38,10 @@ public sealed class Node
     public bool IsSubnode { get; }
 
     /// <summary>The reader the node belongs to.</summary>
-    public NdbReader Reader => _reader;
+    public NdbReader Reader { get; }
 
     /// <summary>Reads where the node's data lies; the data itself is read when asked for.</summary>
-    public NodeData ReadData() => _reader.ReadData(DataBid);
+    public NodeData ReadData() => Reader.ReadData(DataBid);
 
     /// <summary>The IDs of the node's subnodes. The list is read once, when first needed.</summary>
     public IReadOnlyCollection<Nid> SubnodeIds => Subnodes.Keys;
@@ -54,7 +51,7 @@ public sealed class Node
     {
         if (Subnodes.TryGetValue(nid, out var entry))
         {
-            node = new Node(_reader, entry.Nid, entry.BidData, entry.BidSub, default, isSubnode: true);
+            node = new Node(Reader, entry.Nid, entry.BidData, entry.BidSub, default, isSubnode: true);
             return true;
         }
         node = null;
@@ -67,7 +64,7 @@ public sealed class Node
         TryGetSubnode(nid, out var node) ? node : throw new KeyNotFoundException($"Node {Nid} has no subnode {nid}.");
 
     private Dictionary<Nid, SlEntry> Subnodes =>
-        _subnodes ?? Interlocked.CompareExchange(ref _subnodes, _reader.ReadSubnodeMap(SubnodeBid), null) ?? _subnodes!;
+        field ?? Interlocked.CompareExchange(ref field, Reader.ReadSubnodeMap(SubnodeBid), null) ?? field;
 
     /// <inheritdoc/>
     public override string ToString() => IsSubnode ? $"Subnode {Nid}" : $"Node {Nid}";

@@ -30,7 +30,7 @@ internal static class RtfEncapsulation
     private const int HeaderTokens = 10;
 
     /// <summary>The destinations whose groups give no text (from the RTF specification), apart from the font table.</summary>
-    private static readonly HashSet<string> HiddenDestinations = new HashSet<string>(StringComparer.Ordinal)
+    private static readonly HashSet<string> HiddenDestinations = new(StringComparer.Ordinal)
     {
         "aftncn", "aftnsep", "aftnsepc", "annotation", "atnauthor", "atndate", "atnicn", "atnid", "atnparent",
         "atnref", "atntime", "atrfend", "atrfstart", "author", "background", "bkmkend", "bkmkstart", "blipuid",
@@ -270,8 +270,8 @@ internal static class RtfEncapsulation
             _html = html;
             _documentCodePage = documentCodePage;
             _output = new StringBuilder(rtf.Length / 2);
-            _pending = new List<byte>();
-            _fontCodePages = new Dictionary<int, int>();
+            _pending = [];
+            _fontCodePages = [];
             _groups = new Stack<GroupState>();
             _state = new GroupState { Font = -1, UnicodeSkip = 1 };
             _pendingCodePage = documentCodePage;

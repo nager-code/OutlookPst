@@ -25,8 +25,8 @@ internal sealed class HeapChange
 
     private sealed class Page
     {
-        public byte[] Header = Array.Empty<byte>();
-        public readonly List<byte[]> Items = new List<byte[]>(); // an item without bytes is a free place
+        public byte[] Header = [];
+        public readonly List<byte[]> Items = []; // an item without bytes is a free place
         public int ItemBytes;
         public int FreePlaces;
         public bool Changed;
@@ -36,9 +36,9 @@ internal sealed class HeapChange
     }
 
     private readonly DataTreeChange _data;
-    private readonly List<Page?> _pages = new List<Page?>();
-    private readonly Dictionary<uint, int> _roomKept = new Dictionary<uint, int>();
-    private readonly SortedSet<int> _changed = new SortedSet<int>();
+    private readonly List<Page?> _pages = [];
+    private readonly Dictionary<uint, int> _roomKept = [];
+    private readonly SortedSet<int> _changed = [];
     private readonly int _pagesBefore;
 
     /// <summary>Reads the first page of the heap that is the data <paramref name="data"/> changes.</summary>
@@ -131,7 +131,7 @@ internal sealed class HeapChange
     /// </summary>
     public Hid Add(byte[] item, int room = 0)
     {
-        if (item == null) throw new ArgumentNullException(nameof(item));
+        ArgumentNullException.ThrowIfNull(item);
         if (item.Length == 0 || item.Length > MaxItemSize)
             throw new ArgumentException($"An item of a heap holds 1 to {MaxItemSize} bytes.", nameof(item));
 
@@ -177,7 +177,7 @@ internal sealed class HeapChange
     {
         var (page, index) = Find(hid);
         page.ItemBytes -= page.Items[index].Length;
-        page.Items[index] = Array.Empty<byte>();
+        page.Items[index] = [];
         page.FreePlaces++;
         _roomKept.Remove(hid.Value);
         Touch(hid.HidBlockIndex);
@@ -244,7 +244,7 @@ internal sealed class HeapChange
             int end = BinaryPrimitives.ReadUInt16LittleEndian(block.AsSpan(map + 6 + 2 * i));
             if (end < start || end > map)
                 throw new PstFormatException("The file is damaged: the items of a heap overlap or leave their page.");
-            page.Items.Add(end == start ? Array.Empty<byte>() : block.AsSpan(start, end - start).ToArray());
+            page.Items.Add(end == start ? [] : block.AsSpan(start, end - start).ToArray());
             page.ItemBytes += end - start;
             if (end == start) page.FreePlaces++;
             start = end;

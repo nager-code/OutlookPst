@@ -19,7 +19,7 @@ internal static class BthBuilder
     public static (Hid Root, byte IdxLevels) Build(
         HeapOnNodeBuilder hn, IReadOnlyList<byte[]> leafRecords, int cbKey, int cbEnt)
     {
-        if (leafRecords == null) throw new ArgumentNullException(nameof(leafRecords));
+        ArgumentNullException.ThrowIfNull(leafRecords);
         return Build(hn, leafRecords.Count, (index, record) => leafRecords[index].AsSpan(0, record.Length).CopyTo(record), cbKey, cbEnt);
     }
 

@@ -18,8 +18,6 @@ public sealed class PropertyValue
 {
     private readonly ReadOnlyMemory<byte> _data;
     private readonly Node _owner;
-    private readonly Nid _subnode;
-    private NodeData? _external;
 
     internal PropertyValue(PropertyTag tag, ReadOnlyMemory<byte> data, Node owner)
     {
@@ -32,7 +30,7 @@ public sealed class PropertyValue
     {
         Tag = tag;
         _owner = owner;
-        _subnode = subnode;
+        SubnodeNid = subnode;
         IsInSubnode = true;
     }
 
@@ -52,7 +50,7 @@ public sealed class PropertyValue
     public long Length => IsInSubnode ? External.Length : _data.Length;
 
     /// <summary>The subnode that holds the value, when <see cref="IsInSubnode"/>.</summary>
-    internal Nid SubnodeNid => _subnode;
+    internal Nid SubnodeNid { get; }
 
     /// <summary>Opens a read-only stream over the bytes of the value.</summary>
     public Stream OpenRead() => IsInSubnode ? External.OpenRead() : new MemoryStream(_data.ToArray(), writable: false);
@@ -115,7 +113,7 @@ public sealed class PropertyValue
     }
 
     /// <summary>The value of a <see cref="PropertyType.Guid"/> property.</summary>
-    public Guid GetGuid() => new Guid(Fixed(16, PropertyType.Guid));
+    public Guid GetGuid() => new(Fixed(16, PropertyType.Guid));
 
     /// <summary>
     /// The value of a <see cref="PropertyType.String"/> property, or of a <see cref="PropertyType.String8"/> property
@@ -242,9 +240,9 @@ public sealed class PropertyValue
     public override string ToString() => $"{Tag} ({Type}, {(IsInSubnode ? "in a subnode" : $"{_data.Length} bytes")})";
 
     private NodeData External =>
-        _external ??= _owner.TryGetSubnode(_subnode, out var node)
+        field ??= _owner.TryGetSubnode(SubnodeNid, out var node)
             ? node.ReadData()
-            : throw new PstFormatException($"The file is damaged: property {Tag} of {_owner} lies in subnode {_subnode}, which it does not have.");
+            : throw new PstFormatException($"The file is damaged: property {Tag} of {_owner} lies in subnode {SubnodeNid}, which it does not have.");
 
     private byte[] Bytes() => IsInSubnode ? External.ToArray() : _data.ToArray();
 
@@ -274,7 +272,7 @@ public sealed class PropertyValue
     private Range[] SplitVariable(byte[] data)
     {
         if (data.Length == 0)
-            return Array.Empty<Range>();
+            return [];
         if (data.Length < 4)
             throw new PstFormatException($"The file is damaged: the {Type} value of {Tag} is too short for its count.");
         uint count = BinaryPrimitives.ReadUInt32LittleEndian(data);
@@ -322,7 +320,7 @@ public sealed class PropertyValue
             text = DecodeString(prefix.AsSpan(0, read), unicode, encoding);
         }
         cut = text.Length > maxLength;
-        return cut ? text.Substring(0, char.IsHighSurrogate(text[maxLength - 1]) ? maxLength - 1 : maxLength) : text;
+        return cut ? text[..(char.IsHighSurrogate(text[maxLength - 1]) ? maxLength - 1 : maxLength)] : text;
     }
 
     private string DecodeString(ReadOnlySpan<byte> bytes, bool unicode, Encoding? encoding)

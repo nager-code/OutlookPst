@@ -23,8 +23,8 @@ public sealed class StoreWriterTests : IDisposable
         byte[] Write(int firstId)
         {
             int next = firstId;
-            var store = new StoreWriter { NewGuid = () => new Guid(next++, 0, 0, new byte[8]) };
-            var inbox = store.IpmSubtree.AddFolder("Inbox");
+            var top = new FolderItem();
+            var inbox = top.AddFolder("Inbox");
             inbox.SpecialFolder = SpecialFolder.Inbox;
             var mail = Mail("With an attached mail", read: false);
             mail.Attachments.Add(new AttachmentItem { FileName = "a.txt", Content = "a"u8.ToArray() });
@@ -33,10 +33,14 @@ public sealed class StoreWriterTests : IDisposable
             // An appointment, like a contact, is created now unless it is told otherwise.
             var review = new AppointmentItem { Subject = "Review", StartUtc = SampleStores.March, EndUtc = SampleStores.March.AddHours(1) }.ToMessageItem();
             review.SubmitTimeUtc = review.CreationTimeUtc = review.LastModificationTimeUtc = SampleStores.March;
-            store.IpmSubtree.AddFolder("Calendar").AddMessage(review);
+            top.AddFolder("Calendar").AddMessage(review);
             var file = new MemoryStream();
             using (var output = new PstOutputStream(file))
-                store.Write(output);
+            using (var store = StoreWriter.Create(output, new StoreSettings { NewGuid = () => new Guid(next++, 0, 0, new byte[8]) }))
+            {
+                store.AddContents(store.Folders.Top, top);
+                store.Complete();
+            }
             return file.ToArray();
         }
 
@@ -50,10 +54,9 @@ public sealed class StoreWriterTests : IDisposable
         var path = _dir.File("no-spool.pst");
         using (var file = new FileStream(path, FileMode.Create, FileAccess.ReadWrite))
         using (var output = new PstOutputStream(file))
-        using (var store = new StoreWriter { MaxRowsInMemory = 3, SpoolDirectory = _dir.File("no-such-directory") })
+        using (var store = StoreWriter.Create(output, new StoreSettings { MaxRowsInMemory = 3, SpoolDirectory = _dir.File("no-such-directory") }))
         {
-            store.Begin(output);
-            var inbox = store.GetOrCreateFolder("Inbox", "IPF.Note");
+            var inbox = store.Folders.GetOrCreate("Inbox", "IPF.Note");
             for (int i = 0; i < 8; i++) store.AddMessage(inbox, Mail($"Mail {i}", read: false));
 
             // A message that fails after its node is written is not counted either.
@@ -82,10 +85,9 @@ public sealed class StoreWriterTests : IDisposable
         var path = _dir.File("mode.pst");
         using (var file = new FileStream(path, FileMode.Create, FileAccess.ReadWrite))
         using (var output = new PstOutputStream(file))
-        using (var store = new StoreWriter { MaxRowsInMemory = 1, SpoolDirectory = spool })
+        using (var store = StoreWriter.Create(output, new StoreSettings { MaxRowsInMemory = 1, SpoolDirectory = spool }))
         {
-            store.Begin(output);
-            var inbox = store.GetOrCreateFolder("Inbox", "IPF.Note");
+            var inbox = store.Folders.GetOrCreate("Inbox", "IPF.Note");
             for (int i = 0; i < 5; i++) store.AddMessage(inbox, Mail($"Quarterly results {i}: confidential", read: true));
 
             // The rows are in the file, and the file is in no directory: a process that is killed or ends without
@@ -270,10 +272,9 @@ public sealed class StoreWriterTests : IDisposable
         var path = _dir.File("many.pst");
         using (var file = new FileStream(path, FileMode.Create, FileAccess.ReadWrite))
         using (var output = new PstOutputStream(file))
-        using (var store = new StoreWriter { MaxRowsInMemory = 3000 })
+        using (var store = StoreWriter.Create(output, new StoreSettings { MaxRowsInMemory = 3000 }))
         {
-            store.Begin(output);
-            var inbox = store.GetOrCreateFolder("Inbox", "IPF.Note");
+            var inbox = store.Folders.GetOrCreate("Inbox", "IPF.Note");
             for (int i = 0; i < count; i++) store.AddMessage(inbox, Mail(Subject(i), read: i % 4 == 0));
             store.Complete();
         }
@@ -329,19 +330,19 @@ public sealed class StoreWriterTests : IDisposable
 
             var contacts = top.AddFolder("Contacts");
             contacts.ContainerClass = "IPF.Contact";
-            contacts.AddContact(new ContactItem { DisplayName = "Erica Mustermann", GivenName = "Erica", Surname = "Mustermann", Email = "erica@example.com" });
+            contacts.Add(new ContactItem { DisplayName = "Erica Mustermann", GivenName = "Erica", Surname = "Mustermann", Email = "erica@example.com" });
 
             var calendar = top.AddFolder("Calendar");
             calendar.ContainerClass = "IPF.Appointment";
-            calendar.AddAppointment(new AppointmentItem { Subject = "Review", StartUtc = March, EndUtc = March.AddHours(1) });
+            calendar.Add(new AppointmentItem { Subject = "Review", StartUtc = March, EndUtc = March.AddHours(1) });
 
             var tasks = top.AddFolder("Tasks");
             tasks.ContainerClass = "IPF.Task";
-            tasks.AddTask(new TaskItem { Subject = "Send the offer", DueUtc = March.AddDays(2) });
+            tasks.Add(new TaskItem { Subject = "Send the offer", DueUtc = March.AddDays(2) });
 
             var notes = top.AddFolder("Notes");
             notes.ContainerClass = "IPF.StickyNote";
-            notes.AddNote(new NoteItem { Subject = "Call back", Body = "Call back on Monday" });
+            notes.Add(new NoteItem { Subject = "Call back", Body = "Call back on Monday" });
         });
 
         var store = XstSnapshot.Read(path);
@@ -363,8 +364,8 @@ public sealed class StoreWriterTests : IDisposable
         {
             var mail = Mail("Invoice März", read: false);
             mail.Body = "Dear Erica, the invoice for March is attached. Grüße";
-            mail.Recipients.Add(new RecipientItem { DisplayName = "Erica", EmailAddress = "erica@example.com", RecipientType = PropertyTags.RecipTypeTo });
-            mail.Recipients.Add(new RecipientItem { DisplayName = "Bob", EmailAddress = "bob@example.com", RecipientType = PropertyTags.RecipTypeCc });
+            mail.Recipients.Add(new RecipientItem { DisplayName = "Erica", EmailAddress = "erica@example.com", RecipientType = PstRecipientType.To });
+            mail.Recipients.Add(new RecipientItem { DisplayName = "Bob", EmailAddress = "bob@example.com", RecipientType = PstRecipientType.Cc });
             mail.DisplayTo = "Erica";
             mail.DisplayCc = "Bob";
             mail.Attachments.Add(new AttachmentItem { FileName = "invoice.pdf", Content = pdf, MimeType = "application/pdf" });
@@ -475,7 +476,7 @@ public sealed class StoreWriterTests : IDisposable
         Body = subject,
         SenderName = "Alice",
         SenderEmail = "alice@example.com",
-        Flags = read ? PropertyTags.MsgFlagRead : 0,
+        Flags = read ? PstMessageFlags.Read : PstMessageFlags.None,
         DeliveryTimeUtc = March,
         SubmitTimeUtc = March,
         CreationTimeUtc = March,

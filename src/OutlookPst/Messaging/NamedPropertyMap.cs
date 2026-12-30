@@ -34,11 +34,11 @@ public readonly struct PropertyName : IEquatable<PropertyName>
     public bool IsString => Name != null;
 
     /// <summary>A numeric name.</summary>
-    public static PropertyName FromLid(Guid propertySet, uint lid) => new PropertyName(propertySet, lid, null);
+    public static PropertyName FromLid(Guid propertySet, uint lid) => new(propertySet, lid, null);
 
     /// <summary>A string name.</summary>
     public static PropertyName FromName(Guid propertySet, string name) =>
-        new PropertyName(propertySet, 0, name ?? throw new ArgumentNullException(nameof(name)));
+        new(propertySet, 0, name ?? throw new ArgumentNullException(nameof(name)));
 
     /// <inheritdoc/>
     public bool Equals(PropertyName other) =>
@@ -90,12 +90,12 @@ public sealed class NamedPropertyMap
 
     /// <summary>A map without names, for a file that has none.</summary>
     public static NamedPropertyMap Empty { get; } =
-        new NamedPropertyMap(new Dictionary<ushort, PropertyName>(), new Dictionary<PropertyName, ushort>());
+        new NamedPropertyMap([], []);
 
     /// <summary>Reads the map from the property context of the name-to-ID map node.</summary>
     public static NamedPropertyMap Read(PropertyContext map)
     {
-        if (map == null) throw new ArgumentNullException(nameof(map));
+        ArgumentNullException.ThrowIfNull(map);
         return Read(Stream(map, PropertyTags.NameidStreamGuid),
             Stream(map, PropertyTags.NameidStreamEntry),
             Stream(map, PropertyTags.NameidStreamString));
@@ -121,8 +121,8 @@ public sealed class NamedPropertyMap
             // NAMEID (MS-PST 2.4.7.1): dwPropertyID, then N in bit 0 and wGuid above it, then wPropIdx.
             var e = entries.AsSpan(offset, 8);
             uint propertyId = BinaryPrimitives.ReadUInt32LittleEndian(e);
-            ushort guidAndKind = BinaryPrimitives.ReadUInt16LittleEndian(e.Slice(4));
-            ushort index = BinaryPrimitives.ReadUInt16LittleEndian(e.Slice(6));
+            ushort guidAndKind = BinaryPrimitives.ReadUInt16LittleEndian(e[4..]);
+            ushort index = BinaryPrimitives.ReadUInt16LittleEndian(e[6..]);
             if (index >= 0x8000)
                 throw new PstFormatException($"The file is damaged: its name-to-ID map gives the index {index}.");
 
@@ -157,7 +157,7 @@ public sealed class NamedPropertyMap
     private static byte[] Stream(PropertyContext map, ushort id)
     {
         if (!map.TryGetValue(id, out var value))
-            return Array.Empty<byte>();
+            return [];
         if (value.Type != PropertyType.Binary)
             throw new PstFormatException($"The file is damaged: stream 0x{id:X4} of its name-to-ID map is of type {value.Type}, not binary.");
         return value.GetBinary();

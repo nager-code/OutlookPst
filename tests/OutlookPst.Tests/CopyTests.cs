@@ -213,7 +213,7 @@ public sealed class CopyTests : IDisposable
             session.AddMessage("Inbox", StoreWriterTests.Mail("New in the Inbox", read: false));
             session.AddMessage("Archive", StoreWriterTests.Mail("Archived", read: true));
             session.AddMessage(FolderPath.FromNames("Inbox", "Projects", "2027"), StoreWriterTests.Mail("Plan", read: true));
-            session.AddContact("Contacts", new ContactItem { DisplayName = "Max Muster", Email = "max@example.com" });
+            session.Add("Contacts", new ContactItem { DisplayName = "Max Muster", Email = "max@example.com" });
             Assert.Empty(session.Complete().Failures);
         }
 
@@ -327,7 +327,7 @@ public sealed class CopyTests : IDisposable
                     options.LeaveOut.Add(contact.Nid);
                 using var session = PstExportSession.CreateCopy(source, next, options);
                 session.AddMessage("Inbox", StoreWriterTests.Mail($"Run {run}", read: run % 2 == 0));
-                session.AddContact("Contacts", new ContactItem { DisplayName = $"Contact {run}", Email = $"c{run}@example.com" });
+                session.Add("Contacts", new ContactItem { DisplayName = $"Contact {run}", Email = $"c{run}@example.com" });
                 Assert.Empty(session.Complete().Failures);
             }
             current = next;

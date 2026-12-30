@@ -49,7 +49,7 @@ internal static class AttachmentNames
     {
         string result = StripHidden(name);
         int cut = result.LastIndexOfAny(['/', '\\']);
-        if (cut >= 0) result = result.Substring(cut + 1);
+        if (cut >= 0) result = result[(cut + 1)..];
         result = result.Trim();
         return result is "." or ".." ? string.Empty : result;
     }
@@ -102,7 +102,7 @@ internal static class AttachmentNames
     {
         if (name.Length <= MaxLength) return name;
         int dot = name.LastIndexOf('.');
-        string extension = dot > 0 && name.Length - dot <= MaxExtension ? name.Substring(dot) : string.Empty;
+        string extension = dot > 0 && name.Length - dot <= MaxExtension ? name[dot..] : string.Empty;
         int keep = MaxLength - extension.Length;
         // Not between the two halves of a surrogate pair.
         if (char.IsHighSurrogate(name[keep - 1])) keep--;

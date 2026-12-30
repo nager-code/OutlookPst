@@ -476,8 +476,8 @@ public sealed class ReportTests : IDisposable
     public void The_report_bounds_how_many_message_classes_it_keeps_and_how_long_each_is()
     {
         var path = _dir.File("many-classes.pst");
-        const int maxClasses = 1000;   // PstInspector.MaxClasses
-        const int maxNameLength = 256; // PstInspector.MaxNameLength
+        const int maxClasses = 1000;   // FolderStage.MaxClasses
+        const int maxNameLength = 256; // ReportText.MaxNameLength
         const int distinct = 1100;     // more than the cap
 
         Pst.Write(path, top =>

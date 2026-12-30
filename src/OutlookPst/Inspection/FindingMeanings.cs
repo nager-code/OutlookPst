@@ -1,0 +1,75 @@
+using System;
+using System.Collections.Generic;
+
+namespace OutlookPst.Inspection;
+
+/// <summary>What the findings mean, by their codes.</summary>
+internal static class FindingMeanings
+{
+    private static readonly Dictionary<string, string> All = new(StringComparer.Ordinal)
+    {
+        ["report-incomplete"] = "A part of the file is damaged so that what depends on it could not be looked at. The values of that part are incomplete.",
+        ["header-checksum"] = "The header was changed without its checksum, or was damaged. Outlook refuses such a file. A header edited by hand, for instance to point to an older state of the file, shows this unless the checksum was recomputed.",
+        ["header-values"] = "A field Outlook always writes the same way holds another value: the file was written or changed by other software.",
+        ["file-truncated"] = "The end of the file is missing: a copy or download that was cut off, or a file cut by hand. What lay there cannot be read.",
+        ["file-trailing-data"] = "Outlook ends the file where the header says. Bytes after that are not part of the store and no reader shows them: they were appended, by a faulty tool, by a transfer that padded the file, or to carry data along with it.",
+        ["maps-not-valid"] = "Outlook marks the maps so while it works on the file and when it could not close it in order (a crash, a copy taken while Outlook was open). It rebuilds them when it next opens the file. What the maps say was not compared.",
+        ["space-not-checked"] = "Not a fault of the file: this part of the report does not cover its format.",
+        ["space-overlap"] = "Two parts of the file claim the same bytes, so one of them holds what belongs to the other. This is damage; a block copied over another by hand shows it too.",
+        ["map-missing"] = "An allocation map was overwritten or the file was cut and joined. Outlook repairs the maps, but cannot tell what else lay there.",
+        ["map-checksum"] = "The allocation map was changed without its checksum, or was damaged.",
+        ["space-free-in-use"] = "The maps would let Outlook write new data over data that is in use. A file left so by a crash or by software that writes blocks without marking them.",
+        ["space-without-owner"] = "Space set aside that nothing in the file uses. Writers leave some where they align what follows, and Outlook leaves some behind after a crash; where it holds data, it is also a place for data that no reader shows.",
+        ["free-count"] = "The header and the maps were not written together: the file was not closed in order, or was written by software that does not keep the count.",
+        ["free-space-holds-data"] = "Outlook does not clear the space it frees. What was deleted or changed is still there until it is written over, and can be recovered with the right tools: compacting the file in Outlook removes it.",
+        ["page-outside-file"] = "A B-tree refers to a page that is not there: the file is cut off, or the reference was damaged or changed.",
+        ["tree-page-twice"] = "A B-tree page is referred to from two places, which no B-tree does: the tree is damaged.",
+        ["page-type"] = "A page of the B-tree was overwritten by something else, or the reference to it was changed.",
+        ["page-id"] = "The page at this place is not the one the tree means: it was moved, or replaced by another page, for instance an older copy of it.",
+        ["page-signature"] = "The signature is computed from where the page lies and what its ID is. A page copied from another place or another file does not fit.",
+        ["page-checksum"] = "The page was changed without its checksum, or was damaged. Outlook's own writes always keep the checksum; a hex editor does not.",
+        ["tree-layout"] = "The page does not describe itself as a page of this tree can: it is damaged.",
+        ["tree-order"] = "A B-tree keeps its keys in order. Where they are not, entries can be hidden from a search for them: a damaged or hand-built tree.",
+        ["block-size"] = "The block B-tree and the block disagree on its size, or the size is impossible: the entry or the block was damaged or changed.",
+        ["block-outside-file"] = "The block B-tree refers to a block that is not there: the file is cut off, or the entry was damaged or changed.",
+        ["block-id"] = "The block at this place is not the one the tree means: it was overwritten or replaced by another block.",
+        ["block-signature"] = "The signature is computed from where the block lies and what its ID is. A block copied from another place or another file does not fit.",
+        ["block-checksum"] = "The content of the block was changed without its checksum, or was damaged: a failing disk, a broken transfer, or a change with a hex editor. Outlook's own writes always keep the checksum. What the block holds (part of a message, an attachment, a table) cannot be trusted.",
+        ["block-list"] = "A block that lists other blocks is damaged: the data of a node cannot be put together.",
+        ["subnode-loop"] = "The subnodes of a message lead back to a message they belong to, so the message is attached to itself, at no end of depth. Outlook does not write this; damage or a file put together by hand does. Readers that follow attachments without a limit never finish; this library stops after 64 levels.",
+        ["block-missing"] = "Something refers to a block the file does not have: the data it stands for is lost, or the block was taken out of the block B-tree.",
+        ["block-unreferenced"] = "A block that belongs to nothing. Outlook frees a block some time after the last reference to it goes, so files it wrote have a few; more are left by a crash or by software that deletes without freeing. Such a block can hold what was deleted, or data that was put there and that no reader shows.",
+        ["block-reference-count"] = "The count kept with the block and the references to it disagree. With too low a count Outlook can free a block that is still in use; a sign of a file not closed in order or written by other software.",
+        ["block-counter-behind"] = "The counter must be above every ID in use, or the next block written gets the ID of an existing one. It lags when the header is older than the rest of the file (a header put back from an earlier copy) or was written by faulty software.",
+        ["node-counter-behind"] = "The counter must be above every ID in use, or the next item made gets the ID of an existing one. It lags when the header is older than the rest of the file or was written by faulty software.",
+        ["store-missing"] = "The node every store starts from is not there: the file cannot be opened as a mailbox.",
+        ["store-unreadable"] = "The node every store starts from is damaged.",
+        ["store-password"] = "The password protects nothing: the file holds only a checksum of it and is not encrypted with it. Outlook asks for it; other readers, this one included, do not.",
+        ["named-properties-unreadable"] = "Without this map the properties defined by name (categories, appointment and contact fields) cannot be told apart.",
+        ["folder-unreadable"] = "The properties of the folder are damaged. Its messages may still be in the file.",
+        ["folder-without-parent"] = "The folder is in the file, and nothing shows it: its parent was deleted without it, or its node was changed.",
+        ["table-unreadable"] = "A table of the folder is damaged. Outlook shows the folder empty or incomplete; the items themselves may still be in the file.",
+        ["folder-count"] = "The folder and its list are written together. They differ after a crash, or when items were added to or taken from one of them by other means.",
+        ["folder-unread-count"] = "The count of unread messages was not kept in step with the list: harmless, and a sign of a file not closed in order or written by other software.",
+        ["row-unreadable"] = "A row of the list of a folder is damaged: Outlook shows the line without some of its columns, or not at all. The message itself may be whole.",
+        ["row-without-message"] = "The list names a message that is gone: it was removed from the file without its row, so Outlook shows a line it cannot open.",
+        ["search-folder-stale"] = "Outlook fills a search folder in the background and brings it up to date when it is opened: a row for a message that is gone is what is left of a deleted message, until then.",
+        ["message-in-other-folder"] = "A message shown in a folder it does not belong to: the list or the message was changed without the other.",
+        ["message-not-listed"] = "The message is whole and Outlook does not show it: it was taken out of the list of its folder and left in the file. Outlook itself removes both; a crash between the two steps leaves this, and so does hiding a message by hand.",
+        ["message-without-folder"] = "The message is in the file and its folder is not: the folder was removed without its content, so nothing shows the message.",
+        ["folder-not-listed"] = "The folder is whole and Outlook does not show it: it was taken out of the list of its parent and left in the file.",
+        ["row-without-folder"] = "The list of subfolders names a folder that is gone or belongs elsewhere: the list or the folder was changed without the other.",
+        ["message-unreadable"] = "The properties of the message are damaged: Outlook cannot open it.",
+        ["message-times"] = "Outlook sets the time of the last change at or after the time of creation. The reverse comes from a clock that was set back, from an import that set the times, or from times changed by hand.",
+        ["message-in-future"] = "A time that has not come yet comes from a wrong clock on the machine that wrote it, or from a time set by hand.",
+        ["attachment-unreadable"] = "The attachment table of the message or one of its attachments is damaged: Outlook shows the message without some of its attachments.",
+        ["folder-home-page"] = "Outlook can show a web page in place of the items of a folder. Until its update of October 2017 it ran script in that page with its own rights (CVE-2017-11774), and attackers set a home page in a mailbox to keep a foothold in it. Home pages are off by default today and rare: one in a file from elsewhere is worth a look.",
+        ["folder-rules"] = "Rules that Outlook or the server runs on the messages of the mailbox, kept as associated messages of the folder. Rules are common; they can also forward mail or, in an older Outlook, start a program, which attackers use to keep a foothold in a mailbox. The report does not read what the rules do.",
+        ["folder-forms"] = "Custom forms published in the folder, kept as associated messages. A form can carry script that Outlook runs when an item of its class is opened, which attackers use to keep a foothold in a mailbox; since 2017 Outlook runs such script only when it is allowed to. Forms are rare in personal files.",
+        ["reminder-sound-remote"] = "When the reminder is due, Outlook plays the sound file the message names. A file on another machine makes Windows connect to that machine and send it the credentials of the user, without the message being opened (CVE-2023-23397, fixed in March 2023). Outlook names only local sound files: the message was made to do this.",
+        ["attachment-by-reference"] = "The attachment holds no content but the path of a file, which is opened when the attachment is; mail programs seldom make such attachments. A path to another machine makes Windows connect to it and send it the credentials of the user; a local path opens whatever lies there.",
+        ["attachment-name"] = "The name holds a path, a control character or a character that turns the direction text is shown in. A program that saves the attachment under its name can write outside the folder it means to, and a name such as \"Rechnung\" U+202E \"fdp.exe\" shows as \"Rechnungexe.pdf\" while it starts a program. PstAttachment.SafeFileName gives a name to save it under.",
+    };
+
+    public static string Of(string code) => All.TryGetValue(code, out var meaning) ? meaning : string.Empty;
+}

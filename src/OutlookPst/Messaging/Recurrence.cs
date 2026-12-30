@@ -80,13 +80,13 @@ public sealed class Recurrence
     /// <summary>The first day of the week, which decides what "every second week" means. Default Sunday.</summary>
     public DayOfWeek FirstDayOfWeek { get; set; } = DayOfWeek.Sunday;
     /// <summary>The starts (UTC), according to the pattern, of the occurrences that were deleted.</summary>
-    public System.Collections.Generic.List<DateTime> DeletedOccurrencesUtc { get; } = new System.Collections.Generic.List<DateTime>();
+    public System.Collections.Generic.List<DateTime> DeletedOccurrencesUtc { get; } = [];
     /// <summary>
     /// The occurrences that were moved or renamed. The format holds 65535 of them, with subjects and locations of up
     /// to 65534 characters: of more, the first by their original start are written, and longer texts are cut.
     /// Of several for the same original day, the last is written.
     /// </summary>
-    public System.Collections.Generic.List<RecurrenceException> Exceptions { get; } = new System.Collections.Generic.List<RecurrenceException>();
+    public System.Collections.Generic.List<RecurrenceException> Exceptions { get; } = [];
 
     /// <summary>Frequency.</summary>
     public RecurrenceFrequency Frequency { get; set; } = RecurrenceFrequency.Weekly;

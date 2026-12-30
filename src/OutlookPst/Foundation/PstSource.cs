@@ -40,7 +40,7 @@ internal abstract class PstSource : IDisposable
         int done = 0;
         while (done < buffer.Length)
         {
-            int n = ReadAt(offset + done, buffer.Slice(done));
+            int n = ReadAt(offset + done, buffer[done..]);
             if (n <= 0)
                 throw new PstFormatException("The file became shorter while it was read", offset + done);
             done += n;
@@ -54,7 +54,7 @@ internal abstract class PstSource : IDisposable
         int done = 0;
         while (done < wanted)
         {
-            int n = ReadAt(offset + done, buffer.Slice(done, wanted - done));
+            int n = ReadAt(offset + done, buffer[done..wanted]);
             if (n <= 0)
                 break;
             done += n;
@@ -123,7 +123,7 @@ internal abstract class PstSource : IDisposable
 
         public StreamSource(Stream stream, bool leaveOpen)
         {
-            if (stream == null) throw new ArgumentNullException(nameof(stream));
+            ArgumentNullException.ThrowIfNull(stream);
             if (!stream.CanRead || !stream.CanSeek)
                 throw new ArgumentException("The stream must be readable and seekable.", nameof(stream));
             _stream = stream;

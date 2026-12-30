@@ -29,16 +29,16 @@ public sealed class NamedProperty
         Lid = lid;
         Name = name;
         Type = type;
-        Data = data ?? Array.Empty<byte>();
+        Data = data ?? [];
     }
 
     /// <summary>A numeric (LID) named property from raw value bytes.</summary>
     public static NamedProperty Numeric(Guid set, uint lid, PropertyType type, byte[] data) =>
-        new NamedProperty(set, lid, null, type, data);
+        new(set, lid, null, type, data);
 
     /// <summary>A string-named property from raw value bytes.</summary>
     public static NamedProperty String(Guid set, string name, PropertyType type, byte[] data) =>
-        new NamedProperty(set, null, name, type, data);
+        new(set, null, name, type, data);
 
     /// <summary>A string-named multi-valued Unicode string property, e.g. "Keywords" (the categories).</summary>
     public static NamedProperty MultipleText(Guid set, string name, IReadOnlyList<string> values) =>
@@ -53,7 +53,7 @@ public sealed class NamedProperty
         Numeric(set, lid, PropertyType.Integer32, BitConverter.GetBytes(value));
     /// <summary>A numeric named boolean property.</summary>
     public static NamedProperty Bool(Guid set, uint lid, bool value) =>
-        Numeric(set, lid, PropertyType.Boolean, new[] { (byte)(value ? 1 : 0) });
+        Numeric(set, lid, PropertyType.Boolean, [(byte)(value ? 1 : 0)]);
     /// <summary>A numeric named 8-byte floating-point property.</summary>
     public static NamedProperty Double(Guid set, uint lid, double value) =>
         Numeric(set, lid, PropertyType.Floating64, BitConverter.GetBytes(value));

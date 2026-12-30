@@ -27,7 +27,7 @@ internal readonly struct Hid : IEquatable<Hid>
     }
 
     /// <summary>The null HID (no allocation).</summary>
-    public static readonly Hid Null = new Hid(0);
+    public static readonly Hid Null = new(0);
 
     /// <summary>True when this is the null HID.</summary>
     public bool IsNull => Value == 0;

@@ -22,7 +22,7 @@ internal static class AllocationMapBuilder
     /// the absolute offset of the first free byte (must be ≥ amapIb and 64-byte aligned). Allocation
     /// is clamped to this AMap's region span.
     /// </summary>
-    public static byte[] BuildAMapPage(ulong amapIb, long allocatedEnd) => BuildAMapPage(amapIb, allocatedEnd, Array.Empty<(long, long)>());
+    public static byte[] BuildAMapPage(ulong amapIb, long allocatedEnd) => BuildAMapPage(amapIb, allocatedEnd, []);
 
     /// <summary>
     /// The same, with stretches inside the allocated extent left free: the padding in front of a page that is

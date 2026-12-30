@@ -14,9 +14,9 @@ public static class EmlExtensions
     /// <summary>Parses <paramref name="eml"/> and adds it to this folder. Returns the created message.</summary>
     /// <exception cref="FormatException">The bytes are no message MimeKit can read, as when they hold no headers.</exception>
     public static MessageItem AddEml(this FolderItem folder, byte[] eml,
-        DateTime? receivedUtc = null, DateTime? sentUtc = null, int? flags = null)
+        DateTime? receivedUtc = null, DateTime? sentUtc = null, PstMessageFlags? flags = null)
     {
-        if (folder == null) throw new ArgumentNullException(nameof(folder));
+        ArgumentNullException.ThrowIfNull(folder);
         var message = EmlMapper.ToMessageItem(eml, receivedUtc, sentUtc, flags);
         folder.AddMessage(message);
         return message;
@@ -28,10 +28,10 @@ public static class EmlExtensions
     /// </summary>
     /// <exception cref="FormatException">The file is no message MimeKit can read, as when it holds no headers.</exception>
     public static MessageItem AddEmlFile(this FolderItem folder, string path,
-        DateTime? receivedUtc = null, DateTime? sentUtc = null, int? flags = null)
+        DateTime? receivedUtc = null, DateTime? sentUtc = null, PstMessageFlags? flags = null)
     {
-        if (folder == null) throw new ArgumentNullException(nameof(folder));
-        if (path == null) throw new ArgumentNullException(nameof(path));
+        ArgumentNullException.ThrowIfNull(folder);
+        ArgumentNullException.ThrowIfNull(path);
         var message = EmlMapper.ToMessageItem(File.ReadAllBytes(path), receivedUtc, sentUtc, flags, File.GetLastWriteTimeUtc(path));
         folder.AddMessage(message);
         return message;
@@ -43,9 +43,9 @@ public static class EmlExtensions
     /// </summary>
     /// <exception cref="FormatException">The bytes are no message MimeKit can read, as when they hold no headers.</exception>
     public static void AddEml(this PstExportSession session, string folderPath, byte[] eml,
-        DateTime? receivedUtc = null, DateTime? sentUtc = null, int? flags = null)
+        DateTime? receivedUtc = null, DateTime? sentUtc = null, PstMessageFlags? flags = null)
     {
-        if (session == null) throw new ArgumentNullException(nameof(session));
+        ArgumentNullException.ThrowIfNull(session);
         session.AddMessage(folderPath, EmlMapper.ToMessageItem(eml, receivedUtc, sentUtc, flags));
     }
 
@@ -57,36 +57,36 @@ public static class EmlExtensions
     /// </summary>
     /// <exception cref="FormatException">The file is no message MimeKit can read, as when it holds no headers.</exception>
     public static void AddEmlFile(this PstExportSession session, string folderPath, string path,
-        DateTime? receivedUtc = null, DateTime? sentUtc = null, int? flags = null)
+        DateTime? receivedUtc = null, DateTime? sentUtc = null, PstMessageFlags? flags = null)
     {
-        if (session == null) throw new ArgumentNullException(nameof(session));
+        ArgumentNullException.ThrowIfNull(session);
         session.AddMessage(folderPath, EmlMapper.ToMessageItemFromFile(path, receivedUtc, sentUtc, flags, EmlMapper.DefaultStreamThreshold));
     }
 
     /// <summary>
-    /// Awaitable counterpart to <see cref="AddEmlFile(PstExportSession,string,string,DateTime?,DateTime?,int?)"/>:
+    /// Awaitable counterpart to <see cref="AddEmlFile(PstExportSession,string,string,DateTime?,DateTime?,PstMessageFlags?)"/>:
     /// reads the file on the calling thread, then awaits queue space (backpressure) instead of blocking.
     /// </summary>
     /// <exception cref="FormatException">The file is no message MimeKit can read, as when it holds no headers.</exception>
     public static Task AddEmlFileAsync(this PstExportSession session, string folderPath, string path,
-        DateTime? receivedUtc = null, DateTime? sentUtc = null, int? flags = null,
+        DateTime? receivedUtc = null, DateTime? sentUtc = null, PstMessageFlags? flags = null,
         CancellationToken cancellationToken = default)
     {
-        if (session == null) throw new ArgumentNullException(nameof(session));
+        ArgumentNullException.ThrowIfNull(session);
         return session.AddMessageAsync(folderPath, EmlMapper.ToMessageItemFromFile(path, receivedUtc, sentUtc, flags, EmlMapper.DefaultStreamThreshold),
             cancellationToken: cancellationToken);
     }
 
     /// <summary>
-    /// Awaitable counterpart to <see cref="AddEml(PstExportSession,string,byte[],DateTime?,DateTime?,int?)"/>:
+    /// Awaitable counterpart to <see cref="AddEml(PstExportSession,string,byte[],DateTime?,DateTime?,PstMessageFlags?)"/>:
     /// parses on the calling thread, then awaits queue space (backpressure) instead of blocking.
     /// </summary>
     /// <exception cref="FormatException">The bytes are no message MimeKit can read, as when they hold no headers.</exception>
     public static Task AddEmlAsync(this PstExportSession session, string folderPath, byte[] eml,
-        DateTime? receivedUtc = null, DateTime? sentUtc = null, int? flags = null,
+        DateTime? receivedUtc = null, DateTime? sentUtc = null, PstMessageFlags? flags = null,
         CancellationToken cancellationToken = default)
     {
-        if (session == null) throw new ArgumentNullException(nameof(session));
+        ArgumentNullException.ThrowIfNull(session);
         return session.AddMessageAsync(folderPath, EmlMapper.ToMessageItem(eml, receivedUtc, sentUtc, flags),
             cancellationToken: cancellationToken);
     }

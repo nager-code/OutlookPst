@@ -19,18 +19,16 @@ internal sealed class DataTreeChange
     private sealed class Group
     {
         public Bid List;
-        public readonly List<ulong> Blocks = new List<ulong>();
+        public readonly List<ulong> Blocks = [];
         public long Total;
         public bool Changed;
     }
 
     private readonly NdbReader _reader;
     private readonly Bid _root;
-    private readonly List<Group> _groups = new List<Group>();
-    private readonly Dictionary<int, byte[]> _data = new Dictionary<int, byte[]>(); // the new content of a block
-    private readonly Dictionary<int, int> _sizes = new Dictionary<int, int>();      // the size of each block of the file
-    private int _count;
-    private bool _shorter;
+    private readonly List<Group> _groups = [];
+    private readonly Dictionary<int, byte[]> _data = []; // the new content of a block
+    private readonly Dictionary<int, int> _sizes = [];      // the size of each block of the file
 
     /// <summary>Reads the lists of the data that <paramref name="root"/> names; the data blocks are not read.</summary>
     /// <remarks>
@@ -49,7 +47,7 @@ internal sealed class DataTreeChange
             only.Blocks.Add(root.Value);
             _groups.Add(only);
             _sizes[0] = top.Size;
-            _count = 1;
+            BlockCount = 1;
         }
         else
         {
@@ -58,24 +56,24 @@ internal sealed class DataTreeChange
             {
                 var group = new Group { List = list.List.Bid, Total = list.Total };
                 group.Blocks.AddRange(list.Ids);
-                for (int i = 0; i < list.Blocks.Length; i++) _sizes[_count + i] = list.Blocks[i].Size;
+                for (int i = 0; i < list.Blocks.Length; i++) _sizes[BlockCount + i] = list.Blocks[i].Size;
                 _groups.Add(group);
-                _count += list.Blocks.Length;
+                BlockCount += list.Blocks.Length;
             }
         }
     }
 
     /// <summary>The number of blocks, those added included.</summary>
-    public int BlockCount => _count;
+    public int BlockCount { get; private set; }
 
     /// <summary>True when a block was given new content, or one was added or taken away.</summary>
-    public bool Changed => _data.Count > 0 || _shorter;
+    public bool Changed { get => _data.Count > 0 || field; private set; }
 
     /// <summary>The size of a block as it is now.</summary>
     public int SizeOf(int index)
     {
         if (_data.TryGetValue(index, out var data)) return data.Length;
-        if ((uint)index >= (uint)_count) throw new ArgumentOutOfRangeException(nameof(index));
+        if ((uint)index >= (uint)BlockCount) throw new ArgumentOutOfRangeException(nameof(index));
         return _sizes[index]; // every block of the file has its size from the start, every other one has data
     }
 
@@ -101,7 +99,7 @@ internal sealed class DataTreeChange
     public void Append(byte[] data)
     {
         Check(data);
-        var group = _groups[_groups.Count - 1];
+        var group = _groups[^1];
         if (group.Blocks.Count >= MaxPerList)
         {
             if (_groups.Count >= MaxPerList)
@@ -112,35 +110,35 @@ internal sealed class DataTreeChange
         group.Blocks.Add(0);
         group.Total += data.Length;
         group.Changed = true;
-        _data[_count++] = data;
+        _data[BlockCount++] = data;
     }
 
     /// <summary>Takes the last block away; one block always stays.</summary>
     public void RemoveLast()
     {
-        if (_count <= 1) throw new InvalidOperationException("The data keeps a block.");
-        int index = _count - 1;
-        var group = _groups[_groups.Count - 1];
+        if (BlockCount <= 1) throw new InvalidOperationException("The data keeps a block.");
+        int index = BlockCount - 1;
+        var group = _groups[^1];
         group.Total -= SizeOf(index);
         group.Blocks.RemoveAt(group.Blocks.Count - 1);
         group.Changed = true;
         if (group.Blocks.Count == 0) _groups.RemoveAt(_groups.Count - 1);
         _data.Remove(index);
         _sizes.Remove(index);
-        _count--;
-        _shorter = true;
+        BlockCount--;
+        Changed = true;
     }
 
     private static void Check(byte[] data)
     {
-        if (data == null) throw new ArgumentNullException(nameof(data));
+        ArgumentNullException.ThrowIfNull(data);
         if (data.Length == 0 || data.Length > PstConstants.MaxBlockDataSize)
             throw new ArgumentException($"A block holds 1 to {PstConstants.MaxBlockDataSize} bytes.", nameof(data));
     }
 
     private (Group Group, int At) Locate(int index)
     {
-        if ((uint)index >= (uint)_count) throw new ArgumentOutOfRangeException(nameof(index));
+        if ((uint)index >= (uint)BlockCount) throw new ArgumentOutOfRangeException(nameof(index));
         foreach (var group in _groups)
         {
             if (index < group.Blocks.Count) return (group, index);
@@ -157,7 +155,7 @@ internal sealed class DataTreeChange
     /// </summary>
     public Bid Write(NdbUpdater updater)
     {
-        if (updater == null) throw new ArgumentNullException(nameof(updater));
+        ArgumentNullException.ThrowIfNull(updater);
         if (!Changed) return _root;
 
         long total = 0;
@@ -190,7 +188,7 @@ internal sealed class DataTreeChange
                     blocks.Add(kept);
                 }
             }
-            lists.Add(_count == 1
+            lists.Add(BlockCount == 1
                 ? blocks[0]
                 : updater.AddBlock(DataTreeBuilder.BuildXBlock(blocks, (uint)group.Total, level: 1), isInternal: true));
         }
@@ -216,7 +214,7 @@ internal static class SubnodeListChange
     /// </summary>
     public static Bid ReplaceData(NdbReader reader, NdbUpdater updater, Bid list, Nid nid, Bid data, IReadOnlyCollection<uint>? removed = null)
     {
-        var gone = new HashSet<uint>(removed ?? Array.Empty<uint>());
+        var gone = new HashSet<uint>(removed ?? []);
         gone.Remove(nid.Value);
         var top = reader.FindBlock(list);
         byte[] block = ReadList(reader, top);
@@ -234,7 +232,7 @@ internal static class SubnodeListChange
         for (int i = 0; i < count; i++)
         {
             var e = block.AsSpan(HeaderSize + i * IndexEntrySize);
-            entries.Add(new SiEntry(new Nid((uint)BinaryPrimitives.ReadUInt64LittleEndian(e)), new Bid(BinaryPrimitives.ReadUInt64LittleEndian(e.Slice(8)))));
+            entries.Add(new SiEntry(new Nid((uint)BinaryPrimitives.ReadUInt64LittleEndian(e)), new Bid(BinaryPrimitives.ReadUInt64LittleEndian(e[8..]))));
         }
         var sorted = new List<uint>(gone) { nid.Value };
         sorted.Sort();
@@ -276,7 +274,7 @@ internal static class SubnodeListChange
         {
             var e = block.AsSpan(HeaderSize + i * LeafEntrySize);
             var entry = new SlEntry(new Nid((uint)BinaryPrimitives.ReadUInt64LittleEndian(e)),
-                new Bid(BinaryPrimitives.ReadUInt64LittleEndian(e.Slice(8))), new Bid(BinaryPrimitives.ReadUInt64LittleEndian(e.Slice(16))));
+                new Bid(BinaryPrimitives.ReadUInt64LittleEndian(e[8..])), new Bid(BinaryPrimitives.ReadUInt64LittleEndian(e[16..])));
             if (gone.Contains(entry.Nid.Value)) continue;
             if (entry.Nid == nid && !found)
             {

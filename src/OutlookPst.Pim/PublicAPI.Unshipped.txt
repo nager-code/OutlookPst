@@ -3,7 +3,7 @@ OutlookPst.Pim.IcalContent
 OutlookPst.Pim.IcalContent.Appointment.get -> OutlookPst.Messaging.AppointmentItem?
 OutlookPst.Pim.IcalContent.IcalContent() -> void
 OutlookPst.Pim.IcalContent.Method.get -> string?
-OutlookPst.Pim.IcalContent.ReplyResponse.get -> OutlookPst.Messaging.MeetingResponse
+OutlookPst.Pim.IcalContent.ReplyResponse.get -> OutlookPst.Messaging.PstMeetingResponse
 OutlookPst.Pim.IcalContent.Task.get -> OutlookPst.Messaging.TaskItem?
 OutlookPst.Pim.IcalContent.Uid.get -> string?
 OutlookPst.Pim.IcalMapper

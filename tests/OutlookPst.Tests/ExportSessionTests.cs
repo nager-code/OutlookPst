@@ -16,7 +16,7 @@ public sealed class ExportSessionTests : IDisposable
     public void Items_pushed_from_several_threads_all_arrive()
     {
         var path = _dir.File("session.pst");
-        using (var session = Pst.Create(path, "Session", queueCapacity: 8))
+        using (var session = Pst.Create(path, new PstExportOptions { StoreDisplayName = "Session", QueueCapacity = 8 }))
         {
             session.SetSpecialFolder("Inbox", SpecialFolder.Inbox);
             Parallel.For(0, 200, i => session.AddMessage(i % 2 == 0 ? "Inbox" : FolderPath.FromNames("Inbox", "Sub/Folder"),
@@ -31,6 +31,8 @@ public sealed class ExportSessionTests : IDisposable
         Assert.Equal(100, store.In("Inbox/Sub/Folder").Count);
     }
 
+    private static readonly PstExportOptions Compressed = new() { Compress = true };
+
     [Fact]
     public void A_compressed_export_leaves_an_archive_of_each_part_and_nothing_beside_it()
     {
@@ -38,7 +40,7 @@ public sealed class ExportSessionTests : IDisposable
         var payload = new byte[300_000];
         Random.Shared.NextBytes(payload);
         PstExportResult result;
-        using (var session = PstExportSession.CreateWithAutoRoll(path, autoRollBytes: 1_000_000, compress: true))
+        using (var session = PstExportSession.CreateWithAutoRoll(path, autoRollBytes: 1_000_000, Compressed))
         {
             for (var i = 0; i < 12; i++)
             {
@@ -286,7 +288,7 @@ public sealed class ExportSessionTests : IDisposable
     {
         var path = _dir.File("exp.pst");
         // An earlier export to the same place, zipped, in three parts.
-        using (var old = PstExportSession.CreateResumable(path, compress: true))
+        using (var old = PstExportSession.CreateResumable(path, options: Compressed))
         {
             for (int i = 0; i < 3; i++)
             {
@@ -298,7 +300,7 @@ public sealed class ExportSessionTests : IDisposable
         Assert.Equal(["exp-002.pst.zip", "exp-003.pst.zip", "exp.pst.zip"], Files("exp*"));
 
         // A new export there finishes its first part and stops in its second.
-        using (var stopped = PstExportSession.CreateResumable(path, compress: true))
+        using (var stopped = PstExportSession.CreateResumable(path, options: Compressed))
         {
             stopped.SetSpecialFolder("Inbox", SpecialFolder.Inbox);
             stopped.AddMessage("Inbox", StoreWriterTests.Mail("NEW 0", read: true), "IPF.Note");
@@ -308,7 +310,7 @@ public sealed class ExportSessionTests : IDisposable
 
         // Taken up again, it goes on with its second part: the second and third of the earlier export are not its own.
         PstExportResult result;
-        using (var resumed = PstExportSession.Resume(path, compress: true))
+        using (var resumed = PstExportSession.Resume(path, options: Compressed))
         {
             resumed.AddMessage("Inbox", StoreWriterTests.Mail("NEW 1", read: true), "IPF.Note"); // replayed
             result = resumed.Complete();
@@ -326,7 +328,7 @@ public sealed class ExportSessionTests : IDisposable
     public void Without_its_list_of_parts_a_part_still_being_written_beside_an_older_archive_is_not_finished()
     {
         var path = _dir.File("scan.pst");
-        using (var old = PstExportSession.CreateResumable(path, compress: true))
+        using (var old = PstExportSession.CreateResumable(path, options: Compressed))
         {
             old.AddMessage("Inbox", StoreWriterTests.Mail("OLD 0", read: true), "IPF.Note");
             old.Checkpoint();
@@ -339,6 +341,25 @@ public sealed class ExportSessionTests : IDisposable
         using var resumed = PstExportSession.Resume(path);
         resumed.AddMessage("Inbox", StoreWriterTests.Mail("NEW", read: true), "IPF.Note");
         Assert.Equal(["scan-002.pst"], resumed.Complete().Parts.Select(p => Path.GetFileName(p.Name)));
+    }
+
+    [Fact]
+    public void A_resumed_export_that_is_given_up_at_once_can_be_resumed_with_the_roles_of_its_folders()
+    {
+        var path = _dir.File("roles.pst");
+        using (var session = PstExportSession.CreateResumable(path))
+        {
+            session.SetSpecialFolder("Eingang", SpecialFolder.Inbox);
+            session.AddMessage("Eingang", StoreWriterTests.Mail("First", read: true), "IPF.Note");
+            Assert.NotNull(session.Checkpoint());
+        }
+        // Whether the writer comes to its first work before the session is closed is chance, so more than once.
+        for (int i = 0; i < 20; i++) PstExportSession.Resume(path).Dispose();
+
+        using var resumed = PstExportSession.Resume(path);
+        resumed.AddMessage("Eingang", StoreWriterTests.Mail("Second", read: true), "IPF.Note");
+        using var pst = PstFile.Open(Assert.Single(resumed.Complete().Parts).Name);
+        Assert.Equal("Eingang", pst.Store.GetSpecialFolder(SpecialFolder.Inbox)?.Name);
     }
 
     private IEnumerable<string> Files(string pattern) => Directory.GetFiles(_dir.Path, pattern).Select(Path.GetFileName).Order()!;
@@ -358,7 +379,7 @@ public sealed class ExportSessionTests : IDisposable
         var path = _dir.File("sealed.pst");
         var reports = new List<ExportProgress>();
         PstExportResult result;
-        using (var session = PstExportSession.CreateResumable(path, progress: new Reports(reports)))
+        using (var session = PstExportSession.CreateResumable(path, options: new PstExportOptions { Progress = new Reports(reports) }))
         {
             session.SetSpecialFolder("Inbox", SpecialFolder.Inbox);
             session.AddMessage("Inbox", StoreWriterTests.Mail("Before the checkpoint", read: true), "IPF.Note");
@@ -613,7 +634,7 @@ public sealed class ExportSessionTests : IDisposable
         {
             var path = _dir.File($"zipped-{async}.pst");
             Directory.CreateDirectory(path + ".zip"); // in the way of the archive, so moving the temp onto it fails
-            var session = Pst.CreateSplit(path, maxBytesPerFile: 1_000_000, compress: true);
+            var session = Pst.CreateSplit(path, maxBytesPerFile: 1_000_000, Compressed);
             session.AddMessage("Inbox", StoreWriterTests.Mail("One", read: true), "IPF.Note");
             Exception? failure = async
                 ? await Record.ExceptionAsync(() => session.CompleteAsync(TestContext.Current.CancellationToken))
@@ -657,24 +678,55 @@ public sealed class ExportSessionTests : IDisposable
     }
 
     [Fact]
-    public void A_queue_without_room_is_refused_before_a_file_is_opened()
+    public void A_queue_without_room_is_refused_where_it_is_asked_for()
     {
-        var path = _dir.File("no-room.pst");
-        Assert.Throws<ArgumentOutOfRangeException>("queueCapacity", () => Pst.Create(path, queueCapacity: 0));
-        Assert.False(File.Exists(path));
+        // So before anything is opened: no export, copy or change can be given such options.
+        Assert.Throws<ArgumentOutOfRangeException>("value", () => new PstExportOptions { QueueCapacity = 0 });
+        Assert.Throws<ArgumentOutOfRangeException>("value", () => new PstCopyOptions { QueueCapacity = 0 });
+        Assert.Throws<ArgumentOutOfRangeException>("value", () => new PstUpdateOptions { QueueCapacity = -1 });
 
-        // A copy is refused before it is made.
-        var source = _dir.File("mixed.pst");
-        SampleStores.WriteMixed(source);
-        var copy = _dir.File("copy.pst");
-        using (var pst = PstFile.Open(source))
-            Assert.Throws<ArgumentOutOfRangeException>("queueCapacity", () => PstExportSession.CreateCopy(pst, copy, queueCapacity: 0));
-        Assert.False(File.Exists(copy));
-
-        // A file changed in place is let go of again.
-        Assert.Throws<ArgumentOutOfRangeException>("queueCapacity", () => PstExportSession.Update(source, queueCapacity: 0));
-        using (var session = PstExportSession.Update(source))
+        var path = _dir.File("small-queue.pst");
+        using (var session = Pst.Create(path, new PstExportOptions { QueueCapacity = 1 }))
+        {
+            for (int i = 0; i < 5; i++) session.AddMessage("Inbox", StoreWriterTests.Mail($"Mail {i}", read: true));
             session.Complete();
+        }
+        Assert.Equal(5, XstSnapshot.Read(path).In("Inbox").Count);
+    }
+
+    [Fact]
+    public void An_export_to_a_stream_of_the_caller_is_not_compressed()
+    {
+        using var stream = new MemoryStream();
+        Assert.Throws<ArgumentException>("options", () => PstExportSession.Create(stream, Compressed));
+        Assert.Equal(0, stream.Length);
+        Assert.True(stream.CanWrite); // it stays the caller's
+    }
+
+    [Fact]
+    public void The_items_added_to_a_copy_and_to_a_changed_file_are_reported()
+    {
+        var path = _dir.File("mixed.pst");
+        SampleStores.WriteMixed(path);
+        void AddThree(PstExportSession session)
+        {
+            for (int i = 0; i < 3; i++) session.AddMessage("Inbox", StoreWriterTests.Mail($"Mail {i}", read: true));
+            Assert.Empty(session.Complete().Failures);
+        }
+
+        var copied = new List<ExportProgress>();
+        using (var source = PstFile.Open(path))
+        using (var session = PstExportSession.CreateCopy(source, _dir.File("copy.pst"),
+                   new PstCopyOptions { ItemProgress = new Reports(copied), ItemProgressInterval = 1, QueueCapacity = 1 }))
+            AddThree(session);
+        var changed = new List<ExportProgress>();
+        using (var session = PstExportSession.Update(path,
+                   new PstUpdateOptions { ItemProgress = new Reports(changed), ItemProgressInterval = 2 }))
+            AddThree(session);
+
+        Assert.Equal([1, 2, 3, 3], copied.Select(p => p.ItemsWritten));
+        Assert.Equal([2, 3], changed.Select(p => p.ItemsWritten));
+        Assert.True(copied[^1].IsCompleted && changed[^1].IsCompleted);
     }
 
     [Fact]
@@ -702,7 +754,7 @@ public sealed class ExportSessionTests : IDisposable
         var path = _dir.File("progress.pst");
         var progress = new ThrowingProgress();
         PstExportResult result;
-        using (var session = Pst.Create(path, progress: progress, progressInterval: 1))
+        using (var session = Pst.Create(path, new PstExportOptions { Progress = progress, ProgressInterval = 1 }))
         {
             for (int i = 0; i < 3; i++) session.AddMessage("Inbox", StoreWriterTests.Mail($"Mail {i}", read: true));
             result = session.Complete(); // its last report throws too
@@ -728,16 +780,11 @@ public sealed class ExportSessionTests : IDisposable
     public async Task An_item_that_is_null_is_refused_as_an_argument()
     {
         using var session = Pst.Create(_dir.File("null.pst"));
-        Assert.Throws<ArgumentNullException>("contact", () => session.AddContact("Contacts", null!));
-        Assert.Throws<ArgumentNullException>("appointment", () => session.AddAppointment("Calendar", null!));
-        Assert.Throws<ArgumentNullException>("task", () => session.AddTask("Tasks", null!));
-        Assert.Throws<ArgumentNullException>("note", () => session.AddNote("Notes", null!));
-        Assert.Throws<ArgumentNullException>("list", () => session.AddDistributionList("Contacts", null!));
-        Assert.Throws<ArgumentNullException>("contact", () => { _ = session.AddContactAsync("Contacts", null!, TestContext.Current.CancellationToken); });
-        Assert.Throws<ArgumentNullException>("list", () => { _ = session.AddDistributionListAsync("Contacts", null!, TestContext.Current.CancellationToken); });
-        Assert.Throws<ArgumentNullException>("appointment", () => { _ = session.AddAppointmentAsync("Calendar", null!, TestContext.Current.CancellationToken); });
-        Assert.Throws<ArgumentNullException>("task", () => { _ = session.AddTaskAsync("Tasks", null!, TestContext.Current.CancellationToken); });
-        Assert.Throws<ArgumentNullException>("note", () => { _ = session.AddNoteAsync("Notes", null!, TestContext.Current.CancellationToken); });
+        Assert.Throws<ArgumentNullException>("item", () => session.Add("Contacts", null!));
+        Assert.Throws<ArgumentNullException>("item", () => session.AddMessage("Inbox", null!));
+        Assert.Throws<ArgumentNullException>("item", () => { _ = session.AddAsync("Contacts", null!, TestContext.Current.CancellationToken); });
+        Assert.Throws<ArgumentNullException>("item", () => { _ = session.AddMessageAsync("Inbox", null!, cancellationToken: TestContext.Current.CancellationToken); });
+        Assert.Throws<ArgumentNullException>("item", () => new FolderItem { Name = "Contacts" }.Add(null!));
         Assert.Empty((await session.CompleteAsync(TestContext.Current.CancellationToken)).Failures);
     }
 

@@ -14,7 +14,6 @@ internal sealed class PstOutputStream : IDisposable
     private readonly Stream _stream;
     private readonly bool _leaveOpen;
     private bool _disposed;
-    private long _position;
 
     /// <summary>Wraps a seekable, writable stream. The stream must be empty/at position 0.</summary>
     public PstOutputStream(Stream stream, bool leaveOpen = false)
@@ -23,11 +22,11 @@ internal sealed class PstOutputStream : IDisposable
         if (!_stream.CanWrite) throw new ArgumentException("Stream must be writable.", nameof(stream));
         if (!_stream.CanSeek) throw new ArgumentException("Stream must be seekable.", nameof(stream));
         _leaveOpen = leaveOpen;
-        _position = 0;
+        Position = 0;
     }
 
     /// <summary>The next byte offset that will be written (the current logical end of file).</summary>
-    public long Position => _position;
+    public long Position { get; private set; }
 
     /// <summary>
     /// Reserves <paramref name="length"/> zero-filled bytes at the front for the header, advancing
@@ -35,24 +34,24 @@ internal sealed class PstOutputStream : IDisposable
     /// </summary>
     public void ReserveHeader(int length)
     {
-        if (_position != 0) throw new InvalidOperationException("Header must be reserved before any other write.");
+        if (Position != 0) throw new InvalidOperationException("Header must be reserved before any other write.");
         Span<byte> zeros = stackalloc byte[256];
         int remaining = length;
         while (remaining > 0)
         {
             int chunk = Math.Min(remaining, zeros.Length);
-            _stream.Write(zeros.Slice(0, chunk));
+            _stream.Write(zeros[..chunk]);
             remaining -= chunk;
         }
-        _position = length;
+        Position = length;
     }
 
     /// <summary>Appends bytes at the current end of file and returns the offset they were written at.</summary>
     public long Append(ReadOnlySpan<byte> data)
     {
-        long start = _position;
+        long start = Position;
         _stream.Write(data);
-        _position += data.Length;
+        Position += data.Length;
         return start;
     }
 
@@ -62,7 +61,7 @@ internal sealed class PstOutputStream : IDisposable
     /// </summary>
     public long AlignTo(int alignment)
     {
-        long misaligned = _position % alignment;
+        long misaligned = Position % alignment;
         if (misaligned != 0)
         {
             int pad = (int)(alignment - misaligned);
@@ -70,12 +69,12 @@ internal sealed class PstOutputStream : IDisposable
             while (pad > 0)
             {
                 int chunk = Math.Min(pad, zeros.Length);
-                _stream.Write(zeros.Slice(0, chunk));
-                _position += chunk;
+                _stream.Write(zeros[..chunk]);
+                Position += chunk;
                 pad -= chunk;
             }
         }
-        return _position;
+        return Position;
     }
 
     /// <summary>
@@ -84,7 +83,7 @@ internal sealed class PstOutputStream : IDisposable
     /// </summary>
     public void PatchAt(long offset, ReadOnlySpan<byte> data)
     {
-        if (offset < 0 || offset + data.Length > _position)
+        if (offset < 0 || offset + data.Length > Position)
             throw new ArgumentOutOfRangeException(nameof(offset), "Patch range lies outside written data.");
         long resume = _stream.Position;
         _stream.Seek(offset, SeekOrigin.Begin);
@@ -98,11 +97,11 @@ internal sealed class PstOutputStream : IDisposable
     /// </summary>
     public void TruncateTo(long position)
     {
-        if (position < 0 || position > _position)
+        if (position < 0 || position > Position)
             throw new ArgumentOutOfRangeException(nameof(position), "Can only truncate to a position already written.");
         _stream.SetLength(position);
         _stream.Seek(position, SeekOrigin.Begin);
-        _position = position;
+        Position = position;
     }
 
     /// <summary>Flushes the underlying stream.</summary>

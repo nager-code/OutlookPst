@@ -11,34 +11,24 @@ namespace OutlookPst.Ndb;
 /// A page that overflows is split, one that becomes empty goes, and a root left with one entry gives way to the page
 /// under it. Pages are never changed where they are: the new ones go to free space, the old ones are given up.
 /// </summary>
-internal sealed class BTreeUpdater
+/// <param name="reader">Reads the pages of the file as it was.</param>
+/// <param name="type">The node or the block B-tree.</param>
+/// <param name="newPage">Takes 512 bytes on a page boundary and a page ID for a new page.</param>
+/// <param name="releasePage">Gives up the page at an offset, once the new tree is in use.</param>
+/// <param name="write">Writes a page.</param>
+internal sealed class BTreeUpdater(NdbReader reader, PageType type, Func<Bref> newPage, Action<long> releasePage, Action<long, byte[]> write)
 {
     private const int EntriesSize = NdbFormat.BtPageEntriesSize; // 488
     private const int IntermediateSize = NdbFormat.BtEntrySize;  // 24
 
-    private readonly NdbReader _reader;
-    private readonly PageType _type;
-    private readonly int _leafSize;
-    private readonly Func<Bref> _newPage;
-    private readonly Action<long> _releasePage;
-    private readonly Action<long, byte[]> _write;
+    private readonly NdbReader _reader = reader;
+    private readonly PageType _type = type;
+    private readonly int _leafSize = type == PageType.Nbt ? NdbFormat.NbtEntrySize : NdbFormat.BbtEntrySize;
+    private readonly Func<Bref> _newPage = newPage;
+    private readonly Action<long> _releasePage = releasePage;
+    private readonly Action<long, byte[]> _write = write;
     // Intermediate pages written here that have one entry, with the page it names: a root like that is skipped.
-    private readonly Dictionary<ulong, Bref> _singleChild = new Dictionary<ulong, Bref>();
-
-    /// <param name="reader">Reads the pages of the file as it was.</param>
-    /// <param name="type">The node or the block B-tree.</param>
-    /// <param name="newPage">Takes 512 bytes on a page boundary and a page ID for a new page.</param>
-    /// <param name="releasePage">Gives up the page at an offset, once the new tree is in use.</param>
-    /// <param name="write">Writes a page.</param>
-    public BTreeUpdater(NdbReader reader, PageType type, Func<Bref> newPage, Action<long> releasePage, Action<long, byte[]> write)
-    {
-        _reader = reader;
-        _type = type;
-        _leafSize = type == PageType.Nbt ? NdbFormat.NbtEntrySize : NdbFormat.BbtEntrySize;
-        _newPage = newPage;
-        _releasePage = releasePage;
-        _write = write;
-    }
+    private readonly Dictionary<ulong, Bref> _singleChild = [];
 
     /// <summary>
     /// Applies <paramref name="changes"/> (ordered by key; an entry of null takes the key out) to the tree under
@@ -53,7 +43,7 @@ internal sealed class BTreeUpdater
 
         var (pages, level) = Rewrite(root, -1, changes, 0, changes.Count);
         if (pages.Count == 0)
-            return WritePage(new List<(ulong, byte[])>(), 0).Bref;
+            return WritePage([], 0).Bref;
         while (pages.Count > 1)
         {
             level++;
@@ -100,7 +90,7 @@ internal sealed class BTreeUpdater
             }
             for (; c < to; c++)
                 if (changes[c].Entry is { } added) entries.Add((changes[c].Key, added));
-            return (entries.Count == 0 ? new List<(ulong, Bref)>() : WriteSplit(entries, 0), 0);
+            return (entries.Count == 0 ? [] : WriteSplit(entries, 0), 0);
         }
 
         var result = new List<(ulong Key, Bref Bref)>(count + 1);

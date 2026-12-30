@@ -43,7 +43,7 @@ internal sealed class HeapOnNode
     /// <summary>Reads the heap of a node.</summary>
     public static HeapOnNode Read(Node node)
     {
-        if (node == null) throw new ArgumentNullException(nameof(node));
+        ArgumentNullException.ThrowIfNull(node);
         var data = node.ReadData();
         var reader = node.Reader;
         if (data.BlockCount == 0)

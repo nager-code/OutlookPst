@@ -259,8 +259,8 @@ public sealed class PimMapperTests : IDisposable
             jane =>
             {
                 Assert.Equal("Roe, Jane; PhD", jane.DisplayName);
-                Assert.Equal(AttendeeType.Optional, jane.Type);
-                Assert.Equal(MeetingResponse.Accepted, jane.Response);
+                Assert.Equal(PstAttendeeType.Optional, jane.Type);
+                Assert.Equal(PstMeetingResponse.Accepted, jane.Response);
             },
             bud => Assert.Equal("George \"Bud\" Herbert", bud.DisplayName)); // RFC 6868
     }
@@ -623,7 +623,7 @@ public sealed class PimMapperTests : IDisposable
 
             Assert.Equal(5, Rule("FREQ=MONTHLY;BYDAY=FR;BYSETPOS=-1")!.WeekOfMonth); // the last Friday
             Assert.Equal(5, Rule("FREQ=MONTHLY;BYDAY=-1FR")!.WeekOfMonth);
-            Assert.Equal(PropertyTags.ImportanceHigh, IcalMapper.ToAppointmentItem(Event("DTSTART:20260302T100000Z\r\nPRIORITY:+1")).Importance);
+            Assert.Equal(PstImportance.High, IcalMapper.ToAppointmentItem(Event("DTSTART:20260302T100000Z\r\nPRIORITY:+1")).Importance);
         }
         finally { System.Globalization.CultureInfo.CurrentCulture = saved; }
     }

@@ -176,7 +176,7 @@ public sealed class DamagedFileTests : IDisposable
         }
 
         // C lists what A lists, B, which C is in; and the file puts A below C.
-        using (var file = PstExportSession.InPlaceFile.Open(path, handle => new UpdateTarget(handle, ownsHandle: false)))
+        using (var file = InPlaceFile.Open(path, handle => new UpdateTarget(handle, ownsHandle: false)))
         {
             var nodes = file.File.Nodes;
             Assert.True(nodes.TryFindNode(new Nid(NidType.HierarchyTable, a.Index), out var tableOfA));
@@ -327,7 +327,7 @@ public sealed class DamagedFileTests : IDisposable
         });
         void DeleteFirst(string path, bool verify, int tooLow)
         {
-            using var file = PstExportSession.InPlaceFile.Open(path, handle => new UpdateTarget(handle, ownsHandle: false), verify);
+            using var file = InPlaceFile.Open(path, handle => new UpdateTarget(handle, ownsHandle: false), verify);
             Assert.Equal(tooLow, file.Updater.BlocksCountedTooLow);
             file.Updater.DeleteNode(new Nid(NidType.NormalMessage, 1));
             file.Updater.Commit();

@@ -20,7 +20,7 @@ internal sealed class HeapOnNodeBuilder
 
     private sealed class BlockState
     {
-        public readonly List<byte[]> Items = new List<byte[]>();
+        public readonly List<byte[]> Items = [];
         public int ItemBytes;
     }
 
@@ -28,8 +28,8 @@ internal sealed class HeapOnNodeBuilder
     public const int MaxBlocks = 0x10000;
 
     private readonly byte _clientSig;
-    private readonly List<BlockState?> _blocks = new List<BlockState?> { new BlockState() };
-    private readonly List<int> _levels = new List<int>(); // of the pages that are full, by index
+    private readonly List<BlockState?> _blocks = [new BlockState()];
+    private readonly List<int> _levels = []; // of the pages that are full, by index
     private readonly Action<int, byte[]>? _blockDone;
 
     /// <summary>Creates a heap builder for the given higher-level client type.</summary>
@@ -57,7 +57,7 @@ internal sealed class HeapOnNodeBuilder
     /// <summary>Appends a heap item and returns its HID (placed in the last block, or a new one when it has no room).</summary>
     public Hid Add(byte[] item)
     {
-        if (item == null) throw new ArgumentNullException(nameof(item));
+        ArgumentNullException.ThrowIfNull(item);
         if (item.Length == 0) throw new ArgumentException("Heap items must be non-empty.", nameof(item));
         if (item.Length > MaxItemSize)
             throw new ArgumentException($"Heap item {item.Length} exceeds max {MaxItemSize}; use a subnode.", nameof(item));

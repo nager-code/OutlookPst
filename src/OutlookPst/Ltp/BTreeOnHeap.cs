@@ -60,7 +60,7 @@ internal sealed class BTreeOnHeap
     /// <summary>Reads the BTHHEADER at <paramref name="header"/> in <paramref name="heap"/>.</summary>
     public static BTreeOnHeap Read(HeapOnNode heap, Hid header)
     {
-        if (heap == null) throw new ArgumentNullException(nameof(heap));
+        ArgumentNullException.ThrowIfNull(heap);
         var item = heap.GetItem(header).Span;
         if (item.Length < 8 || item[0] != HeaderType)
             throw new PstFormatException("The file is damaged: a heap item named as the header of a B-tree is not one.");
@@ -69,7 +69,7 @@ internal sealed class BTreeOnHeap
         int levels = item[3];
         if (keySize is not (2 or 4 or 8 or 16) || dataSize is < 1 or > 32 || levels > MaxIndexLevels)
             throw new PstFormatException($"The file is damaged: a B-tree on a heap has keys of {keySize}, data of {dataSize} bytes and {levels} levels.");
-        return new BTreeOnHeap(heap, keySize, dataSize, levels, new Hid(BinaryPrimitives.ReadUInt32LittleEndian(item.Slice(4))));
+        return new BTreeOnHeap(heap, keySize, dataSize, levels, new Hid(BinaryPrimitives.ReadUInt32LittleEndian(item[4..])));
     }
 
     /// <summary>Reads all records in the order of their keys.</summary>
@@ -103,7 +103,7 @@ internal sealed class BTreeOnHeap
             else
             {
                 for (int i = count - 1; i >= 0; i--)
-                    pending.Push((new Hid(BinaryPrimitives.ReadUInt32LittleEndian(item.Span.Slice(i * size + KeySize))), level - 1));
+                    pending.Push((new Hid(BinaryPrimitives.ReadUInt32LittleEndian(item.Span[(i * size + KeySize)..])), level - 1));
             }
         }
         return records;
@@ -128,7 +128,7 @@ internal sealed class BTreeOnHeap
             while (lo <= hi)
             {
                 int mid = (lo + hi) >>> 1;
-                ulong k = ReadKey(span.Slice(mid * size));
+                ulong k = ReadKey(span[(mid * size)..]);
                 if (level == 0 && k == key)
                 {
                     data = item.Slice(mid * size + KeySize, DataSize);
@@ -146,7 +146,7 @@ internal sealed class BTreeOnHeap
             }
             if (level == 0 || found < 0)
                 return false;
-            hid = new Hid(BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(found * size + KeySize)));
+            hid = new Hid(BinaryPrimitives.ReadUInt32LittleEndian(span[(found * size + KeySize)..]));
         }
     }
 

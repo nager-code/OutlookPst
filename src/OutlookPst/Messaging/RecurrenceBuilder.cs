@@ -18,7 +18,7 @@ namespace OutlookPst.Messaging;
 /// </remarks>
 internal static class RecurrenceBuilder
 {
-    private static readonly DateTime Epoch1601 = new DateTime(1601, 1, 1, 0, 0, 0, DateTimeKind.Unspecified);
+    private static readonly DateTime Epoch1601 = new(1601, 1, 1, 0, 0, 0, DateTimeKind.Unspecified);
     private const uint NeverEndDate = 0x5AE980DF;
 
     // The largest interval Outlook lets a series have. A rule that names more (INTERVAL=134217728) made the
@@ -26,7 +26,7 @@ internal static class RecurrenceBuilder
     private const int MaxInterval = 999;
 
     // The last day a series can name: NeverEndDate, the last day of the year 4500 (MS-OXOCAL 2.2.1.44.1).
-    private static readonly DateTime LastDate = new DateTime(4500, 12, 31, 0, 0, 0, DateTimeKind.Unspecified);
+    private static readonly DateTime LastDate = new(4500, 12, 31, 0, 0, 0, DateTimeKind.Unspecified);
 
     // What the fields of the blob can count: exceptions, and the characters of a subject or location, whose 8-bit
     // copy gives its length with the terminating zero in 16 bits. A value past these would wrap, and the rest of the
@@ -60,8 +60,8 @@ internal static class RecurrenceBuilder
 
     private static byte[] Build(Recurrence r, DateTime startUtc, DateTime endUtc, PstTimeZone zone, bool patternOnly)
     {
-        if (r == null) throw new ArgumentNullException(nameof(r));
-        if (zone == null) throw new ArgumentNullException(nameof(zone));
+        ArgumentNullException.ThrowIfNull(r);
+        ArgumentNullException.ThrowIfNull(zone);
 
         DateTime start = zone.ToLocal(startUtc);
         int durationMinutes = (int)Math.Max(0, (endUtc - startUtc).TotalMinutes);
@@ -76,7 +76,7 @@ internal static class RecurrenceBuilder
         {
             case RecurrenceFrequency.Daily:
                 recurFrequency = 0x200A; patternType = 0x0000; period = (uint)(interval * 1440);
-                patternTypeSpecific = Array.Empty<byte>();
+                patternTypeSpecific = [];
                 break;
             case RecurrenceFrequency.Weekly:
                 recurFrequency = 0x200B; patternType = 0x0001; period = (uint)interval;
@@ -88,7 +88,7 @@ internal static class RecurrenceBuilder
                 if (nth)
                 {
                     patternType = 0x0003;
-                    patternTypeSpecific = BitConverter.GetBytes(dayMask).Concat(BitConverter.GetBytes((uint)Math.Min(r.WeekOfMonth, 5))).ToArray();
+                    patternTypeSpecific = [.. BitConverter.GetBytes(dayMask), .. BitConverter.GetBytes((uint)Math.Min(r.WeekOfMonth, 5))];
                 }
                 else
                 {
@@ -193,8 +193,8 @@ internal static class RecurrenceBuilder
     /// <param name="maxCount">The most occurrences to return; a series without an end has no last one.</param>
     public static IReadOnlyList<DateTime> GetOccurrenceStartsUtc(Recurrence r, DateTime startUtc, PstTimeZone zone, int maxCount)
     {
-        if (r == null) throw new ArgumentNullException(nameof(r));
-        if (zone == null) throw new ArgumentNullException(nameof(zone));
+        ArgumentNullException.ThrowIfNull(r);
+        ArgumentNullException.ThrowIfNull(zone);
 
         DateTime start = zone.ToLocal(startUtc);
         uint dayMask = (uint)(r.Days != RecurrenceDays.None ? r.Days : (RecurrenceDays)(1 << (int)start.DayOfWeek));
@@ -207,7 +207,7 @@ internal static class RecurrenceBuilder
             DateTime until = Until(r, zone);
             dates = dates.TakeWhile(d => d <= until);
         }
-        return dates.Take(Math.Max(0, maxCount)).Select(d => zone.ToUtc(d + start.TimeOfDay)).ToList();
+        return [.. dates.Take(Math.Max(0, maxCount)).Select(d => zone.ToUtc(d + start.TimeOfDay))];
     }
 
     // The last day (local) a series that ends by a date may have an occurrence on; "until the year 9999" is the
@@ -280,7 +280,7 @@ internal static class RecurrenceBuilder
     {
         if (text.Length <= MaxExceptionText) return text;
         int length = char.IsHighSurrogate(text[MaxExceptionText - 1]) ? MaxExceptionText - 1 : MaxExceptionText;
-        return text.Substring(0, length);
+        return text[..length];
     }
 
     private static uint Minutes1601(DateTime local) =>
@@ -366,6 +366,6 @@ internal static class RecurrenceBuilder
             if ((dayMask & (1u << (int)day.DayOfWeek)) != 0) matches.Add(day);
         }
         if (matches.Count == 0) return month;
-        return n >= 5 || n > matches.Count ? matches[matches.Count - 1] : matches[n - 1];
+        return n >= 5 || n > matches.Count ? matches[^1] : matches[n - 1];
     }
 }

@@ -11,7 +11,7 @@ using OutlookPst.Pim;
 var path = Path.Combine(Path.GetTempPath(), $"outlookpst-aot-{Guid.NewGuid():N}.pst");
 try
 {
-    using (var session = Pst.Create(path, "AOT smoke test"))
+    using (var session = Pst.Create(path, new PstExportOptions { StoreDisplayName = "AOT smoke test" }))
     {
         session.SetSpecialFolder("Inbox", SpecialFolder.Inbox);
         session.AddEml("Inbox", Encoding.ASCII.GetBytes(string.Join("\r\n",
