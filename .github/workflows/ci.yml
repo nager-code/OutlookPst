@@ -1,8 +1,10 @@
 name: CI
 
+# A branch is checked once it has a pull request, and only for that: with a push trigger of its own as well, every
+# push to it ran all jobs twice. A branch without one can be checked by hand (workflow_dispatch).
 on:
   push:
-    branches: [main, 'claude/**']
+    branches: [main]
     tags: ['v*']
   pull_request:
   workflow_dispatch:
